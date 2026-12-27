@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugins
 
 import (
@@ -8,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestDiscoveryRequiresActivationAndRejectsAmbiguity(t *testing.T) {
@@ -108,7 +110,12 @@ func TestHookExtensionValidationAndOptIn(t *testing.T) {
 	raw, _ := json.Marshal(
 		map[string]any{
 			"hooks": []any{
-				map[string]any{"name": "good", "command": "./helper.exe", "intercept": []string{"after_llm"}},
+				map[string]any{
+					"name":      "good",
+					"command":   "./helper.exe",
+					"intercept": []string{"after_llm"},
+					"fail_open": true,
+				},
 				map[string]any{"name": "bad", "command": "../escape"},
 			},
 		},
@@ -122,6 +129,9 @@ func TestHookExtensionValidationAndOptIn(t *testing.T) {
 	hooks, diagnostics := discoverHooks(manifest, pc)
 	if len(hooks) != 1 || len(diagnostics) != 1 {
 		t.Fatalf("hooks=%+v diagnostics=%+v", hooks, diagnostics)
+	}
+	if !hooks[0].FailOpen {
+		t.Fatalf("hooks[0] = %+v, want FailOpen=true", hooks[0])
 	}
 	writeTestFile(t, root, filepath.Join(ExtensionNamespace, "hooks.json"), raw)
 	if hooks, diagnostics := discoverHooks(manifest, pc); len(hooks) != 0 || len(diagnostics) != 1 {

@@ -6,10 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/evolution"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/evolution"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
 )
 
 func TestDefaultDraftGenerator_PrefersLateAddedSkillAsTargetWhenNoMatches(t *testing.T) {
@@ -228,5 +229,96 @@ func TestLLMDraftGenerator_BuildPromptIncludesLateAddedSkillHint(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "Suggested target skill name:") {
 		t.Fatalf("prompt missing suggested target skill name:\n%s", prompt)
+	}
+}
+
+func TestDefaultDraftGenerator_DoesNotDeployTruncatedSkillParagraphs(t *testing.T) {
+	workspace := t.TempDir()
+	generator := evolution.NewDefaultDraftGenerator(workspace)
+
+	sourcePath := filepath.Join(workspace, "skills", "source-skill", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(sourcePath), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	longBody := strings.Repeat("Complete sentence one. ", 40) + strings.Repeat("中文完整句。", 80)
+	sourceContent := "---\nname: source-skill\ndescription: source helper\n---\n# Source\n" + longBody + "\n"
+	if err := os.WriteFile(sourcePath, []byte(sourceContent), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	truncatedSummary := "Rassegna mattutina feature OpenClaw & Hermes.\n\n" +
+		"Obiettivo: informare Mauro delle nuove feature interessanti implementate in OpenClaw " +
+		"e Hermes Agent, valutando..."
+	truncatedFinal := "## OpenClaw\n\n" +
+		"Nessuna feature di rilievo nella stabile **v2026.12.4** (07/12 00:27 UTC, `ba32dcf`): " +
+		"le note sono quasi tutte affidabilita e permessi.\n" +
+		"- Permessi modello estesi a Talk, trascrizione e media generation " +
+		"([#212347](https://github.com/openclaw/ope..."
+
+	draft, err := generator.GenerateDraftWithEvidence(
+		context.Background(),
+		evolution.LearningRecord{
+			ID:            "rule-1",
+			Label:         "rassegna-mattutina-feature-openclaw-hermes",
+			Summary:       truncatedSummary,
+			TaskRecordIDs: []string{"task-1"},
+		},
+		[]skills.SkillInfo{{
+			Name:        "source-skill",
+			Path:        sourcePath,
+			Source:      "workspace",
+			Description: "source helper",
+		}},
+		evolution.DraftEvidence{
+			TaskRecords: []evolution.LearningRecord{{
+				ID:          "task-1",
+				Summary:     truncatedSummary,
+				FinalOutput: truncatedFinal,
+			}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("GenerateDraftWithEvidence: %v", err)
+	}
+	if draft.TargetSkillName != "rassegna-mattutina-feature-openclaw-hermes" {
+		t.Fatalf("TargetSkillName = %q", draft.TargetSkillName)
+	}
+	if draft.ChangeKind != evolution.ChangeKindCreate {
+		t.Fatalf("ChangeKind = %q, want create", draft.ChangeKind)
+	}
+	if !utf8.ValidString(draft.BodyOrPatch) {
+		t.Fatal("draft body is not valid UTF-8")
+	}
+	for _, forbidden := range []string{
+		"...",
+		"https://github.com/openclaw/ope",
+		"Obiettivo: informare",
+	} {
+		if strings.Contains(draft.BodyOrPatch, forbidden) {
+			t.Fatalf("draft body still contains truncated artifact %q:\n%s", forbidden, draft.BodyOrPatch)
+		}
+	}
+	for _, want := range []string{
+		"Rassegna mattutina feature OpenClaw & Hermes.",
+		"Nessuna feature di rilievo nella stabile",
+		"Complete sentence one.",
+	} {
+		if !strings.Contains(draft.BodyOrPatch, want) {
+			t.Fatalf("draft body missing %q:\n%s", want, draft.BodyOrPatch)
+		}
+	}
+
+	applier := evolution.NewApplier(evolution.NewPaths(workspace, ""), nil)
+	if applyErr := applier.ApplyDraft(context.Background(), workspace, draft); applyErr != nil {
+		t.Fatalf("ApplyDraft: %v", applyErr)
+	}
+	deployed, err := os.ReadFile(
+		filepath.Join(workspace, "skills", "rassegna-mattutina-feature-openclaw-hermes", "SKILL.md"),
+	)
+	if err != nil {
+		t.Fatalf("ReadFile(deployed): %v", err)
+	}
+	if strings.Contains(string(deployed), "...") {
+		t.Fatalf("deployed skill contains ellipsis:\n%s", string(deployed))
 	}
 }

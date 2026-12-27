@@ -48,7 +48,17 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 {
   "isolation": {
     "enabled": false,
+    "backend": "auto",
     "expose_paths": [],
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "host": "",
+      "remote_root": "",
+      "network": "",
+      "user": "",
+      "pull": "missing",
+      "extra_args": []
+    },
     "block_network": false
   }
 }
@@ -57,8 +67,17 @@ Restart PicoClaw after changing the block. There is no automatic fallback when t
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `enabled` | bool | `false` | Enables subprocess isolation |
+| `backend` | string | `"auto"` | `auto` selects the native backend for the platform (`bubblewrap`, `seatbelt`, `windows`); or choose `bubblewrap`, `seatbelt`, `windows`, or `docker` explicitly |
 | `expose_paths` | array | `[]` | Explicit host paths made visible inside the isolated environment; only used when `enabled` is `true` |
-| `block_network` | bool | `false` | Drops child processes into a separate network namespace. Linux only; preflight rejects it on macOS and Windows |
+| `block_network` | bool | `false` | Keeps child processes off the host network: a network namespace on Linux, `--network none` on Docker. Preflight rejects it on the native macOS and Windows backends |
+| `docker.image` | string | `""` | Required for `backend: "docker"`: image providing the command runtime and `/bin/sh` |
+| `docker.mcp_image` | string | `""` | Optional Docker image override for MCP stdio servers; empty uses `docker.image`. A per-server `tools.mcp.servers.<name>.isolation_image` overrides it |
+| `docker.host` | string | `""` | Optional Docker daemon endpoint (`ssh://user@host`, `tcp://host:2376`, ...). Empty uses `DOCKER_HOST`, the active Docker context, or the default socket |
+| `docker.remote_root` | string | `""` | Instance-root path on a remote Docker host when it differs from the local path; requires a shared filesystem mounted on both hosts |
+| `docker.network` | string | `""` | Docker `--network` value. Empty keeps Docker's default network (enabled); `none` disables container networking |
+| `docker.user` | string | host UID:GID | Container `--user` value |
+| `docker.pull` | string | `"missing"` | Docker `--pull` policy: `always`, `missing`, or `never`. With `missing`, PicoClaw pulls an absent image once before the first command that needs it, so pull progress does not end up in tool output or count against the command timeout |
+| `docker.extra_args` | array | `[]` | Additional trusted `docker run` arguments; lifecycle overrides (`--name`, `-d`, `--rm`, `--entrypoint`, `--tty`, `--attach`, `--sig-proxy`, ...) are rejected |
 
 ### `expose_paths`
 
@@ -121,7 +140,7 @@ A concrete observation on a Raspberry Pi with isolation enabled and `block_netwo
 
 From that sandbox an attacker can therefore brute-force SSH against the Pi itself and scan the whole LAN.
 
-Setting `block_network: true` passes `--unshare-net` to bubblewrap and places child processes in a fresh network namespace with only a loopback interface (`lo`). Connections to host services, the LAN or the internet fail with "connection refused" or "network unreachable".
+Setting `block_network: true` passes `--unshare-net` to bubblewrap when the kernel supports network namespaces and places child processes in a fresh network namespace with only a loopback interface (`lo`). Connections to host services, the LAN or the internet fail with "connection refused" or "network unreachable". If the kernel rejects `--unshare-net`, PicoClaw omits it with a warning and child processes keep sharing the host network.
 
 #### Deciding whether the sandbox needs network
 
@@ -144,24 +163,172 @@ When only some spawn sites need network, prefer an egress proxy, or a separate P
 
 | Platform | Backend | Notes |
 |----------|---------|-------|
-| Linux | `bwrap` (bubblewrap) | Required. PID namespace isolation is mandatory. Optional network namespace. |
+| Linux | `bwrap` (bubblewrap) | Required. Namespace flags unsupported by the kernel are omitted with warnings while mount namespace and filesystem view remain active. Optional network namespace. |
 | macOS | Seatbelt via `/usr/bin/sandbox-exec` | Same-path access only. Network remains available. |
 | Windows | Restricted token, low integrity, `Job Object` | Process-level restrictions. `expose_paths` is not supported. |
-| Other | None | Enabling isolation fails instead of pretending it succeeded. |
+| Any POSIX host (Linux, macOS, ...) | `docker` | Requires the Docker CLI and a reachable local or remote Docker daemon. Each child process runs in a container from `isolation.docker.image`. Not available when PicoClaw runs on Windows: host paths and `powershell` cannot be mapped into a Linux container, so preflight rejects it. |
+| Other | None (unless `backend: "docker"`) | Enabling isolation fails instead of pretending it succeeded. |
+
+### Docker
+
+Set `backend` to `docker` to run every isolated child process in a
+container. The image must provide the command and its runtime dependencies;
+for the `exec` tool it must contain `/bin/sh` (the Unix host shell path is
+mapped to the image's `/bin/sh`, `bash`, `dash`, `zsh`, or `ksh`). The
+repository provides a minimal Alpine image via `docker/Dockerfile.isolation`
+(busybox utilities plus `bash`, `curl`, `jq`, `ripgrep`, and `fd`; no language
+toolchains) and `make docker-isolation` builds it. Set `isolation.docker.image`
+to a custom image when sandboxed commands need Go, Python, Node, or other
+runtimes.
+
+```json
+{
+  "isolation": {
+    "enabled": true,
+    "backend": "docker",
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest"
+    }
+  }
+}
+```
+
+How the container is started:
+
+- `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`
+- Like the Linux backend, only `workspace` (rw), `runtime-user-env` (rw) and
+  `skills` (ro) under the instance root are bind-mounted, at the same absolute
+  paths; `config.json`, `.security.yml` and the rest of the root stay out of
+  the container. `expose_paths` rules add `ro`/`rw` bind mounts (with optional
+  target remapping); a rule whose target is the instance root re-exposes it.
+  The working directory and absolute path arguments are added
+  read-only when they are outside existing mounts; broad paths (`/`, direct
+  children of `/`, the home directory), system paths and shell strings with
+  metacharacters are never auto-mounted. Use `expose_paths` for those.
+- Working directory, command and arguments keep their host paths inside the
+  container. The image's `PATH` is used; host `PATH` is not forwarded.
+- The sanitized child environment is forwarded (`-e NAME`), except `PATH`,
+  `SSH_AUTH_SOCK` and `DOCKER_*` connection variables that merely mirror the
+  host's. A `DOCKER_*` variable configured for the child with a different value
+  (for example in an MCP server's `env`) is forwarded as given. The redirected `HOME` and
+  `USERPROFILE` values are passed explicitly.
+- The container runs as the host UID:GID by default (`docker.user`
+  overrides it).
+- Networking uses Docker's default network unless `docker.network` is set
+  (for example `none`) or `block_network: true` is set, which forces
+  `--network none`. Combining `block_network: true` with a non-`none`
+  `docker.network` fails preflight instead of silently ignoring one setting.
+- Containers are removed on normal exit by `--rm`. When a command is killed,
+  times out, or a stdio transport is force-closed, PicoClaw calls
+  `docker rm -f <name>` once the Docker CLI has been killed, because killing
+  the CLI alone leaves the container running. Forced MCP shutdown cleans up
+  all servers in parallel. Containers carry a
+  `picoclaw.isolation.owner=<hostname>:<pid>` label; when PicoClaw itself dies
+  without cleaning up (SIGKILL, OOM, crash), the next PicoClaw start on the same
+  host removes the containers whose owner process no longer exists (once per
+  daemon, in the background).
+- Preflight checks the Docker CLI, runs `docker info` to verify the daemon is
+  reachable, validates the configuration and checks that local mount sources
+  exist.
+
+#### MCP server image override
+
+Shell commands and MCP stdio servers can use different images. `exec` commands
+use `isolation.docker.image` (the minimal runtime image); if an MCP server needs
+Node, Python, Go, or other toolchains, build a specialized image starting from
+the isolation image (or point to any image with the required command) and select
+it with `isolation.docker.mcp_image`:
+
+```dockerfile
+FROM afjcjsbx/picoclaw-isolation:latest
+RUN apk add --no-cache python3
+```
+
+```json
+{
+  "isolation": {
+    "enabled": true,
+    "backend": "docker",
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "my-picoclaw-isolation-python:latest"
+    }
+  }
+}
+```
+
+To give individual servers different images, set `isolation_image` on the
+server entry under `tools.mcp.servers`:
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "playwright": {
+          "enabled": true,
+          "command": "npx",
+          "args": ["-y", "@playwright/mcp@latest"],
+          "isolation_image": "my-picoclaw-isolation-node:latest"
+        }
+      }
+    }
+  }
+}
+```
+
+Image precedence for an MCP stdio server is:
+`isolation_image` (per server) → `isolation.docker.mcp_image` →
+`isolation.docker.image`. The override applies only to the Docker backend and
+does not change the image used for `exec` commands. If `image` is the only
+field set, all isolated child processes use the same image as before.
+
+#### Remote Docker
+
+The Docker daemon can run on another machine. Set `isolation.docker.host`
+(for example `ssh://pi@buildbox` or `tcp://builder:2376`) or leave it empty and
+use Docker's own `DOCKER_HOST`, `DOCKER_CONTEXT`, and current context. For the
+Docker CLI, PicoClaw preserves the host `HOME`/`USERPROFILE`, `DOCKER_HOST`,
+`DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONFIG`,
+`PATH`, and `SSH_AUTH_SOCK`; these never enter the container. An explicit
+`docker.host` overrides `DOCKER_HOST` and ignores `DOCKER_CONTEXT`.
+
+Bind mounts are resolved by the Docker daemon, not by the machine running
+PicoClaw. Therefore the instance root must exist on the Docker host too:
+
+- If the same shared filesystem is mounted at the same absolute path on both
+  machines, no extra configuration is needed.
+- If the shared copy has a different path on the Docker host, set
+  `docker.remote_root` to that path (absolute POSIX path). Mount sources under
+  the local instance root are translated to `remote_root`, while container
+  targets keep the original local paths, so commands and arguments work
+  unchanged. For example, local `/home/pi/.picoclaw` with remote_
+  root `/srv/picoclaw` mounts `/srv/picoclaw` at `/home/pi/.picoclaw` inside
+  the container.
+- Paths in `expose_paths` outside the instance root must exist at the same
+  path on the Docker host unless they are under `remote_root`.
+
+A fully remote daemon without any shared filesystem is not supported: bind
+mounts cannot copy files, and per-command copying would break background
+processes and MCP stdio servers and cost too much I/O on constrained hardware.
+Use an NFS/SMB/SSHFS mount, a Docker context served by a machine that shares
+the workspace, or keep the daemon local. The container itself always sees the
+image's own system userland; host system paths are not mounted.
 
 ### Linux
 
 The Linux backend depends on `bwrap` (bubblewrap). It provides:
 
-- a minimal filesystem view
-- PID namespace isolation (required; the sandbox has its own PID table and `/proc` only describes its own processes)
-- IPC namespace isolation
+- a minimal filesystem view via a mount namespace
+- PID namespace isolation when supported by the kernel (the sandbox has its own PID table and `/proc` only describes its own processes; otherwise the flag is omitted with a warning)
+- IPC namespace isolation when supported by the kernel
 - a redirected child-process user environment
 - `source -> target` read-only or read-write mounts
 - all Linux capabilities dropped (`--cap-drop ALL`)
 - a new session (`--new-session`) with no controlling terminal, blocking TIOCSTI-based terminal injection (CVE-2017-5226)
 - an ephemeral `/tmp` tmpfs per sandbox; the host `/tmp` is not exposed
-- optional network namespace isolation (`block_network: true`)
+- optional network namespace isolation (`block_network: true`) when supported by the kernel
 
 #### Instance root and default mounts
 
@@ -227,12 +394,19 @@ When isolation is enabled on Linux, `PICOCLAW_CONFIG` is not passed to `exec` ch
 
 There is no automatic fallback when `bwrap` is missing. PicoClaw probes bubblewrap namespace flags once at startup.
 
-The PID namespace (`--unshare-pid`) is required. If the probe fails, startup fails with a clear error naming the fix:
+Kernel-supported namespace flags are used normally. When the kernel rejects a flag with `Creating new namespace failed`, PicoClaw omits that flag with a warning and continues with bubblewrap's mount namespace and filesystem view:
+
+- `--unshare-pid` unavailable: PID namespace isolation is skipped; host processes remain visible through `/proc`.
+- `--unshare-user` unavailable: user namespace isolation is skipped; `--cap-drop ALL` still clears capability sets for root.
+- `--unshare-ipc` unavailable: IPC namespace isolation is skipped.
+- `--unshare-net` unavailable with `block_network: true`: network namespace isolation is skipped with a warning; child processes share the host network.
+
+If a non-namespace probe fails, for example because `/proc` is masked in Docker, startup fails with a clear error naming the fix:
 
 - Docker: add `--security-opt systempaths=unconfined`
 - Kubernetes: set `procMount: Unmasked`
 
-To opt out entirely, set `"isolation.enabled": false` (risk: no filesystem isolation). Optional flags such as `--unshare-ipc` are dropped with a warning when the kernel rejects them with `Creating new namespace failed` (EINVAL); the mount namespace, filesystem view and user environment remain active.
+To opt out entirely, set `"isolation.enabled": false` (risk: no filesystem isolation).
 
 Supported bubblewrap versions:
 
@@ -248,7 +422,7 @@ Linux also rejects any `expose_paths` rule whose `target` passes through a symli
 
 #### Do not run as root
 
-When the effective uid is 0, bwrap does not create a user namespace automatically, so the sandboxed process would otherwise keep the full host capability set even after `--cap-drop`. PicoClaw passes `--unshare-user` for root callers, which creates a new user namespace where capabilities are reset to zero. Running as root still leaves a wider attack surface than a dedicated unprivileged user.
+When the effective uid is 0, bwrap does not create a user namespace automatically, so the sandboxed process would otherwise keep the full host capability set even after `--cap-drop`. PicoClaw passes `--unshare-user` for root callers when the kernel supports user namespaces, which creates a new user namespace where capabilities are reset to zero; when user namespaces are unavailable, the flag is omitted with a warning and `--cap-drop ALL` still clears the capability sets. Running as root still leaves a wider attack surface than a dedicated unprivileged user.
 
 ### macOS
 
@@ -355,11 +529,12 @@ They complement each other and do not replace each other.
 ## Current Limits
 
 - Linux isolation uses `bwrap`, not a custom in-process isolation runtime.
-- Linux enables a dedicated PID namespace by default; Docker containers must add `--security-opt systempaths=unconfined`.
+- Linux uses a mount namespace and filesystem view by default; optional namespaces (PID, user, IPC, network) are used when the kernel supports them and omitted with warnings otherwise. Docker containers must add `--security-opt systempaths=unconfined` when `/proc` is masked.
 - Windows does not yet implement full host ACL enforcement for every allowed or denied path.
 - macOS Seatbelt does not support `source -> target` path remapping and relies on Apple's deprecated `sandbox-exec`.
 - Isolation covers child processes, not the main `picoclaw` process.
-- `block_network` is Linux only.
+- `block_network` is supported on Linux bubblewrap and the Docker backend; native macOS and Windows backends reject it.
+- The Docker backend requires shared storage (or same-path mounts) between PicoClaw and the Docker host when the daemon is remote, and relies on the configured image for the runtime userland and tools. `docker.extra_args` is trusted configuration and can weaken isolation (for example `--privileged` or extra mounts).
 
 ## Implementation Reference
 

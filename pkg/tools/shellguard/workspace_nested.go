@@ -21,16 +21,22 @@ func (s *workspaceState) checkNested(
 
 	switch l.name {
 	case "eval", "trap":
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		// These execute a string the static pass cannot follow without
 		// reimplementing the shell; fail closed under workspace restriction.
 		return newWorkspaceError(l.name + " cannot be validated under workspace restriction")
 	}
-	if l.env != nil {
+	if l.env != nil && !s.policy.ProtectedOnly {
 		if err := checkEnvLaunch(l.env); err != nil {
 			return err
 		}
 	}
 	if l.opaque != "" {
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		return newWorkspaceError("dynamic command cannot be validated under workspace restriction")
 	}
 
@@ -48,6 +54,9 @@ func (s *workspaceState) checkNested(
 
 	for _, script := range l.scripts {
 		if script.dynamic {
+			if s.policy.ProtectedOnly {
+				continue
+			}
 			return newWorkspaceError("dynamic shell script cannot be validated under workspace restriction")
 		}
 		if err := checkWorkspaceScript(script.text, s.nestedPolicy(), depth+1); err != nil {
@@ -72,6 +81,9 @@ func (s *workspaceState) checkHeredocScripts(redirs []*syntax.Redirect, depth in
 			continue
 		}
 		if body.dynamic {
+			if s.policy.ProtectedOnly {
+				continue
+			}
 			return newWorkspaceError("dynamic shell script cannot be validated under workspace restriction")
 		}
 		if err := checkWorkspaceScript(body.text, s.nestedPolicy(), depth+1); err != nil {

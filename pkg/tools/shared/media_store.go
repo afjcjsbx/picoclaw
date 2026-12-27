@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 )
 
 // ErrMediaStoreRegistration reports that the temporary file was written but the

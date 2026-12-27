@@ -3,7 +3,10 @@ package integrationtools
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestReactionTool_Execute_UsesContextMessageIDByDefault(t *testing.T) {
@@ -17,7 +20,7 @@ func TestReactionTool_Execute_UsesContextMessageIDByDefault(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-100", "")
+	ctx := toolshared.WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-100", "")
 	result := tool.Execute(ctx, map[string]any{})
 	if result.IsError {
 		t.Fatalf("expected success, got error: %s", result.ForLLM)
@@ -36,7 +39,7 @@ func TestReactionTool_Execute_AllowsExplicitMessageIDOverride(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-context", "")
+	ctx := toolshared.WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-context", "")
 	result := tool.Execute(ctx, map[string]any{"message_id": "msg-explicit"})
 	if result.IsError {
 		t.Fatalf("expected success, got error: %s", result.ForLLM)
@@ -50,7 +53,7 @@ func TestReactionTool_Execute_MissingMessageID(t *testing.T) {
 	tool := NewReactionTool()
 	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error { return nil })
 
-	ctx := WithToolContext(context.Background(), "telegram", "chat-1")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
 	result := tool.Execute(ctx, map[string]any{})
 	if !result.IsError {
 		t.Fatal("expected error")
@@ -66,7 +69,7 @@ func TestReactionTool_Execute_CallbackError(t *testing.T) {
 		return errors.New("unsupported")
 	})
 
-	ctx := WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-100", "")
+	ctx := toolshared.WithToolInboundContext(context.Background(), "telegram", "chat-1", "msg-100", "")
 	result := tool.Execute(ctx, map[string]any{})
 	if !result.IsError {
 		t.Fatal("expected error")
@@ -92,5 +95,38 @@ func TestReactionTool_Parameters(t *testing.T) {
 	}
 	if _, ok := props["chat_id"]; !ok {
 		t.Fatal("expected chat_id parameter")
+	}
+}
+
+func TestReactionTool_Execute_CrossChannelRequiresChatID(t *testing.T) {
+	tool := NewReactionTool()
+	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+		t.Fatalf("callback must not run, got %s:%s:%s", channel, chatID, messageID)
+		return nil
+	})
+
+	ctx := toolshared.WithToolInboundContext(context.Background(), "pico", "pico:session-1", "msg-1", "")
+	result := tool.Execute(ctx, map[string]any{"channel": "telegram", "message_id": "9"})
+
+	if !result.IsError {
+		t.Fatal("expected error for a cross-channel reaction without chat_id")
+	}
+	if !strings.Contains(result.ForLLM, `chat_id is required when targeting channel "telegram"`) {
+		t.Fatalf("unexpected error: %q", result.ForLLM)
+	}
+}
+
+func TestReactionTool_Execute_DoesNotReuseInboundMessageIDElsewhere(t *testing.T) {
+	tool := NewReactionTool()
+	tool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
+		t.Fatalf("callback must not run, got %s:%s:%s", channel, chatID, messageID)
+		return nil
+	})
+
+	ctx := toolshared.WithToolInboundContext(context.Background(), "pico", "pico:session-1", "msg-1", "")
+	result := tool.Execute(ctx, map[string]any{"channel": "telegram", "chat_id": "42"})
+
+	if !result.IsError || result.ForLLM != "message_id is required" {
+		t.Fatalf("expected message_id is required, got error=%v %q", result.IsError, result.ForLLM)
 	}
 }

@@ -55,12 +55,12 @@ Feishu (international name: Lark) is an enterprise collaboration platform by Byt
 6. Run `picoclaw gateway` to start the service
 7. Search for the bot name in Feishu and start a conversation
 
-> PicoClaw connects to Feishu using WebSocket/SDK mode — no public callback address or Webhook URL is required.
+> PicoClaw connects to Feishu using the WebSocket long-connection mode — no public callback address or Webhook URL is required.
 >
 > `encrypt_key` and `verification_token` are optional; enabling event encryption is recommended for production environments.
 >
 > For custom emoji references, see: [Feishu Emoji List](https://open.larkoffice.com/document/server-docs/im-v1/message-reaction/emojis-introduce)
 
-## Platform Limitations
+## Platform Support
 
-> ⚠️ **Feishu channel does not support 32-bit devices.** The Feishu SDK only provides 64-bit builds. Devices running armv6, armv7, mipsle, or other 32-bit architectures cannot use the Feishu channel. For messaging on 32-bit devices, use Telegram, Discord, or OneBot instead.
+The Feishu channel uses a small built-in HTTP/WebSocket client, so it builds and runs on both 64-bit and 32-bit targets (including armv6, armv7, and mipsle).

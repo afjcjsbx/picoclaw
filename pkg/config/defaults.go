@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg"
 )
 
 // DefaultConfig returns the default configuration for PicoClaw.
@@ -20,20 +20,15 @@ func DefaultConfig() *Config {
 		Version: CurrentVersion,
 		// Isolation is opt-in so existing installations keep their current behavior
 		// until the user explicitly enables subprocess sandboxing.
-		Isolation: IsolationConfig{
-			Enabled: false,
-		},
+		Isolation: IsolationConfig{},
 		Agents: AgentsConfig{
 			Defaults: AgentDefaults{
 				Workspace:                 workspacePath,
 				RestrictToWorkspace:       true,
-				Provider:                  "",
 				MaxTokens:                 32768,
-				Temperature:               nil, // nil means use provider default
-				MaxToolIterations:         50,
+				MaxToolIterations:         250,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
-				SummarizeMessageThreshold: 20,
 				SummarizeTokenPercent:     75,
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
@@ -41,15 +36,17 @@ func DefaultConfig() *Config {
 				MaxBootstrapChars:         DefaultMaxBootstrapChars,
 				MaxBootstrapTotalChars:    DefaultMaxBootstrapTotalChars,
 				ToolFeedback: ToolFeedbackConfig{
-					Enabled:          false,
-					MaxArgsLength:    300,
-					SeparateMessages: false,
+					MaxArgsLength: 300,
 				},
 				LoopDetection: LoopDetectionConfig{
-					Enabled:           false,
-					RepeatThreshold:   DefaultLoopDetectionRepeatThreshold,
-					CriticalThreshold: DefaultLoopDetectionCriticalThreshold,
-					WindowSize:        DefaultLoopDetectionWindowSize,
+					Enabled:                  true,
+					RepeatThreshold:          DefaultLoopDetectionRepeatThreshold,
+					CriticalThreshold:        DefaultLoopDetectionCriticalThreshold,
+					WindowSize:               DefaultLoopDetectionWindowSize,
+					FailureRepeatThreshold:   DefaultLoopDetectionFailureRepeatThreshold,
+					FailureCriticalThreshold: DefaultLoopDetectionFailureCriticalThreshold,
+					MaxWebSearches:           DefaultLoopDetectionMaxWebSearches,
+					MaxSubagents:             DefaultLoopDetectionMaxSubagents,
 				},
 				Memory: MemoryConfig{
 					Enabled:               true,
@@ -59,7 +56,6 @@ func DefaultConfig() *Config {
 					RecentDailyNotesCount: DefaultRecentDailyNotesCount,
 					DailyNotesCharLimit:   DefaultDailyNotesCharLimit,
 				},
-				SplitOnMarker:           false,
 				MaxLLMRetries:           2,
 				LLMRetryBackoffSecs:     2,
 				LLMRetryOnEmptyContent:  true,
@@ -76,11 +72,17 @@ func DefaultConfig() *Config {
 			// defaults through VacuumEnabled and EffectiveCheckIntervalMinutes.
 		},
 		Evolution: EvolutionConfig{
-			Enabled:         false,
-			Mode:            "observe",
-			MinTaskCount:    2,
-			MinSuccessRatio: 0.7,
-			ColdPathTrigger: "after_turn",
+			Mode:                 "observe",
+			MinTaskCount:         2,
+			MinSuccessRatio:      0.7,
+			ColdPathTrigger:      "after_turn",
+			ReviewEveryTurns:     10,
+			ReviewEveryToolCalls: 10,
+			MinIdleMinutes:       15,
+			IntervalHours:        24,
+			MaxInputChars:        64_000,
+			MaxCallsPerRun:       64,
+			SkipWhenBusy:         true,
 		},
 		Channels: defaultChannels(),
 		Hooks: HooksConfig{
@@ -345,11 +347,10 @@ func DefaultConfig() *Config {
 			Logging: defaultEventLoggingConfig(),
 		},
 		Tools: ToolsConfig{
-			FilterSensitiveData:  true,
-			FilterMinLength:      8,
-			MaxInlineResultChars: DefaultMaxInlineResultChars,
-			ArtifactMaxFiles:     DefaultArtifactMaxFiles,
-			ArtifactMaxAgeHours:  DefaultArtifactMaxAgeHours,
+			FilterSensitiveData: true,
+			FilterMinLength:     8,
+			ArtifactMaxFiles:    DefaultArtifactMaxFiles,
+			ArtifactMaxAgeHours: DefaultArtifactMaxAgeHours,
 			MediaCleanup: MediaCleanupConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,
@@ -361,59 +362,47 @@ func DefaultConfig() *Config {
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				Provider:        "auto",
-				PreferNative:    true,
-				Proxy:           "",
-				FetchLimitBytes: 10 * 1024 * 1024, // 10MB by default
-				Format:          "plaintext",
+				Provider:         "auto",
+				MultiConcurrency: 3,
+				PreferNative:     true,
+				FetchLimitBytes:  10 * 1024 * 1024, // 10MB by default
+				Format:           "plaintext",
 				Brave: BraveConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				Tavily: TavilyConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				Kagi: KagiConfig{
-					Enabled:    false,
 					BaseURL:    "https://kagi.com/api/v1/search",
 					MaxResults: 5,
 				},
 				Keenable: KeenableConfig{
-					Enabled:    false,
+					Enabled:    true,
 					BaseURL:    "https://api.keenable.ai",
 					MaxResults: 5,
 				},
-				Sogou: SogouConfig{
+				Firecrawl: FirecrawlConfig{
 					Enabled:    true,
-					MaxResults: 5,
-				},
-				DuckDuckGo: DuckDuckGoConfig{
-					Enabled:    false,
+					BaseURL:    "https://api.firecrawl.dev",
 					MaxResults: 5,
 				},
 				Gemini: GeminiSearchConfig{
-					Enabled:    false,
 					Model:      "gemini-2.5-flash",
 					MaxResults: 5,
 				},
 				Perplexity: PerplexityConfig{
-					Enabled:    false,
 					MaxResults: 5,
 				},
 				SearXNG: SearXNGConfig{
-					Enabled:    false,
-					BaseURL:    "",
 					MaxResults: 5,
 				},
 				GLMSearch: GLMSearchConfig{
-					Enabled:      false,
 					BaseURL:      "https://open.bigmodel.cn/api/paas/v4/web_search",
 					SearchEngine: "search_std",
 					MaxResults:   5,
 				},
 				BaiduSearch: BaiduSearchConfig{
-					Enabled:    false,
 					BaseURL:    "https://qianfan.baidubce.com/v2/ai_search/web_search",
 					MaxResults: 10,
 				},
@@ -424,6 +413,7 @@ func DefaultConfig() *Config {
 				},
 				ExecTimeoutMinutes: 5,
 				AllowCommand:       true,
+				MaxConcurrent:      DefaultCronMaxConcurrent,
 			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{
@@ -432,7 +422,6 @@ func DefaultConfig() *Config {
 				EnableDenyPatterns:     true,
 				RiskThreshold:          "medium",
 				UnknownCommandPolicy:   ExecUnknownCommandAsk,
-				AllowRemote:            false,
 				TimeoutSeconds:         DefaultExecTimeoutSeconds,
 				MaxOutputChars:         DefaultExecMaxOutputChars,
 				ApprovalTimeoutSeconds: DefaultExecApprovalTimeoutSeconds,
@@ -456,32 +445,28 @@ func DefaultConfig() *Config {
 					},
 				},
 				MaxConcurrentSearches: 2,
-				SearchCache: SearchCacheConfig{
-					MaxSize:    50,
-					TTLSeconds: 300,
-				},
 			},
 			SendFile: ToolConfig{
 				Enabled: true,
 			},
-			SendTTS: ToolConfig{
-				Enabled: false,
+			SendTTS: ToolConfig{},
+			SessionSearch: SessionSearchToolConfig{
+				ToolConfig: ToolConfig{Enabled: true},
+				Visibility: SessionVisibilityChat,
 			},
 			MCP: MCPConfig{
-				ToolConfig: ToolConfig{
-					Enabled: false,
-				},
+				ToolConfig: ToolConfig{},
 				Discovery: ToolDiscoveryConfig{
-					Enabled:          false,
 					TTL:              5,
 					MaxSearchResults: 5,
-					UseBM25:          true,
-					UseRegex:         false,
 				},
 				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
 				Servers:            map[string]MCPServerConfig{},
 			},
 			AppendFile: ToolConfig{
+				Enabled: true,
+			},
+			DeleteFile: ToolConfig{
 				Enabled: true,
 			},
 			EditFile: ToolConfig{
@@ -490,9 +475,7 @@ func DefaultConfig() *Config {
 			FindSkills: ToolConfig{
 				Enabled: true,
 			},
-			I2C: ToolConfig{
-				Enabled: false, // Hardware tool - Linux only
-			},
+			I2C: ToolConfig{},
 			InstallSkill: ToolConfig{
 				Enabled: true,
 			},
@@ -502,15 +485,20 @@ func DefaultConfig() *Config {
 			LoadImage: ToolConfig{
 				Enabled: true,
 			},
+			LoadVideo: LoadVideoToolConfig{
+				ToolConfig:     ToolConfig{}, // needs a video-capable model
+				TimeoutSeconds: DefaultLoadVideoTimeoutSeconds,
+				Temperature: func() *float64 {
+					v := DefaultLoadVideoTemperature
+					return &v
+				}(),
+			},
 			Message: MessageToolsConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				MediaEnabled: false,
 			},
-			Reaction: ToolConfig{
-				Enabled: false,
-			},
+			Reaction: ToolConfig{},
 			ReadFile: ReadFileToolConfig{
 				Enabled:         true,
 				Mode:            ReadFileModeAuto,
@@ -518,20 +506,14 @@ func DefaultConfig() *Config {
 				MaxLines:        DefaultReadFileMaxLines,
 				MaxLineLength:   DefaultReadFileMaxLineLength,
 			},
-			Serial: ToolConfig{
-				Enabled: false, // Hardware tool - requires host serial ports
-			},
+			Serial:      ToolConfig{},
 			SearchFiles: ToolConfig{Enabled: true},
 			Spawn: ToolConfig{
 				Enabled: true,
 			},
-			Todo: ToolConfig{Enabled: false},
-			SpawnStatus: ToolConfig{
-				Enabled: false,
-			},
-			SPI: ToolConfig{
-				Enabled: false, // Hardware tool - Linux only
-			},
+			Todo:        ToolConfig{},
+			SpawnStatus: ToolConfig{},
+			SPI:         ToolConfig{},
 			Subagent: ToolConfig{
 				Enabled: true,
 			},
@@ -547,21 +529,10 @@ func DefaultConfig() *Config {
 			Interval: 30,
 		},
 		Devices: DevicesConfig{
-			Enabled:    false,
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{
-			ModelName:         "",
-			TTSModelName:      "",
-			EchoTranscription: false,
-			ElevenLabsAPIKey:  "",
-		},
-		BuildInfo: BuildInfo{
-			Version:   Version,
-			GitCommit: GitCommit,
-			BuildTime: BuildTime,
-			GoVersion: GoVersion,
-		},
+		Voice:     VoiceConfig{},
+		BuildInfo: CurrentBuildInfo(),
 	}
 }
 

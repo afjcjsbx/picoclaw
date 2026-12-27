@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 // PicoClaw - Ultra-lightweight personal AI agent
 // Inspired by and based on nanobot: https://github.com/HKUDS/nanobot
 // License: MIT
@@ -8,30 +10,37 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/mcp"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
 )
 
 type mcpRuntime struct {
-	initOnce sync.Once
-	mu       sync.Mutex
-	manager  *mcp.Manager
-	initErr  error
-	statuses map[string]mcp.ServerStatus
+	initOnce  sync.Once
+	mu        sync.Mutex
+	manager   *mcp.Manager
+	signature string
+	initErr   error
+	statuses  map[string]mcp.ServerStatus
 }
 
 func (r *mcpRuntime) reset() *mcp.Manager {
 	r.mu.Lock()
 	manager := r.manager
 	r.manager = nil
+	r.signature = ""
 	r.initErr = nil
 	r.statuses = nil
 	r.initOnce = sync.Once{}
@@ -39,23 +48,30 @@ func (r *mcpRuntime) reset() *mcp.Manager {
 	return manager
 }
 
-func (r *mcpRuntime) setManager(manager *mcp.Manager) {
+func (r *mcpRuntime) setManager(manager *mcp.Manager, signature string) {
 	r.mu.Lock()
 	r.manager = manager
+	r.signature = signature
 	r.initErr = nil
 	r.statuses = nil
 	r.mu.Unlock()
 }
 
-func (r *mcpRuntime) setInitErr(err error) {
+// matchesSignature reports whether the current manager can serve a registry
+// whose MCP connection configuration has the given signature.
+func (r *mcpRuntime) matchesSignature(signature string) bool {
 	r.mu.Lock()
-	r.initErr = err
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	return signature != "" &&
+		r.signature == signature &&
+		r.manager != nil &&
+		!r.manager.IsClosed()
 }
 
 func (r *mcpRuntime) setFailure(err error, statuses map[string]mcp.ServerStatus) {
 	r.mu.Lock()
 	r.initErr = err
+	r.signature = ""
 	r.statuses = cloneMCPStatuses(statuses)
 	r.mu.Unlock()
 }
@@ -92,13 +108,8 @@ func (r *mcpRuntime) takeManager() *mcp.Manager {
 	defer r.mu.Unlock()
 	manager := r.manager
 	r.manager = nil
+	r.signature = ""
 	return manager
-}
-
-func (r *mcpRuntime) hasManager() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.manager != nil
 }
 
 func (r *mcpRuntime) getManager() *mcp.Manager {
@@ -114,16 +125,17 @@ func (al *AgentLoop) warnMCPInitFailure(err error) {
 		map[string]any{"error": err.Error()})
 }
 
-// ensureMCPInitialized loads MCP servers/tools once so both Run() and direct
-// agent mode share the same initialization path.
-func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
+// mcpInitializationConfig returns the MCP configuration for the current
+// registry and the workspace used to resolve relative env files. The boolean
+// is false when MCP is disabled or there is nothing to initialize.
+func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) {
 	if !al.cfg.Tools.IsToolEnabled("mcp") {
-		return nil
+		return config.MCPConfig{}, "", false
 	}
 
 	if al.cfg.Tools.MCP.Servers == nil || len(al.cfg.Tools.MCP.Servers) == 0 {
 		logger.WarnCF("agent", "MCP is enabled but no servers are configured, skipping MCP initialization", nil)
-		return nil
+		return config.MCPConfig{}, "", false
 	}
 
 	mcpCfg := filterMCPConfigServers(al.cfg.Tools.MCP, al.registry.allowedMCPServers())
@@ -133,7 +145,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			"No MCP servers selected after applying per-agent mcpServers allowlists",
 			nil,
 		)
-		return nil
+		return config.MCPConfig{}, "", false
 	}
 
 	findValidServer := false
@@ -144,17 +156,89 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 	}
 	if !findValidServer {
 		logger.WarnCF("agent", "MCP is enabled but no valid servers are configured, skipping MCP initialization", nil)
+		return config.MCPConfig{}, "", false
+	}
+
+	workspacePath := al.cfg.WorkspacePath()
+	if defaultAgent := al.registry.GetDefaultAgent(); defaultAgent != nil && defaultAgent.Workspace != "" {
+		workspacePath = defaultAgent.Workspace
+	}
+	return mcpCfg, workspacePath, true
+}
+
+// mcpServerConnectionSignature captures only the server fields that require a
+// new connection. Tool-registration settings (deferred, allow/exclude lists,
+// parallel-safety, discovery) are intentionally excluded: a reload can rebuild
+// the agent tool registries over the existing live connections.
+type mcpServerConnectionSignature struct {
+	Enabled bool   `json:"enabled"`
+	Type    string `json:"type,omitempty"`
+	// The fields that decide which process runs, shared with the lazy tool cache key.
+	mcp.ProcessIdentity
+	URL     string                 `json:"url,omitempty"`
+	Headers map[string]string      `json:"headers,omitempty"`
+	OAuth   *config.MCPOAuthConfig `json:"oauth,omitempty"`
+
+	Lazy               bool `json:"lazy,omitempty"`
+	IdleTimeoutSeconds int  `json:"idle_timeout_seconds,omitempty"`
+}
+
+// mcpConnectionSignature returns a stable digest of the MCP settings that
+// require reconnecting server processes. An unchanged signature lets a reload
+// keep the current manager and its child processes alive.
+func mcpConnectionSignature(cfg *config.Config, mcpCfg config.MCPConfig, workspace string) string {
+	if cfg == nil {
+		return ""
+	}
+
+	servers := make(map[string]mcpServerConnectionSignature, len(mcpCfg.Servers))
+	for name, server := range mcpCfg.Servers {
+		servers[name] = mcpServerConnectionSignature{
+			Enabled:         server.Enabled,
+			Type:            server.Type,
+			ProcessIdentity: mcp.ProcessIdentityOf(server),
+			URL:             server.URL,
+			Headers:         server.Headers,
+			OAuth:           server.OAuth,
+
+			Lazy:               server.Lazy,
+			IdleTimeoutSeconds: server.IdleTimeoutSeconds,
+		}
+	}
+
+	payload := struct {
+		Enabled   bool                                    `json:"enabled"`
+		Servers   map[string]mcpServerConnectionSignature `json:"servers"`
+		Workspace string                                  `json:"workspace"`
+		Isolation config.IsolationConfig                  `json:"isolation"`
+	}{
+		Enabled:   mcpCfg.Enabled,
+		Servers:   servers,
+		Workspace: workspace,
+		Isolation: cfg.Isolation,
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// ensureMCPInitialized loads MCP servers/tools once so both Run() and direct
+// agent mode share the same initialization path.
+func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
+	mcpCfg, workspacePath, ok := al.mcpInitializationConfig()
+	if !ok {
 		return nil
 	}
 
 	al.mcp.initOnce.Do(func() {
-		mcpManager := mcp.NewManager(mcp.WithRuntimeEvents(al.runtimeEvents))
-
-		defaultAgent := al.registry.GetDefaultAgent()
-		workspacePath := al.cfg.WorkspacePath()
-		if defaultAgent != nil && defaultAgent.Workspace != "" {
-			workspacePath = defaultAgent.Workspace
-		}
+		mcpManager := mcp.NewManager(
+			mcp.WithRuntimeEvents(al.runtimeEvents),
+			mcp.WithLazyServers(filepath.Join(config.GetHome(), "cache", "mcp")),
+		)
 
 		if err := mcpManager.LoadFromMCPConfig(ctx, mcpCfg, workspacePath); err != nil {
 			wrappedErr := fmt.Errorf("failed to load MCP servers: %w", err)
@@ -172,144 +256,299 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			return
 		}
 
-		// Register MCP tools for all agents
-		servers := mcpManager.GetServers()
-		uniqueTools := 0
-		totalRegistrations := 0
-		agentIDs := al.registry.ListAgentIDs()
-		agentCount := len(agentIDs)
+		if err := al.registerMCPTools(mcpManager, mcpCfg); err != nil {
+			al.mcp.setFailure(err, mcpManager.GetServerStatuses())
+			logger.WarnCF("agent", "Failed to register MCP tools, MCP tools will not be available",
+				map[string]any{
+					"error": err.Error(),
+				})
+			if closeErr := mcpManager.Close(); closeErr != nil {
+				logger.ErrorCF("agent", "Failed to close MCP manager",
+					map[string]any{
+						"error": closeErr.Error(),
+					})
+			}
+			return
+		}
 
-		for serverName, conn := range servers {
-			uniqueTools += len(conn.Tools)
+		al.mcp.setManager(mcpManager, mcpConnectionSignature(al.cfg, mcpCfg, workspacePath))
+	})
 
-			// Determine whether this server's tools should be deferred (hidden).
-			// Per-server "deferred" field takes precedence over the global Discovery.Enabled.
-			serverCfg := mcpCfg.Servers[serverName]
-			registerAsHidden := serverCfg.EffectiveDeferred(al.cfg.Tools.MCP.Discovery.Enabled)
-			registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
+	return al.mcp.getInitErr()
+}
 
-			for _, tool := range conn.Tools {
-				for _, agentID := range agentIDs {
-					agent, ok := al.registry.GetAgent(agentID)
-					if !ok {
-						continue
-					}
-					if !agent.AllowsMCPServer(serverName) {
-						logger.DebugCF("agent", "Skipped MCP tool registration by agent mcpServers allowlist",
-							map[string]any{
-								"agent_id": agentID,
-								"server":   serverName,
-								"tool":     tool.Name,
-							})
-						continue
-					}
+// discoveryBridgeLimits resolves the configured discovery limits, applying the
+// defaults shared by every bridge installation path.
+func discoveryBridgeLimits(discovery config.ToolDiscoveryConfig) (ttl, limit int) {
+	ttl, limit = discovery.TTL, discovery.MaxSearchResults
+	if ttl <= 0 {
+		ttl = 5
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	return ttl, limit
+}
 
-					mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
-					toolName := mcpTool.Name()
-					mcpTool.SetWorkspace(agent.Workspace)
-					mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
-					mcpTool.SetEventPublisher(al.runtimeEvents)
-					mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
+// installDiscoveryBridges registers the stable tool_search/tool_describe/
+// tool_call bridge on an agent. Startup replaces same-named MCP tools so the
+// bridge always wins; late registration keeps an existing bridge and only
+// fills the missing parts.
+func installDiscoveryBridges(agent *AgentInstance, ttl, limit int, replace bool) {
+	search := tools.NewBM25SearchTool(agent.Tools, ttl, limit)
+	describe := tools.NewToolDescribeTool(agent.Tools)
+	call := tools.NewToolCallTool(agent.Tools)
+	if replace {
+		agent.Tools.Register(search)
+		agent.Tools.Register(describe)
+		agent.Tools.Register(call)
+		return
+	}
+	if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+		_, _ = agent.Tools.RegisterUnique(search, false)
+	}
+	if _, ok := agent.Tools.Get(tools.ToolDescribeName); !ok {
+		_, _ = agent.Tools.RegisterUnique(describe, false)
+	}
+	if _, ok := agent.Tools.Get(tools.ToolCallName); !ok {
+		_, _ = agent.Tools.RegisterUnique(call, false)
+	}
+}
 
-					if registerAsHidden {
-						agent.Tools.RegisterHidden(mcpTool)
-					} else {
-						agent.Tools.Register(mcpTool)
-					}
-					if !toolRegistryIncludes(agent.Tools, toolName) {
-						continue
-					}
+// registerMCPTools registers the tools exposed by mcpManager on every agent in
+// the current registry. It is safe to call with an existing manager so a reload
+// can rebuild agent tool registries without reconnecting MCP servers.
+func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCPConfig) error {
+	// Register MCP tools for all agents
+	servers := mcpManager.GetServers()
+	uniqueTools := 0
+	totalRegistrations := 0
+	agentIDs := al.registry.ListAgentIDs()
+	agentCount := len(agentIDs)
 
-					recordRegisteredMCPTool(registeredToolsByAgent, agentID, toolName)
-					totalRegistrations++
-					logger.DebugCF("agent", "Registered MCP tool",
+	for serverName, conn := range servers {
+		// Determine whether this server's tools should be deferred (hidden).
+		// Per-server "deferred" field takes precedence over the global Discovery.Enabled.
+		serverCfg := mcpCfg.Servers[serverName]
+		// Apply the server's allow_tools/exclude_tools filters before any
+		// registration so filtered-out tools never reach an agent.
+		serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
+		uniqueTools += len(serverTools)
+		registerAsHidden := serverCfg.EffectiveDeferred(al.cfg.Tools.MCP.Discovery.Enabled)
+		registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
+
+		for _, tool := range serverTools {
+			for _, agentID := range agentIDs {
+				agent, ok := al.registry.GetAgent(agentID)
+				if !ok {
+					continue
+				}
+				if !agent.AllowsMCPServer(serverName) {
+					logger.DebugCF("agent", "Skipped MCP tool registration by agent mcpServers allowlist",
 						map[string]any{
 							"agent_id": agentID,
 							"server":   serverName,
 							"tool":     tool.Name,
-							"name":     toolName,
-							"deferred": registerAsHidden,
 						})
-				}
-			}
-
-			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
-				if !ok {
 					continue
 				}
-				registerMCPServerPromptContributor(
-					agentID,
-					agent,
-					serverName,
-					len(registeredToolsByAgent[agentID]),
-					registerAsHidden,
-				)
+
+				mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
+				toolName := mcpTool.Name()
+
+				if registerAsHidden {
+					agent.Tools.RegisterHidden(mcpTool)
+				} else {
+					agent.Tools.Register(mcpTool)
+				}
+				if !toolRegistryIncludes(agent.Tools, toolName) {
+					continue
+				}
+
+				recordRegisteredMCPTool(registeredToolsByAgent, agentID, toolName)
+				totalRegistrations++
+				logger.DebugCF("agent", "Registered MCP tool",
+					map[string]any{
+						"agent_id": agentID,
+						"server":   serverName,
+						"tool":     tool.Name,
+						"name":     toolName,
+						"deferred": registerAsHidden,
+					})
 			}
 		}
-		logger.InfoCF("agent", "MCP tools registered successfully",
+
+		for _, agentID := range agentIDs {
+			agent, ok := al.registry.GetAgent(agentID)
+			if !ok {
+				continue
+			}
+			registerMCPServerPromptContributor(
+				agentID,
+				agent,
+				serverName,
+				len(registeredToolsByAgent[agentID]),
+				registerAsHidden,
+			)
+		}
+	}
+	logger.InfoCF("agent", "MCP tools registered successfully",
+		map[string]any{
+			"server_count":        len(servers),
+			"unique_tools":        uniqueTools,
+			"total_registrations": totalRegistrations,
+			"agent_count":         agentCount,
+		})
+
+	// Initializes Discovery Tools only if enabled by configuration
+	if al.cfg.Tools.MCP.Enabled && al.cfg.Tools.MCP.Discovery.Enabled {
+		ttl, maxSearchResults := discoveryBridgeLimits(al.cfg.Tools.MCP.Discovery)
+
+		logger.InfoCF("agent", "Initializing tool discovery", map[string]any{
+			"ttl": ttl, "max_results": maxSearchResults,
+		})
+
+		for _, agentID := range agentIDs {
+			agent, ok := al.registry.GetAgent(agentID)
+			if !ok {
+				continue
+			}
+			if !agentHasDiscoverableMCPServers(al.cfg, agent.MCPServerAllowlist) {
+				continue
+			}
+
+			installDiscoveryBridges(agent, ttl, maxSearchResults, true)
+		}
+	}
+
+	return nil
+}
+
+// ReconnectMCPServer re-dials one MCP server on demand. When the server had no
+// live session, its tools were never registered, so they are added to every
+// agent after a successful dial. A server that was already connected keeps its
+// existing registrations; the manager swaps the session underneath them.
+func (al *AgentLoop) ReconnectMCPServer(ctx context.Context, name string) error {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return fmt.Errorf("agent configuration is unavailable")
+	}
+	if !cfg.Tools.MCP.Enabled || !cfg.Tools.IsToolEnabled("mcp") {
+		return fmt.Errorf("%w: MCP integration is disabled", mcp.ErrServerDisabled)
+	}
+
+	mcpManager := al.mcp.getManager()
+	if mcpManager == nil {
+		return fmt.Errorf("MCP runtime is not initialized")
+	}
+
+	_, hadConnection := mcpManager.GetServer(name)
+	if err := mcpManager.ReconnectServer(ctx, name); err != nil {
+		return err
+	}
+	if hadConnection {
+		return nil
+	}
+	if conn, ok := mcpManager.GetServer(name); ok {
+		al.registerMCPToolsForServer(mcpManager, name, conn)
+	}
+	return nil
+}
+
+func (al *AgentLoop) newAgentMCPTool(
+	mcpManager *mcp.Manager,
+	serverName string,
+	tool *sdkmcp.Tool,
+	serverCfg config.MCPServerConfig,
+	workspace string,
+) *integrationtools.MCPTool {
+	mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
+	mcpTool.SetWorkspace(workspace)
+	mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+	mcpTool.SetEventPublisher(al.runtimeEvents)
+	mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
+	return mcpTool
+}
+
+// registerMCPToolsForServer adds the tools of a server that has just connected
+// for the first time. Already-registered tools are skipped so a reconnect does
+// not replace the live MCPTool instances or duplicate the prompt contributor.
+func (al *AgentLoop) registerMCPToolsForServer(
+	mcpManager *mcp.Manager,
+	serverName string,
+	conn *mcp.ServerConnection,
+) {
+	mcpCfg, _, ok := al.mcpInitializationConfig()
+	if !ok {
+		return
+	}
+	serverCfg, ok := mcpCfg.Servers[serverName]
+	if !ok {
+		return
+	}
+	serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
+	if len(serverTools) == 0 {
+		return
+	}
+	registerAsHidden := serverCfg.EffectiveDeferred(mcpCfg.Discovery.Enabled)
+	discoveryTTL, discoveryLimit := discoveryBridgeLimits(mcpCfg.Discovery)
+
+	for _, agentID := range al.registry.ListAgentIDs() {
+		agent, ok := al.registry.GetAgent(agentID)
+		if !ok || !agent.AllowsMCPServer(serverName) {
+			continue
+		}
+		hadTools := false
+		registered := 0
+		for _, tool := range serverTools {
+			mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
+			toolName := mcpTool.Name()
+			if agent.Tools.HasRegistered(toolName) {
+				hadTools = true
+				continue
+			}
+			if registerAsHidden {
+				agent.Tools.RegisterHidden(mcpTool)
+			} else {
+				agent.Tools.Register(mcpTool)
+			}
+			if !toolRegistryIncludes(agent.Tools, toolName) {
+				continue
+			}
+			registered++
+		}
+		if registered == 0 {
+			continue
+		}
+		if !hadTools {
+			registerMCPServerPromptContributor(
+				agentID,
+				agent,
+				serverName,
+				registered,
+				registerAsHidden,
+			)
+		}
+		if registerAsHidden && mcpCfg.Discovery.Enabled {
+			// A server can appear after startup (lazy start, dashboard reconnect,
+			// plugin load). In that case the discovery bridge may not have been
+			// registered yet; install it now so the newly hidden tools are
+			// reachable through tool_search/tool_describe/tool_call.
+			if agent.ContextBuilder != nil {
+				if _, ok := agent.Tools.Get(tools.ToolSearchName); !ok {
+					agent.ContextBuilder.WithToolDiscovery(true)
+				}
+				installDiscoveryBridges(agent, discoveryTTL, discoveryLimit, false)
+			}
+		}
+		logger.InfoCF("agent", "Registered MCP tools after reconnect",
 			map[string]any{
-				"server_count":        len(servers),
-				"unique_tools":        uniqueTools,
-				"total_registrations": totalRegistrations,
-				"agent_count":         agentCount,
+				"agent_id": agentID,
+				"server":   serverName,
+				"tools":    registered,
+				"deferred": registerAsHidden,
 			})
-
-		// Initializes Discovery Tools only if enabled by configuration
-		if al.cfg.Tools.MCP.Enabled && al.cfg.Tools.MCP.Discovery.Enabled {
-			useBM25 := al.cfg.Tools.MCP.Discovery.UseBM25
-			useRegex := al.cfg.Tools.MCP.Discovery.UseRegex
-
-			// Fail fast: If discovery is enabled but no search method is turned on
-			if !useBM25 && !useRegex {
-				al.mcp.setInitErr(fmt.Errorf(
-					"tool discovery is enabled but neither 'use_bm25' nor 'use_regex' is set to true in the configuration",
-				))
-				if closeErr := mcpManager.Close(); closeErr != nil {
-					logger.ErrorCF("agent", "Failed to close MCP manager",
-						map[string]any{
-							"error": closeErr.Error(),
-						})
-				}
-				return
-			}
-
-			ttl := al.cfg.Tools.MCP.Discovery.TTL
-			if ttl <= 0 {
-				ttl = 5 // Default value
-			}
-
-			maxSearchResults := al.cfg.Tools.MCP.Discovery.MaxSearchResults
-			if maxSearchResults <= 0 {
-				maxSearchResults = 5 // Default value
-			}
-
-			logger.InfoCF("agent", "Initializing tool discovery", map[string]any{
-				"bm25": useBM25, "regex": useRegex, "ttl": ttl, "max_results": maxSearchResults,
-			})
-
-			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
-				if !ok {
-					continue
-				}
-				if !agentHasDiscoverableMCPServers(al.cfg, agent.MCPServerAllowlist) {
-					continue
-				}
-
-				if useRegex {
-					agent.Tools.Register(tools.NewRegexSearchTool(agent.Tools, ttl, maxSearchResults))
-				}
-				if useBM25 {
-					agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
-				}
-			}
-		}
-
-		al.mcp.setManager(mcpManager)
-	})
-
-	return al.mcp.getInitErr()
+	}
 }
 
 // MCPServerStatuses returns a read-only snapshot for runtime diagnostics. It
@@ -380,6 +619,38 @@ func toolRegistryIncludes(registry *tools.ToolRegistry, name string) bool {
 		return false
 	}
 	return registry.HasRegistered(name)
+}
+
+// filterMCPToolsByConfig applies a server's allow_tools/exclude_tools filters
+// to its discovered tools. allow_tools, when non-empty, keeps only the listed
+// raw MCP tool names; exclude_tools then removes any matching survivors, so an
+// exclude always wins over an allow on the same name. Matching is
+// case-insensitive on the raw tool name as exposed by the server (not the
+// mcp_<server>_<tool> runtime name). When neither filter is set the input is
+// returned unchanged.
+func filterMCPToolsByConfig(tools []*sdkmcp.Tool, cfg config.MCPServerConfig) []*sdkmcp.Tool {
+	allow := config.FilteredToolNameSet(cfg.AllowTools)
+	exclude := config.FilteredToolNameSet(cfg.ExcludeTools)
+	if len(allow) == 0 && len(exclude) == 0 {
+		return tools
+	}
+	filtered := make([]*sdkmcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(tool.Name))
+		if len(allow) > 0 {
+			if _, ok := allow[name]; !ok {
+				continue
+			}
+		}
+		if _, ok := exclude[name]; ok {
+			continue
+		}
+		filtered = append(filtered, tool)
+	}
+	return filtered
 }
 
 func filterMCPConfigServers(

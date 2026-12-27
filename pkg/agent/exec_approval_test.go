@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
 )
 
 type execApprovalTestManager struct {
@@ -229,6 +229,18 @@ func TestExecUnknownApprovalPromptCarriesInteractiveMetadata(t *testing.T) {
 	}
 	if decision := <-done; !decision.Approved {
 		t.Fatalf("approved command was denied: %s", decision.Reason)
+	}
+
+	select {
+	case notice := <-mgr.sent:
+		if notice.Content != "Approval response received." {
+			t.Fatalf("approval notice content = %q", notice.Content)
+		}
+		if got := notice.Context.Raw[metadataKeyMessageKind]; got != messageKindApprovalNotice {
+			t.Fatalf("approval notice message_kind = %q, want %q", got, messageKindApprovalNotice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval notice was not sent")
 	}
 }
 

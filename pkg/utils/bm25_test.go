@@ -134,24 +134,6 @@ func TestBM25Dedupe(t *testing.T) {
 	}
 }
 
-func TestBM25Options(t *testing.T) {
-	corpus := []testDoc{{1, "test"}}
-
-	engine := NewBM25Engine(
-		corpus,
-		extractText,
-		WithK1(2.5),
-		WithB(0.9),
-	)
-
-	if engine.k1 != 2.5 {
-		t.Errorf("expected k1 to be 2.5, got %v", engine.k1)
-	}
-	if engine.b != 0.9 {
-		t.Errorf("expected b to be 0.9, got %v", engine.b)
-	}
-}
-
 func TestBM25Search_SortingStability(t *testing.T) {
 	// Ensure that sorting by heap returns in correct descending order
 	corpus := []testDoc{

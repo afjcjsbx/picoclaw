@@ -15,16 +15,18 @@ export function ProviderStatusLine({
 
   const style =
     status === "connected"
-      ? "bg-green-500/10 text-green-700 dark:text-green-300"
+      ? "bg-emerald-500/10 text-[#2d8a61] dark:text-[#62c79a]"
       : status === "needs_refresh"
-        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        ? "bg-pc-yellow/10 text-brand"
         : status === "expired"
-          ? "bg-red-500/10 text-red-700 dark:text-red-300"
+          ? "bg-destructive/10 text-destructive"
           : "bg-muted text-muted-foreground"
 
   return (
     <div className="flex items-center justify-between gap-2">
-      <span className={`rounded px-2 py-1 text-xs font-medium ${style}`}>
+      <span
+        className={`border-border font-label rounded-md border px-2 py-1 text-[10px] font-medium tracking-wide uppercase ${style}`}
+      >
         {status === "connected"
           ? t("credentials.status.connected")
           : status === "needs_refresh"
@@ -34,7 +36,7 @@ export function ProviderStatusLine({
               : t("credentials.status.notLoggedIn")}
       </span>
       {authMethod && (
-        <span className="text-muted-foreground text-xs uppercase">
+        <span className="text-muted-foreground font-label text-[10px] tracking-wide uppercase">
           {authMethod}
         </span>
       )}

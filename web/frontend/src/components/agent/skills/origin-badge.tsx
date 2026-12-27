@@ -20,7 +20,7 @@ export function OriginBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold",
+        "font-label inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium tracking-wide uppercase",
         getOriginBadgeClasses(origin),
       )}
     >

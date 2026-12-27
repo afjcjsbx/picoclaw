@@ -1,5 +1,6 @@
 import {
   IconBook,
+  IconBrandGithub,
   IconLanguage,
   IconLoader2,
   IconLogout,
@@ -57,7 +58,6 @@ export function AppSidebarControls() {
   const isStarting = gwState === "starting"
   const isRestarting = gwState === "restarting"
   const isStopping = gwState === "stopping"
-  const isStopped = gwState === "stopped" || gwState === "unknown"
   const [showStopDialog, setShowStopDialog] = React.useState(false)
   const [showLogoutDialog, setShowLogoutDialog] = React.useState(false)
 
@@ -105,6 +105,7 @@ export function AppSidebarControls() {
   const gatewayTooltip =
     gwError ?? (!canStart && startReason ? startReason : gatewayLabel)
   const docsLabel = t("tour.docs.title")
+  const githubLabel = t("header.github")
   const languageLabel = t("header.language", { defaultValue: "Language" })
   const themeLabel =
     theme === "dark"
@@ -159,7 +160,7 @@ export function AppSidebarControls() {
               <Button
                 variant="secondary"
                 size="icon-sm"
-                className="bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300 dark:hover:bg-amber-500/25 size-8"
+                className="border-pc-yellow/50 text-pc-tangerine hover:bg-pc-yellow/10 size-8"
                 onClick={handleGatewayRestart}
                 disabled={gwLoading || isRestarting || isStopping || !canStart}
                 aria-label={t("header.gateway.action.restart")}
@@ -196,8 +197,8 @@ export function AppSidebarControls() {
                 }
                 size="icon-sm"
                 className={`size-8 ${
-                  isStopped ? "bg-green-500 text-white hover:bg-green-600" : ""
-                } ${!canStart && !isRunning ? "pointer-events-none" : ""}`}
+                  !canStart && !isRunning ? "pointer-events-none" : ""
+                }`}
                 data-tour="gateway-button"
                 onClick={handleGatewayToggle}
                 disabled={gatewayDisabled}
@@ -239,6 +240,29 @@ export function AppSidebarControls() {
             </Button>
           </TooltipTrigger>
           <TooltipContent>{docsLabel}</TooltipContent>
+        </Tooltip>
+
+        {/* GitHub Repository Link */}
+        <Tooltip delayDuration={700}>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-8"
+              aria-label={githubLabel}
+              title={githubLabel}
+              asChild
+            >
+              <a
+                href="https://github.com/afjcjsbx/picoclaw"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <IconBrandGithub className="size-4.5" />
+              </a>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{githubLabel}</TooltipContent>
         </Tooltip>
 
         {/* Language Switcher */}

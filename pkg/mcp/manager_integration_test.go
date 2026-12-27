@@ -1,4 +1,4 @@
-//go:build integration
+//go:build !no_mcp && integration
 
 package mcp
 
@@ -16,7 +16,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // Run with: go test -tags=integration ./pkg/mcp

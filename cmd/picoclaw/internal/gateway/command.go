@@ -6,12 +6,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/gateway"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/netbind"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/cmd/picoclaw/internal"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/gateway"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/netbind"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 func resolveGatewayHostOverride(explicit bool, host string) (string, error) {
@@ -29,6 +29,7 @@ func NewGatewayCommand() *cobra.Command {
 	var debug bool
 	var noTruncate bool
 	var allowEmpty bool
+	var ipc bool
 	var host string
 
 	cmd := &cobra.Command{
@@ -36,7 +37,10 @@ func NewGatewayCommand() *cobra.Command {
 		Aliases: []string{"g"},
 		Short:   "Start picoclaw gateway",
 		Args:    cobra.NoArgs,
-		PreRunE: func(_ *cobra.Command, _ []string) error {
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if ipc && cmd.Flags().Changed("host") {
+				return fmt.Errorf("--host cannot be used with --ipc")
+			}
 			if noTruncate && !debug {
 				return fmt.Errorf("the --no-truncate option can only be used in conjunction with --debug (-d)")
 			}
@@ -67,7 +71,10 @@ func NewGatewayCommand() *cobra.Command {
 				}()
 			}
 
-			return gateway.Run(debug, internal.GetPicoclawHome(), internal.GetConfigPath(), allowEmpty)
+			return gateway.RunWithOptions(
+				cmd.Context(), debug, internal.GetPicoclawHome(), internal.GetConfigPath(), allowEmpty,
+				gateway.RunOptions{IPC: ipc},
+			)
 		},
 	}
 
@@ -86,6 +93,7 @@ func NewGatewayCommand() *cobra.Command {
 		"",
 		"Host address for gateway binding (overrides gateway.host for this run)",
 	)
+	cmd.Flags().BoolVar(&ipc, "ipc", false, "Use private local IPC without opening a TCP listener")
 
 	return cmd
 }

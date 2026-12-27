@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
 )
 
 type issue3445ToolProvider struct {
@@ -138,7 +138,7 @@ func TestRunTurn_EscalationKeepsUsagePerModel(t *testing.T) {
 			turnUsage.Requests, turnUsage.PromptTokens)
 	}
 	want := []providers.ModelUsage{
-		{Model: "light-model", Usage: providers.UsageInfo{Requests: 3, PromptTokens: 300}},
+		{Model: "light-model", Usage: providers.UsageInfo{Requests: 3, PromptTokens: 300, TotalTokens: 300}},
 		{
 			Model: "primary-model",
 			Usage: providers.UsageInfo{Requests: 1, PromptTokens: 500, CompletionTokens: 20, TotalTokens: 520},

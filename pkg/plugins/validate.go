@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugins
 
 import (
@@ -6,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // Report is the static view of one package: what the host would discover,

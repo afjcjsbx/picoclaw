@@ -100,3 +100,8 @@ To reduce burstiness for strict APIs, set a lower `rpm` and rely on the steady-s
 | `pkg/providers/fallback.go` | `FallbackCandidate.RPM` field; `FallbackChain.rl`; `Wait()` call in `Execute`/`ExecuteImage` |
 | `pkg/agent/model_resolution.go` | Resolves candidates from `model_list`, preserving stable config identity and propagating `RPM` into `FallbackCandidate` |
 | `pkg/agent/loop.go` | Build `RateLimiterRegistry`, register all agents' candidates, pass to `NewFallbackChain` |
+
+## Related controls
+
+This page covers provider request rate limiting. For per-sender inbound message
+limits and daily token budgets, see [Anti-Abuse Quotas](../security/anti-abuse.md).

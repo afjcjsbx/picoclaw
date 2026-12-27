@@ -58,7 +58,7 @@ For documentation contributions, prefer the layout and naming conventions in [`d
 
 ### Prerequisites
 
-- Go 1.27.4 or later
+- Go 1.27.5 or later
 - `make`
 
 ### Build

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func promptBuildRequestForTurn(
@@ -28,6 +28,8 @@ func promptBuildRequestForTurn(
 		SessionKey:        ts.sessionKey,
 		ActiveSkills:      activeSkillNames(ts.agent, ts.opts),
 		Overlays:          promptOverlaysForOptions(ts.opts),
+
+		SuppressSubagentGuidance: ts.opts.SuppressSubagentGuidance,
 	}
 	hasCallableTools := true
 	if ts.profile.Enabled {
@@ -83,10 +85,8 @@ func promptOverlaysForOptions(opts processOptions) []PromptPart {
 			ID:      "instruction.subturn_profile",
 			Layer:   PromptLayerInstruction,
 			Slot:    PromptSlotWorkspace,
-			Source:  PromptSource{ID: PromptSourceSubTurnProfile, Name: "subturn.profile"},
-			Title:   "SubTurn System Instructions",
+			Source:  PromptSource{ID: PromptSourceSubTurnProfile},
 			Content: systemPrompt,
-			Stable:  false,
 			Cache:   PromptCacheNone,
 		},
 	}

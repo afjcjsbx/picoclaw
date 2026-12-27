@@ -3,7 +3,7 @@ package toolshared
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
 // Tool is the interface that all tools must implement.
@@ -30,6 +30,22 @@ type PromptMetadata struct {
 
 type PromptMetadataProvider interface {
 	PromptMetadata() PromptMetadata
+}
+
+// ExactNameExecutor is an optional interface for registered tools that may be
+// executed by their exact name before discovery promotes them. It affects
+// execution only: the tool's schema remains hidden while its TTL is zero.
+type ExactNameExecutor interface {
+	Tool
+	AllowExactNameExecution() bool
+}
+
+// ByteRangeReader is implemented by a read_file tool that can read a byte range
+// with offset and length. The spill guidance tells the model exact byte ranges
+// only when the registered read_file is one; the line-only mode reports false
+// and rejects those arguments.
+type ByteRangeReader interface {
+	ReadsByteRange() bool
 }
 
 // --- Request-scoped tool context (channel / chatID) ---
@@ -109,15 +125,6 @@ func ToolChatID(ctx context.Context) string {
 // ToolMessageID extracts the current inbound message ID from ctx, or "" if unset.
 func ToolMessageID(ctx context.Context) string {
 	v, ok := ctx.Value(ctxKeyMessageID).(string)
-	if !ok {
-		return ""
-	}
-	return v
-}
-
-// ToolReplyToMessageID extracts the current inbound reply target from ctx, or "" if unset.
-func ToolReplyToMessageID(ctx context.Context) string {
-	v, ok := ctx.Value(ctxKeyReplyToMessageID).(string)
 	if !ok {
 		return ""
 	}

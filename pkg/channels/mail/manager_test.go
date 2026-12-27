@@ -6,18 +6,33 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestRegisteredWithTheChannelManager(t *testing.T) {
-	if !slices.Contains(channels.GetRegisteredFactoryNames(), config.ChannelMail) {
+	cfg := config.DefaultConfig()
+	bc := &config.Channel{
+		Enabled:   true,
+		Type:      config.ChannelMail,
+		AllowFrom: config.FlexibleStringSlice{"*"},
+	}
+	bc.SetName(config.ChannelMail)
+	bc.Settings = config.RawNode(
+		`{"imap_host":"127.0.0.1","smtp_host":"127.0.0.1","username":"bot@example.com"}`,
+	)
+	cfg.Channels = config.ChannelsConfig{config.ChannelMail: bc}
+
+	m, err := channels.NewManager(cfg, bus.NewMessageBus(), nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if _, ok := m.GetChannel(config.ChannelMail); !ok {
 		t.Fatalf("the %q factory is not registered", config.ChannelMail)
 	}
 }

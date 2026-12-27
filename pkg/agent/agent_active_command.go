@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	goalpkg "github.com/afjcjsbx/picoclaw/pkg/goal"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 const activeTurnCommandTimeout = 30 * time.Second
@@ -27,6 +28,10 @@ func (al *AgentLoop) tryHandleActiveTurnCommand(
 	if !ok || cmdName == "stop" {
 		return false
 	}
+	if !al.commandsEnabledForChannel(msg.Channel) {
+		al.publishActiveTurnCommandReply(ctx, msg, sessionKey, commandsDisabledReply)
+		return true
+	}
 	if al.cmdRegistry == nil {
 		return false
 	}
@@ -36,6 +41,10 @@ func (al *AgentLoop) tryHandleActiveTurnCommand(
 		// Unknown slash-prefixed text keeps the idle passthrough behavior, so
 		// during an active turn it remains a normal steering message.
 		return false
+	}
+	if def.Name == "goal" && goalpkg.IsSafeWhileBusy(commands.CommandArguments(msg.Content)) {
+		go al.runActiveTurnCommand(ctx, msg, sessionKey, agentID)
+		return true
 	}
 	if !def.ReadOnly {
 		al.publishActiveTurnCommandReply(
@@ -80,13 +89,11 @@ func (al *AgentLoop) runActiveTurnCommand(
 			UserMessage:    msg.Content,
 			Media:          append([]string(nil), msg.Media...),
 		},
-		SenderID:                msg.SenderID,
 		SenderDisplayName:       msg.Sender.DisplayName,
 		EnableSummary:           false,
 		SendResponse:            false,
 		AllowInterimPicoPublish: false,
 	}
-	normalizeProcessOptionsInPlace(&opts)
 
 	cmdCtx, cancel := context.WithTimeout(ctx, activeTurnCommandTimeout)
 	defer cancel()

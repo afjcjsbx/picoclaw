@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -9,7 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func newSecurityExecTool(t *testing.T, allowRemote bool) (*ExecTool, *SessionManager) {
@@ -35,17 +37,17 @@ func startSecuritySession(t *testing.T, tool *ExecTool, ctx context.Context, com
 	})
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	require.NotEmpty(t, resp.SessionID)
 	return resp.SessionID
 }
 
-func execSessionIDs(t *testing.T, result *ToolResult) []string {
+func execSessionIDs(t *testing.T, result *toolshared.ToolResult) []string {
 	t.Helper()
 	require.False(t, result.IsError, result.ForLLM)
 
-	var resp ExecResponse
+	var resp toolshared.ExecResponse
 	require.NoError(t, json.Unmarshal([]byte(result.ForLLM), &resp))
 	ids := make([]string, 0, len(resp.Sessions))
 	for _, session := range resp.Sessions {
@@ -58,13 +60,13 @@ func execSessionIDs(t *testing.T, result *ToolResult) []string {
 // applies before dispatch, not only to action=run.
 func TestExecTool_RemoteChannelBlockedForAllActions(t *testing.T) {
 	tool, _ := newSecurityExecTool(t, false)
-	internal := WithToolContext(context.Background(), "cli", "direct")
+	internal := toolshared.WithToolContext(context.Background(), "cli", "direct")
 	id := startSecuritySession(t, tool, internal, "sleep 30")
 	t.Cleanup(func() {
 		tool.Execute(internal, map[string]any{"action": "kill", "sessionId": id})
 	})
 
-	remote := WithToolContext(context.Background(), "telegram", "attacker")
+	remote := toolshared.WithToolContext(context.Background(), "telegram", "attacker")
 	cases := []struct {
 		name string
 		args map[string]any
@@ -100,7 +102,7 @@ func TestExecTool_ChannelArgumentCannotBypassRemoteGuard(t *testing.T) {
 
 	for _, ctx := range []context.Context{
 		context.Background(),
-		WithToolContext(context.Background(), "telegram", "attacker"),
+		toolshared.WithToolContext(context.Background(), "telegram", "attacker"),
 	} {
 		result := tool.Execute(ctx, map[string]any{
 			"action":    "run",
@@ -134,23 +136,23 @@ func TestExecTool_ChannelArgumentCannotBypassRemoteGuard(t *testing.T) {
 func TestExecTool_SessionOwnershipIsolation(t *testing.T) {
 	tool, _ := newSecurityExecTool(t, true)
 
-	ownerA := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-a"),
+	ownerA := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-a"),
 		"agent-a", "session-a", nil,
 	)
-	ownerB := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-b"),
+	ownerB := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-b"),
 		"agent-b", "session-b", nil,
 	)
-	sameChatOtherAgent := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-a"),
+	sameChatOtherAgent := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-a"),
 		"agent-b", "session-b", nil,
 	)
-	otherChatSameAgent := WithToolSessionContext(
-		WithToolContext(context.Background(), "telegram", "chat-b"),
+	otherChatSameAgent := toolshared.WithToolSessionContext(
+		toolshared.WithToolContext(context.Background(), "telegram", "chat-b"),
 		"agent-a", "session-a", nil,
 	)
-	internal := WithToolContext(context.Background(), "cli", "direct")
+	internal := toolshared.WithToolContext(context.Background(), "cli", "direct")
 
 	idA := startSecuritySession(t, tool, ownerA, "sh -c 'echo SESSION-A; sleep 30'")
 	idB := startSecuritySession(t, tool, ownerB, "sh -c 'echo SESSION-B; sleep 30'")
@@ -196,4 +198,71 @@ func TestExecTool_SessionOwnershipIsolation(t *testing.T) {
 
 	kill := tool.Execute(ownerA, map[string]any{"action": "kill", "sessionId": idA})
 	require.False(t, kill.IsError, kill.ForLLM)
+}
+
+// TestExecTool_SessionInputGuard verifies write input cannot bypass the
+// command guard by injecting a denied command into an active session, while
+// ordinary input and control keys still reach the session.
+func TestExecTool_SessionInputGuard(t *testing.T) {
+	for _, allowRemote := range []bool{false, true} {
+		name := "internal"
+		channel, chatID := "cli", "direct"
+		if allowRemote {
+			name = "remote_owner"
+			channel, chatID = "telegram", "chat-a"
+		}
+		t.Run(name, func(t *testing.T) {
+			tool, sm := newSecurityExecTool(t, allowRemote)
+			ctx := toolshared.WithToolContext(context.Background(), channel, chatID)
+			if allowRemote {
+				ctx = toolshared.WithToolSessionContext(ctx, "", "session-a", nil)
+			}
+
+			var stdin bytes.Buffer
+			const sessionID = "pty-shell-1"
+			sm.Add(&ProcessSession{
+				ID:           sessionID,
+				Command:      "sh",
+				PTY:          true,
+				Status:       "running",
+				ownerChannel: channel,
+				ownerChatID:  chatID,
+				stdinWriter:  &stdin,
+				outputBuffer: &bytes.Buffer{},
+				ptyKeyMode:   PtyKeyModeCSI,
+			})
+
+			for _, data := range []string{
+				"rm -rf /tmp/demo",
+				"rm -rf /tmp/demo\n",
+				"rm -rf /",
+				"chmod +x script.sh",
+			} {
+				result := tool.Execute(ctx, map[string]any{
+					"action":    "write",
+					"sessionId": sessionID,
+					"data":      data,
+				})
+				require.True(t, result.IsError, "data %q: %s", data, result.ForLLM)
+				require.Contains(t, result.ForLLM, "blocked", "data %q: %s", data, result.ForLLM)
+				require.Empty(t, stdin.String(), "blocked input %q must not reach the session", data)
+			}
+
+			allowed := tool.Execute(ctx, map[string]any{
+				"action":    "write",
+				"sessionId": sessionID,
+				"data":      "echo safe\n",
+			})
+			require.False(t, allowed.IsError, allowed.ForLLM)
+			require.Equal(t, "echo safe\n", stdin.String())
+
+			keys := tool.Execute(ctx, map[string]any{
+				"action":    "send-keys",
+				"sessionId": sessionID,
+				"keys":      "enter",
+			})
+			require.False(t, keys.IsError, keys.ForLLM)
+			require.Equal(t, "echo safe\n\r", stdin.String())
+		})
+	}
 }

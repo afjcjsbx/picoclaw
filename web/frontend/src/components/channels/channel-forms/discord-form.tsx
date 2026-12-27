@@ -54,8 +54,8 @@ export function DiscordForm({
 
   return (
     <div className="space-y-6">
-      <Card className="shadow-sm">
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+      <Card>
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.field.token")}
             required
@@ -76,8 +76,8 @@ export function DiscordForm({
         </CardContent>
       </Card>
 
-      <Card className="shadow-sm">
-        <CardContent className="divide-border/60 divide-y px-6 py-0 [&>div]:py-5">
+      <Card>
+        <CardContent className="divide-border divide-y px-6 py-0 [&>div]:py-5">
           <Field
             label={t("channels.field.proxy")}
             hint={t("channels.form.desc.proxy")}
@@ -99,6 +99,30 @@ export function DiscordForm({
             registerFlusher={registerArrayFieldFlusher}
             resetVersion={arrayFieldResetVersion}
           />
+
+          <ChannelArrayListField
+            label={t("channels.field.enabledChannels")}
+            hint={t("channels.form.desc.enabledChannels")}
+            value={asStringArray(config.channel_ids)}
+            onChange={(value) => onChange("channel_ids", value)}
+            placeholder={t("channels.field.enabledChannelsPlaceholder")}
+            parser={parseAllowFromInput}
+            fieldPath="channel_ids"
+            registerFlusher={registerArrayFieldFlusher}
+            resetVersion={arrayFieldResetVersion}
+          />
+
+          <div>
+            <SwitchCardField
+              label={t("channels.field.allowAttachments")}
+              hint={t("channels.form.desc.allowAttachments")}
+              checked={config.allow_attachments !== false}
+              onCheckedChange={(checked) =>
+                onChange("allow_attachments", checked)
+              }
+              ariaLabel={t("channels.field.allowAttachments")}
+            />
+          </div>
 
           <div>
             <SwitchCardField

@@ -10,9 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/tools/shellguard"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 func TestRecoverGoroutine(t *testing.T) {
@@ -105,7 +106,7 @@ func TestExecToolAddsInformativeExitNote(t *testing.T) {
 
 	tool, err := newTestExecTool(dir, false)
 	require.NoError(t, err)
-	ctx := WithToolContext(context.Background(), "cli", "test")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "test")
 
 	result := tool.Execute(ctx, map[string]any{
 		"action": "run", "command": "grep missing a.txt",

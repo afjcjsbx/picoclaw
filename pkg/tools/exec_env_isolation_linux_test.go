@@ -5,8 +5,8 @@ package tools
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 )
 
 func TestSetPicoclawEnv_OmitsConfigOnLinuxWithIsolation(t *testing.T) {

@@ -3,12 +3,12 @@ package agent
 import (
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // AgentRegistry manages multiple agent instances and routes messages to them.
@@ -89,30 +89,6 @@ func (r *AgentRegistry) ListAgentIDs() []string {
 	return ids
 }
 
-func (r *AgentRegistry) allowedMCPServers() map[string]struct{} {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if len(r.agents) == 0 {
-		return nil
-	}
-
-	union := make(map[string]struct{})
-	for _, agent := range r.agents {
-		if agent == nil {
-			continue
-		}
-		if agent.MCPServerAllowlist == nil {
-			return nil
-		}
-		for serverName := range agent.MCPServerAllowlist {
-			union[serverName] = struct{}{}
-		}
-	}
-
-	return union
-}
-
 // CanSpawnSubagent checks if parentAgentID is allowed to spawn targetAgentID.
 func (r *AgentRegistry) CanSpawnSubagent(parentAgentID, targetAgentID string) bool {
 	parent, ok := r.GetAgent(parentAgentID)
@@ -148,7 +124,7 @@ func agentHasSpawnTool(agent *AgentInstance) bool {
 // ForEachTool calls fn for every tool registered under the given name
 // across all agents. This is useful for propagating dependencies (e.g.
 // MediaStore) to tools after registry construction.
-func (r *AgentRegistry) ForEachTool(name string, fn func(tools.Tool)) {
+func (r *AgentRegistry) ForEachTool(name string, fn func(toolshared.Tool)) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, agent := range r.agents {

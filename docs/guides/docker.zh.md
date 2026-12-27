@@ -132,7 +132,7 @@ picoclaw onboard
         "api_key": "YOUR_TAVILY_API_KEY",
         "max_results": 5
       },
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       },
@@ -162,7 +162,7 @@ picoclaw onboard
   * [Perplexity](https://www.perplexity.ai) - AI 驱动的搜索与聊天界面
   * [SearXNG](https://github.com/searxng/searxng) - 自建元搜索引擎（免费，无需 API Key）
   * [Tavily](https://tavily.com) - 专为 AI Agent 优化 (1000 请求/月)
-  * DuckDuckGo - 内置回退（无需 API Key）
+  * Keenable / Firecrawl - 内置免 Key 提供商（无需 API Key）
 
 > **注意**: 完整的配置模板请参考 `config.example.json`。
 

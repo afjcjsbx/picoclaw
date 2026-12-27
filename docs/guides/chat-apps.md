@@ -91,7 +91,7 @@ From the control channel, ask the agent to use the `message` tool with the desti
 }
 ```
 
-`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
+`channel` is the key under `channel_list`, not necessarily the channel `type` (custom channel names can differ). `chat_id` is the platform-specific destination: a Discord channel ID, a Slack channel ID, a Telegram chat ID, or a webhook target name for native output-only webhook channels. When `channel` differs from the current conversation, `chat_id` is required; the current conversation's chat ID is not reused on another channel. The gateway must be running, and the `message` tool must be enabled (`tools.message.enabled`, default `true`). See [Messaging tools](../tools/messaging.md) for the full `message` tool reference.
 
 ### Caveats
 
@@ -245,8 +245,10 @@ picoclaw gateway
 
 PicoClaw can connect to WhatsApp in two ways:
 
-- **Native (recommended):** In-process using [whatsmeow](https://github.com/tulir/whatsmeow). No separate bridge. Set `"use_native": true` and leave `bridge_url` empty. On first run, scan the QR code with WhatsApp (Linked Devices). Session is stored under your workspace (e.g. `workspace/whatsapp/`). The native channel is **optional** to keep the default binary small; build with `-tags whatsapp_native` (e.g. `make build-whatsapp-native` or `go build -tags whatsapp_native ./cmd/...`).
-- **Bridge:** Connect to an external WebSocket bridge. Set `bridge_url` (e.g. `ws://localhost:3001`) and keep `use_native` false.
+- **Native (recommended):** In-process using [whatsmeow](https://github.com/tulir/whatsmeow). No separate bridge. Set `"type": "whatsapp_native"` and `"settings": {"use_native": true}`, and leave `bridge_url` empty. On first run, scan the QR code with WhatsApp (Linked Devices). Session is stored under your workspace (e.g. `workspace/whatsapp/`). The native channel is **optional** to keep the default binary small; build with `-tags whatsapp_native` (e.g. `make build-whatsapp-native` or `go build -tags whatsapp_native ./cmd/...`).
+- **Bridge:** Connect to an external WebSocket bridge. Keep `"type": "whatsapp"`, set `settings.bridge_url` (e.g. `ws://localhost:3001`), and keep `settings.use_native` false.
+
+The `channel_list` key remains `whatsapp` in both modes. The `type` field selects the implementation; setting `use_native` alone does not switch an existing `type: "whatsapp"` entry to native mode.
 
 **Configure (native)**
 
@@ -255,10 +257,12 @@ PicoClaw can connect to WhatsApp in two ways:
   "channel_list": {
     "whatsapp": {
       "enabled": true,
-      "type": "whatsapp",
-      "use_native": true,
-      "session_store_path": "",
-      "allow_from": []
+      "type": "whatsapp_native",
+      "allow_from": [],
+      "settings": {
+        "use_native": true,
+        "session_store_path": ""
+      }
     }
   }
 }
@@ -521,7 +525,7 @@ picoclaw gateway
 <details>
 <summary><b>Feishu (Lark)</b></summary>
 
-PicoClaw connects to Feishu via WebSocket/SDK mode — no public webhook URL or callback server needed.
+PicoClaw connects to Feishu via WebSocket long-connection mode — no public webhook URL or callback server needed.
 
 **1. Create an app**
 
@@ -813,7 +817,7 @@ channel_list:
 
 **3. Send a message to Slack**
 
-Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (for example `default`):
 
 ```
 Send the deployment summary to slack_webhook
@@ -881,7 +885,7 @@ channel_list:
 
 **3. Send a message to Teams**
 
-Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (defaults to `default` when omitted):
+Use the `message` tool from any control channel and pass the webhook target name as `chat_id` (for example `default`):
 
 ```
 Send the alert to teams_webhook

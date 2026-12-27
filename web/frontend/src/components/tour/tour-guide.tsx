@@ -189,14 +189,14 @@ export function TourGuide() {
 
       <div
         className={cn(
-          "bg-background fixed z-[102] w-80 rounded-xl border p-4 shadow-2xl",
+          "bg-background fixed z-[102] w-80 rounded-lg border p-4",
           isCentered && "max-w-md",
         )}
         style={position}
       >
         <div className="mb-3 flex items-center gap-2">
           {currentConfig.icon}
-          <h3 className="font-semibold">{currentConfig.title}</h3>
+          <h3 className="font-medium">{currentConfig.title}</h3>
         </div>
 
         <p className="text-muted-foreground mb-4 text-sm leading-relaxed">

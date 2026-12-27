@@ -41,7 +41,7 @@ func SaveAppliedProfile(store *Store, workspace string, draft SkillDraft, now ti
 }
 
 func inferIntendedUseCases(rule LearningRecord) []string {
-	summary := strings.TrimSpace(rule.Summary)
+	summary := deployableSummary(rule.Summary)
 	if summary == "" {
 		return nil
 	}

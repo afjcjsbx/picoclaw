@@ -48,7 +48,17 @@ sudo apk add bubblewrap       # Alpine
 {
   "isolation": {
     "enabled": false,
+    "backend": "auto",
     "expose_paths": [],
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "host": "",
+      "remote_root": "",
+      "network": "",
+      "user": "",
+      "pull": "missing",
+      "extra_args": []
+    },
     "block_network": false
   }
 }
@@ -57,8 +67,17 @@ sudo apk add bubblewrap       # Alpine
 | 配置键 | 类型 | 默认值 | 描述 |
 |--------|------|--------|------|
 | `enabled` | bool | `false` | 是否启用子进程隔离 |
+| `backend` | string | `"auto"` | `auto` 选择平台原生后端；也可显式选择 `bubblewrap`、`seatbelt`、`windows` 或 `docker` |
 | `expose_paths` | array | `[]` | 显式带入隔离环境的宿主路径；仅在 `enabled` 为 `true` 时生效 |
-| `block_network` | bool | `false` | 将子进程放入独立网络命名空间。仅支持 Linux；macOS 和 Windows 在预检阶段会拒绝 |
+| `block_network` | bool | `false` | 隔离子进程网络：Linux 使用网络命名空间，Docker 使用 `--network none`；原生 macOS/Windows 在预检阶段会拒绝 |
+| `docker.image` | string | `""` | `backend: "docker"` 时必需：提供命令运行时与 `/bin/sh` 的镜像 |
+| `docker.mcp_image` | string | `""` | 可选的 MCP stdio server Docker 镜像覆盖；为空使用 `docker.image`，单服务器 `tools.mcp.servers.<name>.isolation_image` 可再次覆盖 |
+| `docker.host` | string | `""` | 可选 Docker daemon 端点（如 `ssh://user@host`、`tcp://host:2376`）；为空时使用 `DOCKER_HOST`、当前 context 或默认 socket |
+| `docker.remote_root` | string | `""` | 远程 Docker 宿主机上的实例根路径（需共享文件系统）；容器内目标保持本地路径 |
+| `docker.network` | string | `""` | Docker `--network` 值；为空使用 Docker 默认网络（开启），`none` 关闭网络 |
+| `docker.user` | string | 宿主 UID:GID | 容器 `--user` 值 |
+| `docker.pull` | string | `"missing"` | Docker `--pull` 策略：`always`、`missing` 或 `never`。为 `missing` 时，PicoClaw 会在首个需要该镜像的命令之前先拉取一次缺失的镜像，避免拉取进度混入工具输出或占用命令超时时间 |
+| `docker.extra_args` | array | `[]` | 额外受信任的 `docker run` 参数；禁止覆盖生命周期参数（`--name`、`-d`、`--rm`、`--entrypoint` 等） |
 
 ### `expose_paths`
 
@@ -147,7 +166,47 @@ sudo apk add bubblewrap       # Alpine
 | Linux | `bwrap`（bubblewrap） | 必需。PID namespace 隔离为强制项。可选网络命名空间。 |
 | macOS | 通过 `/usr/bin/sandbox-exec` 使用 Seatbelt | 仅支持同路径访问。网络保持可用。 |
 | Windows | 受限 token、低完整性级别、`Job Object` | 进程级限制。不支持 `expose_paths`。 |
-| 其他 | 无 | 启用隔离会失败，而不是假装隔离成功。 |
+| 任意平台 | `docker` | 需要 Docker CLI 以及可访问的本地或远程 daemon。每个子进程在 `isolation.docker.image` 容器中运行。 |
+| 其他 | 无（除非设置 `backend: "docker"`） | 启用隔离会失败，而不是假装隔离成功。 |
+
+### Docker
+
+将 `backend` 设为 `docker` 后，每个隔离子进程都在容器中运行。镜像必须提供命令及其运行时依赖；`exec` 工具还需要镜像内有 `/bin/sh`（宿主 Unix shell 路径会映射到镜像的 `/bin/sh`、`bash`、`dash`、`zsh` 或 `ksh`）。仓库通过 `docker/Dockerfile.isolation` 提供极简 Alpine 镜像（BusyBox 工具加上 `bash`、`curl`、`jq`、`ripgrep`、`fd`，不含语言工具链），可用 `make docker-isolation` 构建。如果沙箱命令需要 Go、Python、Node 或其他运行时，请将 `isolation.docker.image` 设为自定义镜像。
+
+```json
+{
+  "isolation": {
+    "enabled": true,
+    "backend": "docker",
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest"
+    }
+  }
+}
+```
+
+容器启动方式与限制：
+
+- `docker run --rm --init --interactive --name picoclaw-<uuid> --label picoclaw.isolation=true`。
+- 与 Linux 后端一致，实例根下只以相同绝对路径挂载 `workspace`（rw）、`runtime-user-env`（rw）和 `skills`（ro），`config.json`、`.security.yml` 及其余文件不会进入容器；`expose_paths`（目标等于实例根的规则可重新暴露整个实例根）添加 `ro`/`rw` 绑定挂载（支持目标重映射）。工作目录和绝对路径参数在已有挂载之外时以只读方式按需添加（需要可写的外部目录请使用 `rw` 的 `expose_paths`）；`/`、`/` 直接子目录、家目录、系统路径和含 shell 元字符的字符串不会被自动挂载，请使用 `expose_paths`。
+- 工作目录、命令和参数在容器内保持宿主路径。使用镜像 `PATH`，不转发宿主 `PATH`。
+- 只转发净化后的子进程环境（`-e NAME`），跳过 `PATH`、`SSH_AUTH_SOCK` 以及仅是宿主机连接设置镜像的 `DOCKER_*` 变量；重定向后的 `HOME`/`USERPROFILE` 以及为子进程专门配置（值与宿主机不同）的 `DOCKER_*` 变量按给定值显式传入。
+- 默认使用宿主 UID:GID（`docker.user` 可覆盖）。Docker 后端仅支持 POSIX 宿主机（Linux、macOS 等）；PicoClaw 运行在 Windows 上时预检会拒绝该后端。
+- 默认使用 Docker 默认网络（开启）；设置 `docker.network`（如 `none`）或 `block_network: true` 可关闭容器网络。两者冲突时预检会报错。
+- 正常退出由 `--rm` 清理容器。命令被终止、超时或 stdio 传输被强制关闭时，PicoClaw 在 Docker CLI 被杀掉之后执行 `docker rm -f <name>`，因为仅杀掉 CLI 不会停止容器；强制关闭 MCP 时各服务器并行清理。
+- 预检检查 Docker CLI、运行 `docker info` 验证 daemon 可达性，并校验配置和本地挂载源。
+
+#### 远程 Docker
+
+Docker daemon 可以在另一台机器上。设置 `isolation.docker.host`（如 `ssh://pi@buildbox`、`tcp://builder:2376`），或留空并使用 Docker 自身的 `DOCKER_HOST`、`DOCKER_CONTEXT` 和当前 context。对于 Docker CLI，PicoClaw 会保留宿主 `HOME`/`USERPROFILE`、`DOCKER_HOST`、`DOCKER_CONTEXT`、`DOCKER_TLS_VERIFY`、`DOCKER_CERT_PATH`、`DOCKER_CONFIG`、`PATH` 和 `SSH_AUTH_SOCK`，这些变量不会进入容器。显式 `docker.host` 覆盖 `DOCKER_HOST` 并忽略 `DOCKER_CONTEXT`。
+
+绑定挂载由 Docker daemon 解析，因此实例根必须也存在于 Docker 宿主机上：
+
+- 两台机器在相同绝对路径共享同一文件系统时无需额外配置。
+- 若共享副本在 Docker 宿主机上的路径不同，设置 `docker.remote_root` 为该绝对 POSIX 路径。本地实例根下的挂载源会映射到 `remote_root`，但容器内目标仍保持原本地路径，命令和参数无需修改。例如本地 `/home/pi/.picoclaw`、`remote_root` 为 `/srv/picoclaw` 时，将 `/srv/picoclaw` 挂载到容器的 `/home/pi/.picoclaw`。
+- `expose_paths` 中实例根之外的路径必须在 Docker 宿主机上以相同路径存在（除非位于 `remote_root` 下）。
+
+没有共享文件系统的纯远程 daemon 不受支持：绑定挂载无法复制文件，而每条命令复制整个工作区会破坏后台进程和 MCP stdio server，并在资源受限硬件上产生大量 I/O。请使用 NFS/SMB/SSHFS 共享、共享工作区的远程 Docker context，或将 daemon 保留在本地。容器内始终使用镜像自己的系统用户态，不挂载宿主系统路径。
 
 ### Linux
 
@@ -356,10 +415,11 @@ CLI provider 没有自己的环境变量配置项：启用隔离时，上述列�
 
 - Linux 基于 `bwrap` 实现，而不是纯内建隔离运行时。
 - Linux 默认启用独立的 PID namespace；Docker 容器必须添加 `--security-opt systempaths=unconfined`。
+- Docker 后端需要 Docker CLI 与可达的本地或远程 daemon；远程 daemon 需要宿主间共享存储，容器依赖配置的镜像提供工具与用户态。
 - Windows 还没有对所有允许/拒绝路径做完整的宿主 ACL 落地。
 - macOS Seatbelt 不支持 `source -> target` 路径重映射，并依赖 Apple 已弃用的 `sandbox-exec`。
 - 隔离作用于子进程，不是 `picoclaw` 主进程自身。
-- `block_network` 仅支持 Linux。
+- `block_network` 支持 Linux bubblewrap 与 Docker 后端；原生 macOS 和 Windows 后端会拒绝该配置。
 
 ## 实现参考
 

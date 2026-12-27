@@ -35,7 +35,7 @@ export function MCPTabs({ activeTab, onChange }: MCPTabsProps) {
   const { t } = useTranslation()
 
   return (
-    <div className="border-border/60 border-b px-6 pt-2">
+    <div className="border-border border-b px-6 pt-2">
       <div className="flex gap-8">
         {tabs.map((tab) => (
           <button
@@ -43,7 +43,7 @@ export function MCPTabs({ activeTab, onChange }: MCPTabsProps) {
             type="button"
             onClick={() => onChange(tab.key)}
             className={cn(
-              "hover:text-foreground relative cursor-pointer pb-4 text-[14px] font-medium transition-colors outline-none",
+              "hover:text-foreground font-display relative cursor-pointer pb-4 text-[14px] font-medium transition-colors outline-none",
               activeTab === tab.key
                 ? "text-foreground"
                 : "text-muted-foreground",
@@ -51,7 +51,7 @@ export function MCPTabs({ activeTab, onChange }: MCPTabsProps) {
           >
             {t(tab.translationKey, tab.defaultLabel)}
             {activeTab === tab.key && (
-              <span className="bg-primary absolute inset-x-0 bottom-0 h-[2px] rounded-t-full" />
+              <span className="bg-pc-orange absolute inset-x-0 bottom-0 h-[2px]" />
             )}
           </button>
         ))}

@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 // promoteToPrimary switches the remaining iterations of a turn from the light
@@ -46,13 +46,14 @@ func (p *Pipeline) useBaseCandidates(ts *turnState, exec *turnExecution) string 
 
 	exec.activeCandidates = candidates
 	exec.activeModel = model
-	exec.activeModelConfig = resolveActiveModelConfig(
+	modelCfg := resolveActiveModelConfig(
 		p.Cfg,
 		ts.agent.Workspace,
 		candidates,
 		model,
 		defaultProvider,
 	)
+	exec.setActiveModelConfig(modelCfg, p.Cfg, ts.agent)
 	exec.activeProvider = ts.agent.Provider
 	return resolvedCandidateModelName(candidates, ts.agent.Model)
 }

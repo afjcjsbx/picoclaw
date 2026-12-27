@@ -3,7 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { type ModelInfo, getModels, setDefaultModel } from "@/api/models"
+import {
+  type ModelInfo,
+  type ModelProviderOption,
+  getModels,
+  setDefaultModel,
+} from "@/api/models"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { refreshGatewayState } from "@/store/gateway"
 import { modelsRevisionAtom } from "@/store/models"
@@ -26,6 +31,9 @@ function isLocalModel(model: ModelInfo): boolean {
 export function useChatModels({ isConnected }: UseChatModelsOptions) {
   const { t } = useTranslation()
   const [modelList, setModelList] = useState<ModelInfo[]>([])
+  const [providerOptions, setProviderOptions] = useState<ModelProviderOption[]>(
+    [],
+  )
   const [defaultModelName, setDefaultModelName] = useState("")
   const [settingDefault, setSettingDefault] = useState(false)
   const setDefaultRequestIdRef = useRef(0)
@@ -45,6 +53,7 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
       const data = await getModels()
       if (requestId !== loadModelsRequestIdRef.current) return
       setModelList(data.models)
+      setProviderOptions(data.provider_options ?? [])
       syncDefaultModelName(data.default_model)
     } catch {
       // silently fail
@@ -76,6 +85,7 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
           if (requestId !== setDefaultRequestIdRef.current) return
 
           setModelList(data.models)
+          setProviderOptions(data.provider_options ?? [])
           syncDefaultModelName(data.default_model)
           const gateway = await refreshGatewayState({ force: true })
           if (requestId !== setDefaultRequestIdRef.current) return
@@ -153,6 +163,7 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
     apiKeyModels,
     oauthModels,
     localModels,
+    providerOptions,
     settingDefault,
     handleSetDefault,
   }

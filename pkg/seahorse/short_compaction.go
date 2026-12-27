@@ -7,11 +7,11 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tokenizer"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
+	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
 )
 
 // CompactInput controls compaction behavior.
@@ -81,10 +81,6 @@ func (e *CompactionEngine) Compact(
 	if summaryID != nil {
 		result.SummariesCreated = append(result.SummariesCreated, *summaryID)
 		result.LeafSummaries++
-		logger.InfoCF("seahorse", "compact: leaf", map[string]any{
-			"conv_id":    convID,
-			"summary_id": *summaryID,
-		})
 	}
 
 	// Phase 2: condensed compaction if over threshold
@@ -229,10 +225,6 @@ func (e *CompactionEngine) CompactUntilUnder(
 		if summaryID != nil {
 			result.SummariesCreated = append(result.SummariesCreated, *summaryID)
 			result.LeafSummaries++
-			logger.InfoCF("seahorse", "compact_until_under: leaf", map[string]any{
-				"conv_id":    convID,
-				"summary_id": *summaryID,
-			})
 			continue
 		}
 
@@ -244,10 +236,6 @@ func (e *CompactionEngine) CompactUntilUnder(
 		if condensedID != nil {
 			result.SummariesCreated = append(result.SummariesCreated, *condensedID)
 			result.CondensedSummaries++
-			logger.InfoCF("seahorse", "compact_until_under: condensed", map[string]any{
-				"conv_id":    convID,
-				"summary_id": *condensedID,
-			})
 			continue
 		}
 
@@ -273,20 +261,9 @@ func (e *CompactionEngine) CompactUntilUnder(
 	return result, nil
 }
 
-// compactLeaf compresses the oldest contiguous message chunk into a leaf
-// summary. It is the backwards-compatible entry point without active-turn
-// protection; force bypasses FreshTailCount.
-func (e *CompactionEngine) compactLeaf(
-	ctx context.Context,
-	convID int64,
-	instructions string,
-	force ...bool,
-) (*string, error) {
-	useForce := len(force) > 0 && force[0]
-	return e.compactLeafProtected(ctx, convID, instructions, 0, useForce)
-}
-
-// compactLeafProtected is compactLeaf with an explicit active-turn boundary.
+// compactLeafProtected compresses the oldest contiguous message chunk into a
+// leaf summary. protectTailMessages is the explicit active-turn boundary;
+// force bypasses FreshTailCount.
 // protectTailMessages always wins over force: the newest messages of the
 // active turn can never be summarized.
 func (e *CompactionEngine) compactLeafProtected(
@@ -377,7 +354,7 @@ func (e *CompactionEngine) compactLeafProtected(
 	}
 
 	// Generate summary
-	content, err := e.generateLeafSummary(ctx, messages, priorSummary, instructions)
+	content, model, err := e.generateLeafSummary(ctx, messages, priorSummary, instructions)
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +397,7 @@ func (e *CompactionEngine) compactLeafProtected(
 			EarliestAt:          earliestAt,
 			LatestAt:            latestAt,
 			SourceMessageTokens: sumMessageTokens(messages),
+			Model:               model,
 		},
 	})
 	if err != nil {
@@ -431,6 +409,11 @@ func (e *CompactionEngine) compactLeafProtected(
 		}
 		return nil, err
 	}
+	logger.InfoCF("seahorse", "compact: leaf", map[string]any{
+		"conv_id":    convID,
+		"summary_id": summary.SummaryID,
+		"model":      summary.Model,
+	})
 
 	return &summary.SummaryID, nil
 }
@@ -514,7 +497,7 @@ func (e *CompactionEngine) compactCondensed(
 	}
 
 	// Generate condensed summary
-	content, err := e.generateCondensedSummary(ctx, candidates, instructions)
+	content, model, err := e.generateCondensedSummary(ctx, candidates, instructions)
 	if err != nil {
 		return nil, err
 	}
@@ -560,6 +543,7 @@ func (e *CompactionEngine) compactCondensed(
 				"conv_id":       convID,
 				"input_tokens":  inputTokens,
 				"output_tokens": tokenCount,
+				"model":         model,
 			},
 		)
 		return nil, nil
@@ -614,6 +598,7 @@ func (e *CompactionEngine) compactCondensed(
 			DescendantTokenCount: descendantTokenCount,
 			SourceMessageTokens:  sourceMessageTokens,
 			ParentIDs:            parentIDs,
+			Model:                model,
 		},
 	})
 	if err != nil {
@@ -625,6 +610,11 @@ func (e *CompactionEngine) compactCondensed(
 		}
 		return nil, err
 	}
+	logger.InfoCF("seahorse", "compact: condensed", map[string]any{
+		"conv_id":    convID,
+		"summary_id": summary.SummaryID,
+		"model":      summary.Model,
+	})
 
 	return &summary.SummaryID, nil
 }
@@ -750,14 +740,15 @@ func (e *CompactionEngine) selectOldestChunkAtDepth(
 
 // generateLeafSummary calls the LLM to generate a leaf summary with 3-level escalation.
 // Level 1: normal LLM prompt. Level 2: aggressive prompt. Level 3: deterministic truncation.
+// It returns the summary text and the model that served the successful LLM call.
 func (e *CompactionEngine) generateLeafSummary(
 	ctx context.Context,
 	messages []Message,
 	previousSummary string,
 	instructions string,
-) (string, error) {
+) (string, string, error) {
 	if e.complete == nil {
-		return truncateSummary(messages), nil
+		return truncateSummary(messages), "", nil
 	}
 
 	sourceText := formatMessagesForSummary(messages)
@@ -769,28 +760,15 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildLeafSummaryPrompt(sourceText, previousSummary, targetTokens),
 		instructions,
 	)
-	content, err := e.complete(ctx, prompt, CompleteOptions{
-		MaxTokens:   LeafTargetTokens * 2,
-		Temperature: 0.3,
-	})
+	content, model, err := e.completeSummaryWithRetry(ctx, prompt, LeafTargetTokens*2)
 	if err != nil {
-		return "", err
-	}
-	if content == "" {
-		// Retry with temperature=0
-		content, err = e.complete(ctx, prompt, CompleteOptions{
-			MaxTokens:   LeafTargetTokens * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", err
-		}
+		return "", "", err
 	}
 
 	// Level 1 only succeeds if it actually reaches the requested target size.
 	if content != "" &&
 		tokenizer.EstimateMessageTokens(providers.Message{Content: content}) <= targetTokens {
-		return content, nil
+		return content, model, nil
 	}
 
 	// Level 2: aggressive prompt
@@ -799,40 +777,28 @@ func (e *CompactionEngine) generateLeafSummary(
 		buildAggressiveLeafSummaryPrompt(sourceText, previousSummary, aggressiveTarget),
 		instructions,
 	)
-	content, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-		MaxTokens:   aggressiveTarget * 2,
-		Temperature: 0.3,
-	})
+	content, model, err = e.completeSummaryWithRetry(ctx, aggressivePrompt, aggressiveTarget*2)
 	if err != nil {
-		return "", err
-	}
-	if content == "" {
-		// Retry with temperature=0
-		content, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-			MaxTokens:   aggressiveTarget * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", err
-		}
+		return "", "", err
 	}
 	if content != "" &&
 		tokenizer.EstimateMessageTokens(providers.Message{Content: content}) <= aggressiveTarget {
-		return content, nil
+		return content, model, nil
 	}
 
 	// Level 3: deterministic truncation
-	return truncateSummary(messages), nil
+	return truncateSummary(messages), "", nil
 }
 
 // generateCondensedSummary calls the LLM to generate a condensed summary with 3-level escalation.
+// It returns the summary text and the model that served the successful LLM call.
 func (e *CompactionEngine) generateCondensedSummary(
 	ctx context.Context,
 	summaries []Summary,
 	instructions string,
-) (string, error) {
+) (string, string, error) {
 	if e.complete == nil {
-		return truncateCondensedSummaries(summaries), nil
+		return truncateCondensedSummaries(summaries), "", nil
 	}
 
 	sourceText := formatSummariesForCondensation(summaries)
@@ -841,24 +807,12 @@ func (e *CompactionEngine) generateCondensedSummary(
 
 	// Level 1: normal prompt
 	prompt := withFocus(buildCondensedSummaryPrompt(sourceText, targetTokens), instructions)
-	content, err := e.complete(ctx, prompt, CompleteOptions{
-		MaxTokens:   CondensedTargetTokens * 2,
-		Temperature: 0.3,
-	})
+	content, model, err := e.completeSummaryWithRetry(ctx, prompt, CondensedTargetTokens*2)
 	if err != nil {
-		return "", err
-	}
-	if content == "" {
-		content, err = e.complete(ctx, prompt, CompleteOptions{
-			MaxTokens:   CondensedTargetTokens * 2,
-			Temperature: 0,
-		})
-		if err != nil {
-			return "", err
-		}
+		return "", "", err
 	}
 	if content != "" {
-		return content, nil
+		return content, model, nil
 	}
 
 	// Level 2: aggressive prompt
@@ -867,19 +821,37 @@ func (e *CompactionEngine) generateCondensedSummary(
 		buildCondensedSummaryPrompt(sourceText, aggressiveTarget),
 		instructions,
 	)
-	content, err = e.complete(ctx, aggressivePrompt, CompleteOptions{
-		MaxTokens:   aggressiveTarget * 2,
-		Temperature: 0.3,
-	})
+	content, model, err = e.completeSummaryWithRetry(ctx, aggressivePrompt, aggressiveTarget*2)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if content != "" {
-		return content, nil
+		return content, model, nil
 	}
 
 	// Level 3: deterministic fallback
-	return truncateCondensedSummaries(summaries), nil
+	return truncateCondensedSummaries(summaries), "", nil
+}
+
+// completeSummaryWithRetry calls the summarizer and retries once at temperature
+// zero when the model returns empty content. It returns the served model for
+// whichever call produced the accepted content.
+func (e *CompactionEngine) completeSummaryWithRetry(
+	ctx context.Context,
+	prompt string,
+	maxTokens int,
+) (string, string, error) {
+	content, model, err := e.complete(ctx, prompt, CompleteOptions{
+		MaxTokens:   maxTokens,
+		Temperature: 0.3,
+	})
+	if err != nil || content != "" {
+		return content, model, err
+	}
+	return e.complete(ctx, prompt, CompleteOptions{
+		MaxTokens:   maxTokens,
+		Temperature: 0,
+	})
 }
 
 // runCondensedLoop runs condensed compaction in a loop until:
@@ -1076,20 +1048,6 @@ Output requirements:
 // maxTruncatedSummaryBytes bounds the deterministic fallback summary size.
 const maxTruncatedSummaryBytes = 2048
 
-// truncateUTF8Bytes cuts s to at most maxBytes bytes without splitting a UTF-8
-// rune, so the result is always valid UTF-8. CJK text is 3 bytes per rune, so a
-// naive byte slice would leave a dangling partial rune.
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	s = s[:maxBytes]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
-}
-
 func truncateSummary(messages []Message) string {
 	var full strings.Builder
 	for _, m := range messages {
@@ -1128,7 +1086,7 @@ func truncateSummary(messages []Message) string {
 		if limit <= 0 {
 			return
 		}
-		text = truncateUTF8Bytes(messages[i].Role+": "+text, limit)
+		text = textutil.TruncateBytes(messages[i].Role+": "+text, limit)
 		if text == "" {
 			return
 		}
@@ -1212,7 +1170,7 @@ func truncateCondensedSummaries(summaries []Summary) string {
 	for _, s := range summaries {
 		content += s.Content + "\n"
 	}
-	content = truncateUTF8Bytes(content, maxTruncatedSummaryBytes)
+	content = textutil.TruncateBytes(content, maxTruncatedSummaryBytes)
 	content += fmt.Sprintf("\n[Condensed from %d summaries]", len(summaries))
 	return content
 }

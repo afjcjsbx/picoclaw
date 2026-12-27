@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
 // cancelOnSummaryReadStore cancels the recovery context on the n-th summary
@@ -55,7 +55,7 @@ func TestLegacyCompact_Overflow_CancelDuringArchiveKeepsTranscript(t *testing.T)
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(ctx, sessionKey, nil); ok {
 		t.Fatal("expected the canceled fallback to keep the transcript intact")
 	}
 
@@ -101,7 +101,7 @@ func TestLegacyCompact_Overflow_RefusesDropWhenSummaryWriteFails(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey, nil); ok {
 		t.Fatal("expected the fallback to be refused when the summary cannot be written")
 	}
 
@@ -157,7 +157,7 @@ func TestLegacyCompact_Overflow_HistoryWriteFailureRestoresSummary(t *testing.T)
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey); ok {
+	if _, ok := al.contextManager.(*legacyContextManager).forceCompression(context.Background(), sessionKey, nil); ok {
 		t.Fatal("expected the fallback to be refused when the history cannot be written")
 	}
 

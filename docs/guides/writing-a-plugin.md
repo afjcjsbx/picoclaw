@@ -103,8 +103,8 @@ messages to stdout and log to stderr.
 
 Hooks are a PicoClaw extension. They let the plugin act on the agent loop without the model
 asking, for example to inject context before each LLM call. Put them in
-`com.sipeed.picoclaw/hooks.json`, or inline under
-`extensions["com.sipeed.picoclaw"]` in `plugin.json` (never both):
+`com.afjcjsbx.picoclaw/hooks.json`, or inline under
+`extensions["com.afjcjsbx.picoclaw"]` in `plugin.json` (never both):
 
 ```json
 {

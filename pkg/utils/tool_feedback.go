@@ -64,10 +64,9 @@ type ToolFeedbackCall struct {
 }
 
 // FormatMergedToolFeedbackMessage renders all tool calls of one LLM response as
-// a single tool feedback message, for channels that post every feedback as a
-// new chat message. The first line lists the tool names, the explanation
-// appears once, and every call keeps its own arguments block. A single call
-// renders exactly like FormatToolFeedbackMessage.
+// a single tool feedback message. The first line lists the tool names, the
+// explanation appears once, and every call keeps its own arguments block. A
+// single call renders exactly like FormatToolFeedbackMessage.
 func FormatMergedToolFeedbackMessage(calls []ToolFeedbackCall, explanation string) string {
 	switch len(calls) {
 	case 0:

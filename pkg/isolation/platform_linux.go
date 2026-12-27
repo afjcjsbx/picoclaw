@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
-func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
+func applyNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
 	if !isolation.Enabled {
 		return nil
 	}
@@ -82,14 +82,29 @@ func applyPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, roo
 			"root":        root,
 			"command":     resolvedPath,
 			"working_dir": execDir,
-			"mounts":      formatLinuxMountPlan(plan),
+			"mounts":      formatMountPlan(plan),
 		})
 	bwrapArgs, err := buildLinuxBwrapArgs(originalPath, resolvedPath, originalArgs, execDir, plan, namespaceFlags)
 	if err != nil {
 		return err
 	}
 	if isolation.BlockNetwork {
-		bwrapArgs = insertLinuxUnshareNet(bwrapArgs)
+		if namespaceFlags["--unshare-net"] {
+			bwrapArgs = insertLinuxUnshareNet(bwrapArgs)
+		} else {
+			linuxBlockNetworkFallbackWarnOnce.Do(func() {
+				logger.WarnCF(
+					"isolation",
+					"block_network requested but bubblewrap dropped --unshare-net; network namespace isolation is not active",
+					map[string]any{
+						"flag":                "--unshare-net",
+						"namespace_isolation": "not active",
+						"reason":              "kernel lacks network namespace support; bwrap returned 'Creating new namespace failed'",
+						"risk":                "child processes share the host network namespace and can reach loopback, LAN, and internet",
+					},
+				)
+			})
+		}
 	}
 
 	cmd.Path = bwrapPath
@@ -102,35 +117,34 @@ func bwrapInstallHint() string {
 	return "apt install bubblewrap; dnf install bubblewrap; yum install bubblewrap; pacman -S bubblewrap; apk add bubblewrap"
 }
 
-// formatLinuxMountPlan reshapes the internal plan for structured logging.
-func formatLinuxMountPlan(plan []MountRule) []map[string]string {
-	formatted := make([]map[string]string, 0, len(plan))
-	for _, rule := range plan {
-		formatted = append(formatted, map[string]string{
-			"source": rule.Source,
-			"target": rule.Target,
-			"mode":   rule.Mode,
-		})
-	}
-	return formatted
-}
-
-func postStartPlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
+func postStartNativePlatformIsolation(cmd *exec.Cmd, isolation config.IsolationConfig, root string) error {
 	return nil
 }
 
-func cleanupPendingPlatformResources(cmd *exec.Cmd) {
+func cleanupPendingNativePlatformResources(cmd *exec.Cmd) {
 }
 
-// Unsupported optional namespaces are omitted so mount and filesystem isolation
-// can still run; the dropped namespace is an explicit security tradeoff.
-var linuxOptionalNamespaceFlags = []string{"--unshare-ipc"}
+// Namespace flags that PicoClaw probes once per process. Flags unsupported by
+// the kernel are omitted with a warning so bubblewrap can still enforce its
+// mount namespace and filesystem view.
+var (
+	linuxOptionalNamespaceFlags = []string{"--unshare-ipc"}
+	linuxProbedNamespaceFlags   = []string{
+		"--unshare-pid",
+		"--unshare-user",
+		"--unshare-ipc",
+		"--unshare-net",
+	}
+)
 
-var linuxNamespaceProbe struct {
-	once  sync.Once
-	flags map[string]bool
-	err   error
-}
+var (
+	linuxNamespaceProbe struct {
+		once  sync.Once
+		flags map[string]bool
+		err   error
+	}
+	linuxBlockNetworkFallbackWarnOnce sync.Once
+)
 
 func cachedLinuxNamespaceFlags(bwrapPath string) (map[string]bool, error) {
 	linuxNamespaceProbe.once.Do(func() {
@@ -141,33 +155,10 @@ func cachedLinuxNamespaceFlags(bwrapPath string) (map[string]bool, error) {
 			err := cmd.Run()
 			return stderr.Bytes(), err
 		}
-		// PID namespace is required: fail closed if the probe fails rather than
-		// running without it and silently sharing the host PID table.
-		if err := probeLinuxPIDNamespace(bwrapPath, run); err != nil {
-			linuxNamespaceProbe.err = err
-			return
-		}
 		linuxNamespaceProbe.flags, linuxNamespaceProbe.err = probeLinuxNamespaceFlags(
 			bwrapPath,
 			run,
 		)
-		if linuxNamespaceProbe.err != nil {
-			return
-		}
-		for _, flag := range linuxOptionalNamespaceFlags {
-			if !linuxNamespaceProbe.flags[flag] {
-				logger.WarnCF(
-					"isolation",
-					"bubblewrap dropped "+flag+"; corresponding namespace isolation is not active",
-					map[string]any{
-						"flag":                flag,
-						"namespace_isolation": "not active",
-						"reason":              "kernel lacks this namespace; bwrap returned 'Creating new namespace failed' (EINVAL)",
-						"remaining_isolation": "mount namespace, filesystem view, and user environment remain active",
-					},
-				)
-			}
-		}
 	})
 	return linuxNamespaceProbe.flags, linuxNamespaceProbe.err
 }
@@ -176,31 +167,74 @@ func probeLinuxNamespaceFlags(
 	bwrapPath string,
 	run func(string, ...string) ([]byte, error),
 ) (map[string]bool, error) {
-	flags := make(map[string]bool, len(linuxOptionalNamespaceFlags))
-	for _, flag := range linuxOptionalNamespaceFlags {
-		output, err := run(bwrapPath,
-			"--ro-bind", "/", "/",
-			"--dev", "/dev",
-			"--proc", "/proc",
-			flag,
-			"--", "true",
+	flags := make(map[string]bool, len(linuxProbedNamespaceFlags))
+	for _, flag := range linuxProbedNamespaceFlags {
+		var (
+			supported bool
+			err       error
 		)
-		if err == nil {
-			flags[flag] = true
-			continue
+		if flag == "--unshare-pid" {
+			supported, err = probeLinuxPIDNamespace(bwrapPath, run)
+		} else {
+			supported, err = probeLinuxNamespaceFlag(bwrapPath, flag, run)
 		}
-		if strings.Contains(string(output), "Creating new namespace failed") {
-			flags[flag] = false
-			continue
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf(
-			"probe bubblewrap namespace flag %s: %w: %s",
-			flag,
-			err,
-			strings.TrimSpace(string(output)),
-		)
+		flags[flag] = supported
+		if !supported {
+			logLinuxNamespaceFallback(flag)
+		}
 	}
 	return flags, nil
+}
+
+func probeLinuxNamespaceFlag(
+	bwrapPath string,
+	flag string,
+	run func(string, ...string) ([]byte, error),
+) (bool, error) {
+	output, err := run(bwrapPath,
+		"--ro-bind", "/", "/",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		flag,
+		"--", "true",
+	)
+	if err == nil {
+		return true, nil
+	}
+	if isLinuxNamespaceUnsupported(output) {
+		return false, nil
+	}
+	return false, fmt.Errorf(
+		"probe bubblewrap namespace flag %s: %w: %s",
+		flag,
+		err,
+		strings.TrimSpace(string(output)),
+	)
+}
+
+func logLinuxNamespaceFallback(flag string) {
+	remaining := "mount namespace, filesystem view, and user environment remain active"
+	switch flag {
+	case "--unshare-pid":
+		remaining = "mount namespace, filesystem view, user environment, and dropped capabilities remain active; host processes remain visible via /proc"
+	case "--unshare-user":
+		remaining = "mount namespace, filesystem view, user environment, and dropped capabilities remain active"
+	case "--unshare-net":
+		remaining = "mount namespace, filesystem view, and user environment remain active; network is shared with the host"
+	}
+	logger.WarnCF(
+		"isolation",
+		"bubblewrap dropped "+flag+"; corresponding namespace isolation is not active",
+		map[string]any{
+			"flag":                flag,
+			"namespace_isolation": "not active",
+			"reason":              "kernel lacks this namespace; bwrap returned 'Creating new namespace failed'",
+			"remaining_isolation": remaining,
+		},
+	)
 }
 
 // buildLinuxBwrapArgs translates the mount plan into the bubblewrap command
@@ -221,7 +255,9 @@ func buildLinuxBwrapArgs(
 		// TIOCSTI (CVE-2017-5226).
 		"--new-session",
 	}
-	bwrapArgs = append(bwrapArgs, "--unshare-pid")
+	if namespaceFlags["--unshare-pid"] {
+		bwrapArgs = append(bwrapArgs, "--unshare-pid")
+	}
 	for _, flag := range linuxOptionalNamespaceFlags {
 		if namespaceFlags[flag] {
 			bwrapArgs = append(bwrapArgs, flag)
@@ -240,8 +276,10 @@ func buildLinuxBwrapArgs(
 	// Without one the process retains the full host capability set even after
 	// --cap-drop because the kernel only checks CapEff inside a user namespace.
 	// --unshare-user creates a new user namespace where the process appears as
-	// uid 0 but holds no host capabilities (CapEff stays all-zero).
-	if linuxEUID() == 0 {
+	// uid 0 but holds no host capabilities (CapEff stays all-zero). If the
+	// kernel does not support user namespaces, the probe omits the flag and
+	// --cap-drop ALL still clears the process capability sets.
+	if linuxEUID() == 0 && namespaceFlags["--unshare-user"] {
 		bwrapArgs = append(bwrapArgs, "--unshare-user")
 	}
 	for _, rule := range plan {
@@ -293,7 +331,7 @@ func appendLinuxWorkingDirMount(plan []MountRule, execDir string) []MountRule {
 	if linuxEffectiveMountMode(plan, execDir) != "" {
 		return plan
 	}
-	return ensureLinuxMountRule(plan, execDir, execDir, "ro")
+	return ensureMountRule(plan, execDir, execDir, "ro")
 }
 
 func resolveLinuxWorkingDir(originalDir, originalPath string) (string, string, error) {
@@ -331,32 +369,13 @@ func resolveLinuxCommandPath(originalPath, execDir string) (string, error) {
 
 func appendLinuxArgumentMounts(plan []MountRule, args []string) []MountRule {
 	for _, arg := range args {
-		path, ok := linuxArgumentPath(arg)
+		path, ok := argumentPath(arg)
 		if !ok {
 			continue
 		}
 		plan = appendLinuxArgumentMountsFor(plan, path)
 	}
 	return plan
-}
-
-func linuxArgumentPath(arg string) (string, bool) {
-	// Plain absolute path token: must contain no shell metacharacters so that
-	// command strings like "cat /home/bob/x; rm -rf /" are never treated as
-	// paths. See isLinuxArgPathCandidate in arg_mounts_linux.go.
-	if path, ok := isLinuxArgPathCandidate(arg); ok {
-		return path, true
-	}
-	// --flag=value form: extract the value and apply the same candidate check.
-	idx := strings.IndexRune(arg, '=')
-	if idx <= 0 || idx == len(arg)-1 {
-		return "", false
-	}
-	return isLinuxArgPathCandidate(arg[idx+1:])
-}
-
-func isRelativeCommandPath(path string) bool {
-	return !filepath.IsAbs(path) && strings.ContainsRune(path, filepath.Separator)
 }
 
 // linuxBindFlag selects the correct bubblewrap bind flag based on mount mode.

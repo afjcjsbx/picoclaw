@@ -3,8 +3,9 @@ package commands
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/usage"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 )
 
 type MCPServerInfo struct {
@@ -82,6 +83,7 @@ type StopResult struct {
 // can coexist with long-lived callbacks (like GetModelInfo).
 type Runtime struct {
 	Config             *config.Config
+	SessionKey         string
 	VoiceMode          string
 	SetVoiceMode       func(mode string) error
 	GetModelInfo       func() (name, provider string)
@@ -95,10 +97,18 @@ type Runtime struct {
 	GetActiveTurnTree  func() []TurnInfo // Active root turn of the session followed by its subagents
 	GetContextStats    func() *ContextStats
 	GetUsageStats      func() (*usage.Summary, error)
-	SwitchModel        func(value string) (oldModel string, err error)
-	SwitchChannel      func(value string) error
-	ClearHistory       func() error
-	CompactContext     func(focus string, force bool) (CompactOutcome, error)
-	ReloadConfig       func() error
-	StopActiveTurn     func() (StopResult, error)
+	GetHistory         func(ctx context.Context) ([]providers.Message, error)
+
+	// SendFile delivers an export as a downloadable file to the current chat.
+	// When nil, commands that produce files fall back to an inline text reply.
+	SendFile func(ctx context.Context, filename, contentType string, data []byte, caption string) error
+
+	SwitchModel      func(value string) (oldModel string, err error)
+	SwitchChannel    func(value string) error
+	ClearHistory     func() error
+	CompactContext   func(focus string, force bool) (CompactOutcome, error)
+	TriggerEvolution func(focus string) error
+	ReloadConfig     func() error
+	StopActiveTurn   func() (StopResult, error)
+	GoalCommand      func(ctx context.Context, arg string) (string, error)
 }

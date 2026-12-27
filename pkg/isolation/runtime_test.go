@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestResolveInstanceRoot_UsesPicoclawHome(t *testing.T) {
@@ -57,23 +57,6 @@ func TestInstanceDirs_UsesInstanceWorkspaceNotGlobalState(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("InstanceDirs() missing instance workspace dir %q", wantWorkspace)
-	}
-}
-
-func TestIsSupportedOn(t *testing.T) {
-	tests := []struct {
-		goos string
-		want bool
-	}{
-		{goos: "linux", want: true},
-		{goos: "windows", want: true},
-		{goos: "darwin", want: true},
-		{goos: "freebsd", want: false},
-	}
-	for _, tt := range tests {
-		if got := isSupportedOn(tt.goos); got != tt.want {
-			t.Fatalf("isSupportedOn(%q) = %v, want %v", tt.goos, got, tt.want)
-		}
 	}
 }
 
@@ -262,7 +245,7 @@ func TestExistingExposePaths_SkipsMissingPaths(t *testing.T) {
 }
 
 func TestPrepareCommand_AppliesUserEnv(t *testing.T) {
-	if !isSupportedOn(runtime.GOOS) {
+	if resolvedBackend(config.IsolationConfig{}) == "" {
 		t.Skipf("isolation not supported on %s", runtime.GOOS)
 	}
 	t.Setenv(config.EnvHome, filepath.Join(t.TempDir(), "home"))

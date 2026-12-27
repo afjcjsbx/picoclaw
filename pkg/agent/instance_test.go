@@ -9,12 +9,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
+
+// populateCandidateProvidersFromNames is the local test-only copy of the
+// removed production wrapper.
+func populateCandidateProvidersFromNames(
+	cfg *config.Config,
+	workspace string,
+	names []string,
+	out map[string]providers.LLMProvider,
+) {
+	if cfg == nil {
+		return
+	}
+	for _, name := range names {
+		candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, name, nil)
+		populateCandidateProvidersFromCandidates(cfg, workspace, candidates, out)
+	}
+}
 
 type countingStatefulProvider struct {
 	closeCount int
@@ -82,6 +100,72 @@ func TestNewAgentInstance_UsesDefaultsTemperatureAndMaxTokens(t *testing.T) {
 	}
 	if agent.Temperature != 1.0 {
 		t.Fatalf("Temperature = %f, want %f", agent.Temperature, 1.0)
+	}
+}
+
+func TestNewAgentInstance_SubagentGuidanceTracksSpawnTool(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		spawn    bool
+		subagent bool
+		want     bool
+	}{
+		{name: "spawn and subagent enabled", spawn: true, subagent: true, want: true},
+		{name: "spawn disabled", spawn: false, subagent: true, want: false},
+		{name: "subagent disabled", spawn: true, subagent: false, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Agents: config.AgentsConfig{
+					Defaults: config.AgentDefaults{
+						Workspace:         t.TempDir(),
+						ModelName:         "test-model",
+						MaxTokens:         1234,
+						MaxToolIterations: 5,
+					},
+				},
+			}
+			cfg.Tools.Spawn.Enabled = tt.spawn
+			cfg.Tools.Subagent.Enabled = tt.subagent
+
+			agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+			messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+			prompt := messages[0].Content
+			got := strings.Contains(prompt, "## Subagent orchestration")
+			if got != tt.want {
+				t.Fatalf("subagent guidance present = %t, want %t:\n%s", got, tt.want, prompt)
+			}
+		})
+	}
+}
+
+func TestNewAgentInstance_SubagentGuidanceRespectsDefinitionAllowlist(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(workspace, "AGENT.md"),
+		[]byte("---\ntools: [read_file]\n---\n# Agent\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace:         workspace,
+				ModelName:         "test-model",
+				MaxTokens:         1234,
+				MaxToolIterations: 5,
+			},
+		},
+	}
+	cfg.Tools.Spawn.Enabled = true
+	cfg.Tools.Subagent.Enabled = true
+
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
+	if strings.Contains(messages[0].Content, "## Subagent orchestration") {
+		t.Fatalf("subagent guidance must follow the agent tool allowlist:\n%s", messages[0].Content)
 	}
 }
 
@@ -467,7 +551,7 @@ func TestNewAgentInstance_ExecUsesWriteAllowPathsOnly(t *testing.T) {
 	}
 
 	readOnlyAgent := newAgent([]string{pattern}, nil)
-	ctx := tools.WithToolContext(context.Background(), "cli", "sec04")
+	ctx := toolshared.WithToolContext(context.Background(), "cli", "sec04")
 
 	execTool, ok := readOnlyAgent.Tools.Get("exec")
 	if !ok {
@@ -1150,45 +1234,6 @@ func TestNewAgentInstance_ReadFileAutoModeIsDefault(t *testing.T) {
 	}
 }
 
-func TestNewAgentInstance_PassesInlineBudgetToReadFileHint(t *testing.T) {
-	workspace := t.TempDir()
-	testFile := filepath.Join(workspace, "long.txt")
-	if err := os.WriteFile(testFile, []byte(strings.Repeat("x", 100)+"\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace: workspace,
-				ModelName: "test-model",
-			},
-		},
-		Tools: config.ToolsConfig{
-			MaxInlineResultChars: 4096,
-			ReadFile: config.ReadFileToolConfig{
-				Enabled:         true,
-				MaxReadFileSize: 4096,
-				MaxLineLength:   20,
-			},
-		},
-	}
-
-	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
-	readTool, ok := agent.Tools.Get("read_file")
-	if !ok {
-		t.Fatal("read_file tool not registered")
-	}
-
-	result := readTool.Execute(context.Background(), map[string]any{"path": testFile})
-	if result.IsError {
-		t.Fatalf("read_file error = %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "length=3072") {
-		t.Fatalf("expected hint page size 3072 from max_inline_result_chars, got: %s", result.ForLLM)
-	}
-}
-
 // write_file copy names append_file/edit_file only when they are registered.
 func TestNewAgentInstance_WriteFileCopyReflectsAvailableAltTools(t *testing.T) {
 	newCfg := func(editEnabled, appendEnabled bool) *config.Config {
@@ -1440,9 +1485,7 @@ mcpServers: []
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github": {Enabled: true},
@@ -1460,12 +1503,15 @@ mcpServers: []
 		t.Fatal("expected empty mcpServers allowlist to deny all servers")
 	}
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; strings.Contains(prompt, tools.ToolSearchName) {
 		t.Fatalf("expected no tool discovery prompt when no MCP servers are selected, got %q", prompt)
 	}
 }
 
 func TestNewAgentInstance_IncludesToolDiscoveryPromptWhenDiscoverableMCPServerSelected(t *testing.T) {
+	if !mcp.Supported {
+		t.Skip("MCP tool discovery is not part of builds with the no_mcp tag")
+	}
 	workspace := setupWorkspace(t, map[string]string{
 		"AGENT.md": `---
 mcpServers: [github]
@@ -1486,9 +1532,7 @@ mcpServers: [github]
 			MCP: config.MCPConfig{
 				ToolConfig: config.ToolConfig{Enabled: true},
 				Discovery: config.ToolDiscoveryConfig{
-					Enabled:  true,
-					UseBM25:  true,
-					UseRegex: false,
+					Enabled: true,
 				},
 				Servers: map[string]config.MCPServerConfig{
 					"github": {Enabled: true},
@@ -1503,7 +1547,7 @@ mcpServers: [github]
 	}, &cfg.Agents.Defaults, cfg, &mockProvider{})
 
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; !strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; !strings.Contains(prompt, tools.ToolSearchName) {
 		t.Fatalf("expected tool discovery prompt when a discoverable MCP server is selected, got %q", prompt)
 	}
 }
@@ -1630,6 +1674,51 @@ func TestInitSessionStore_ReturnsErrorWhenPathIsFile(t *testing.T) {
 	}
 	if store != nil {
 		t.Fatalf("initSessionStore() store = %v, want nil on failure", store)
+	}
+}
+
+func TestNewAgentInstance_DeleteFileToolRegisteredAndProtectsMemory(t *testing.T) {
+	ws := t.TempDir()
+	memFile := filepath.Join(ws, "memory", "MEMORY.md")
+	if err := os.MkdirAll(filepath.Dir(memFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memFile, []byte("fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempFile := filepath.Join(ws, "temp.txt")
+	if err := os.WriteFile(tempFile, []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+		Workspace: ws,
+		ModelName: "test-model",
+		Memory:    config.MemoryConfig{Enabled: true},
+	}}}
+	cfg.Tools.DeleteFile.Enabled = true
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+
+	tool, ok := agent.Tools.Get("delete_file")
+	if !ok {
+		t.Fatal("delete_file not registered")
+	}
+	res := tool.Execute(context.Background(), map[string]any{"path": memFile})
+	if !res.IsError || !strings.Contains(res.ForLLM, "memory tool") {
+		t.Fatalf("delete_file on MEMORY.md refused = %v (%s)", res.IsError, res.ForLLM)
+	}
+	res = tool.Execute(context.Background(), map[string]any{"path": tempFile})
+	if res.IsError {
+		t.Fatalf("delete_file on temp file failed: %s", res.ForLLM)
+	}
+	if _, err := os.Lstat(tempFile); !os.IsNotExist(err) {
+		t.Fatalf("temp file still exists: %v", err)
+	}
+
+	cfg.Tools.DeleteFile.Enabled = false
+	disabled := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+	if _, ok := disabled.Tools.Get("delete_file"); ok {
+		t.Fatal("delete_file registered while disabled")
 	}
 }
 

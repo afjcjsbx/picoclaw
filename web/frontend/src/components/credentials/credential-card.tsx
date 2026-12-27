@@ -24,9 +24,11 @@ export function CredentialCard({
   footer,
 }: CredentialCardProps) {
   return (
-    <section className="bg-card flex h-full flex-col rounded-xl border p-4">
+    <section className="bg-card border-border flex h-full flex-col rounded-lg border p-4">
       <div className="min-h-16">
-        <h3 className="text-base font-semibold">{title}</h3>
+        <h3 className="font-display text-base font-medium tracking-[-0.015em]">
+          {title}
+        </h3>
         <p className="text-muted-foreground mt-1 text-xs">{description}</p>
       </div>
 

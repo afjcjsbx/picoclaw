@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
 )
 
 func TestInferMediaType(t *testing.T) {

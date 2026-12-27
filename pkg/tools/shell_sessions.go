@@ -5,17 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/tools/shellguard"
 )
 
 // sessionResponse fills the fields every action reports for a session. Callers
 // add the action-specific output, offsets and notes on top.
-func sessionResponse(sessionID string, session *ProcessSession) ExecResponse {
+func sessionResponse(sessionID string, session *ProcessSession) toolshared.ExecResponse {
 	artifactPath, artifactCapped := session.SpillInfo()
-	return ExecResponse{
+	resp := toolshared.ExecResponse{
 		SessionID:      sessionID,
 		Status:         session.GetStatus(),
 		ExitCode:       sessionExitCode(session),
@@ -24,56 +27,134 @@ func sessionResponse(sessionID string, session *ProcessSession) ExecResponse {
 		ArtifactPath:   artifactPath,
 		ArtifactCapped: artifactCapped,
 	}
+	if resp.Status == "interrupted" {
+		resp.Note = interruptedSessionNote
+	}
+	return resp
+}
+
+// interruptedSessionNote explains a session restored after a PicoClaw
+// restart. The process is not attached to the new gateway, so its exit status
+// is unknown even though the session is terminal.
+const interruptedSessionNote = "PicoClaw restarted while this session was running. " +
+	"Its exit status is unknown and the process is not attached to this gateway; " +
+	"the session output up to the restart is still available."
+
+// interruptedSessionError is returned by actions that need a live process.
+func interruptedSessionError(session *ProcessSession) string {
+	return fmt.Sprintf(
+		"session %s was interrupted by a PicoClaw restart; the process is not attached to this gateway "+
+			"and cannot be controlled through this session. The recorded PID is %d.",
+		session.ID, session.PID,
+	)
+}
+
+// sessionEndedMessage explains why an action cannot run on a terminal session.
+func sessionEndedMessage(session *ProcessSession) string {
+	if session.IsInterrupted() {
+		return interruptedSessionError(session)
+	}
+	return fmt.Sprintf("process already exited with code %d", session.GetExitCode())
 }
 
 // jsonResult serializes one tool response, keeping the error mapping in one
 // place. forUser is empty for model-only responses.
-func jsonResult(resp ExecResponse, forUser string) *ToolResult {
+func jsonResult(resp toolshared.ExecResponse, forUser string) *toolshared.ToolResult {
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
-	return &ToolResult{ForLLM: string(data), ForUser: forUser, IsError: false}
+	return &toolshared.ToolResult{ForLLM: string(data), ForUser: forUser, IsError: false}
 }
 
-func (t *ExecTool) executeList(ctx context.Context) *ToolResult {
+func (t *ExecTool) executeList(ctx context.Context) *toolshared.ToolResult {
 	sessions := t.sessionManager.ListForCaller(
-		ToolAgentID(ctx),
-		ToolChannel(ctx),
-		ToolChatID(ctx),
+		toolshared.ToolAgentID(ctx),
+		toolshared.ToolChannel(ctx),
+		toolshared.ToolChatID(ctx),
 	)
 	return jsonResult(
-		ExecResponse{Sessions: sessions},
-		fmt.Sprintf("%d active sessions", len(sessions)),
+		toolshared.ExecResponse{Sessions: sessions},
+		fmt.Sprintf("%d tracked sessions", len(sessions)),
 	)
 }
 
 // sessionIDArg extracts the required sessionId argument.
-func sessionIDArg(args map[string]any) (string, *ToolResult) {
+func sessionIDArg(args map[string]any) (string, *toolshared.ToolResult) {
 	sessionID, ok := args["sessionId"].(string)
 	if !ok {
-		return "", ErrorResult("sessionId is required")
+		return "", toolshared.ErrorResult("sessionId is required")
 	}
 	return sessionID, nil
+}
+
+// guardSessionInput applies the command guard to input written into a session.
+// A background or PTY session may be an interactive shell, so write and
+// send-keys must not bypass the deny patterns and risk checks enforced for
+// action=run. Control-only input such as Enter has no command text and passes.
+func (t *ExecTool) guardSessionInput(ctx context.Context, input string) *toolshared.ToolResult {
+	command := strings.TrimSpace(input)
+	if command == "" {
+		return nil
+	}
+	cwd := t.workingDir
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	if guardErr := t.guardCommandWithAnalysis(command, cwd, shellguard.Analyze(command)); guardErr != nil {
+		return t.blockedResult(ctx, command, guardErr.Error())
+	}
+	return nil
 }
 
 // lookupSession resolves a session while enforcing the caller's ownership.
 // Internal channels can access every session; remote callers only sessions
 // created by the same agent/channel/chat.
-func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*ProcessSession, *ToolResult) {
+func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*ProcessSession, *toolshared.ToolResult) {
 	session, err := t.sessionManager.GetForCaller(
 		sessionID,
-		ToolAgentID(ctx),
-		ToolChannel(ctx),
-		ToolChatID(ctx),
+		toolshared.ToolAgentID(ctx),
+		toolshared.ToolChannel(ctx),
+		toolshared.ToolChatID(ctx),
 	)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
-			return nil, ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+			return nil, sessionLostResult(sessionID)
 		}
-		return nil, ErrorResult(err.Error())
+		return nil, toolshared.ErrorResult(err.Error())
 	}
 	return session, nil
+}
+
+// sessionLostResult reports a session ID that the current process cannot
+// resolve. The state is explicitly unknown: a missing session is not proof
+// that the process exited successfully, so the result tells the model not to
+// infer completion or start a replacement command on its own. ForUser carries
+// the same warning to the conversation even when the model ignores the tool
+// error.
+func sessionLostResult(sessionID string) *toolshared.ToolResult {
+	resp := toolshared.ExecResponse{
+		SessionID: sessionID,
+		Status:    "unknown",
+		Reason:    "session_lost",
+		Note: "The session is no longer tracked in this PicoClaw process. " +
+			"This is not evidence that the process finished successfully: its exit status is unknown. " +
+			"Do not start a replacement command automatically. " +
+			"Check whether the process is still running, inspect its output or artifacts, and report the uncertainty to the user.",
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("session not found: %s", sessionID))
+	}
+	result := toolshared.ErrorResult(fmt.Sprintf("session not found: %s\n%s", sessionID, data))
+	result.ForUser = fmt.Sprintf(
+		"Background exec session %s is no longer tracked after a PicoClaw restart or retention expiry. "+
+			"Its outcome is unknown, so the command was not restarted automatically.",
+		sessionID,
+	)
+	return result
 }
 
 // getSession resolves the sessionId argument to a live session. Actions that
@@ -82,7 +163,7 @@ func (t *ExecTool) lookupSession(ctx context.Context, sessionID string) (*Proces
 func (t *ExecTool) getSession(
 	ctx context.Context,
 	args map[string]any,
-) (string, *ProcessSession, *ToolResult) {
+) (string, *ProcessSession, *toolshared.ToolResult) {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return "", nil, errResult
@@ -91,7 +172,7 @@ func (t *ExecTool) getSession(
 	return sessionID, session, errResult
 }
 
-func (t *ExecTool) executePoll(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executePoll(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
@@ -123,8 +204,12 @@ const (
 	// poll, wait and kill responses.
 	sessionOutputChars = 1000
 
-	notifyEnabledNote = "You will be notified when this session exits; do not poll or wait in a loop."
-	autoNotifyNote    = "A completion notification is enabled; the result will arrive as a follow-up message."
+	steeredWaitNote = "Wait released early: a new user message is queued. " +
+		"The process is still running; this is not an error."
+
+	notifyEnabledNote = "You will be notified with the output when this session exits, and resumed then. " +
+		"Do not poll or wait: keep working on something else, or end your turn if nothing else is pending."
+	autoNotifyNote = "A completion notification is enabled; the result will arrive as a follow-up message."
 
 	// timeoutBackgroundGuidance is appended to a timed-out foreground result.
 	// A server, daemon, or watch process should be a tracked background session
@@ -136,7 +221,7 @@ const (
 // executeWait blocks until the session exits, the timeout elapses, or ctx is
 // canceled. A wait that times out is not a failure: the response says so, since
 // models otherwise misread it and re-issue the same call.
-func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -149,7 +234,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 	window, clampNote := maxWait, ""
 	if value, provided, valid := numberArg(args, "timeout", 1); provided {
 		if !valid {
-			return ErrorResult("timeout must be a positive integer number of seconds")
+			return toolshared.ErrorResult("timeout must be a positive integer number of seconds")
 		}
 		if requested := time.Duration(value) * time.Second; requested <= maxWait {
 			window = requested
@@ -164,23 +249,35 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 		return errResult
 	}
 
+	session.beginWait()
+	delivered := false
+	defer func() { session.endWait(delivered) }()
+
 	// Block on the session's done channel instead of polling IsDone: a wait
-	// must not wake up every 100ms on a low-power host. Only ctx cancellation
-	// or the wait window releases a running command; a queued steering message
-	// does not.
+	// must not wake up every 100ms on a low-power host. Ctx cancellation, the
+	// wait window or a queued user message releases a running command; the
+	// command itself keeps running.
 	deadline := time.NewTimer(window)
 	defer deadline.Stop()
+	steered := false
 	select {
 	case <-session.Done():
 	case <-ctx.Done():
-		return ErrorResult(fmt.Sprintf("wait interrupted: %v", ctx.Err()))
+		return toolshared.ErrorResult(fmt.Sprintf("wait interrupted: %v", ctx.Err()))
+	case <-toolshared.SteerSignal(ctx):
+		steered = true
 	case <-deadline.C:
 	}
 
 	resp := sessionResponse(sessionID, session)
-	if session.IsDone() {
+	switch {
+	case session.IsDone():
 		resp.Output = session.Read()
-	} else {
+		delivered = true
+	case steered:
+		resp.Output = session.Tail(sessionOutputChars)
+		resp.Note = steeredWaitNote
+	default:
 		resp.Output = session.Tail(sessionOutputChars)
 		resp.Note = clampNote + fmt.Sprintf(
 			"Wait window of %ds elapsed. The process is still running; this is not an error.",
@@ -195,7 +292,7 @@ func (t *ExecTool) executeWait(ctx context.Context, args map[string]any) *ToolRe
 	return jsonResult(resp, "")
 }
 
-func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
@@ -205,7 +302,7 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	offsetProvided := false
 	if value, provided, valid := numberArg(args, "offset", 0); provided {
 		if !valid {
-			return ErrorResult("offset must be a non-negative integer number of bytes")
+			return toolshared.ErrorResult("offset must be a non-negative integer number of bytes")
 		}
 		offset = int64(value)
 		offsetProvided = true
@@ -217,7 +314,7 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	}
 	if value, provided, valid := numberArg(args, "limit", 1); provided {
 		if !valid {
-			return ErrorResult("limit must be a positive integer number of bytes")
+			return toolshared.ErrorResult("limit must be a positive integer number of bytes")
 		}
 		limit = int64(value)
 	}
@@ -237,18 +334,19 @@ func (t *ExecTool) executeRead(ctx context.Context, args map[string]any) *ToolRe
 	resp.DroppedBytes = page.DroppedBytes
 	resp.SkippedBytes = page.SkippedBytes
 	if page.SkippedBytes > 0 {
-		resp.Note = fmt.Sprintf(
+		note := fmt.Sprintf(
 			"Requested offset %d predates the retained output window; skipped %d bytes, starting at byte %d.",
 			offset, page.SkippedBytes, page.Offset,
 		)
 		if resp.ArtifactPath != "" {
-			resp.Note += " The full output is saved at " + resp.ArtifactPath + "."
+			note += " The full output is saved at " + resp.ArtifactPath + "."
 		}
+		resp.Note = withNote(resp.Note, note)
 	}
 	return jsonResult(resp, "")
 }
 
-func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -256,7 +354,7 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolR
 
 	data, ok := args["data"].(string)
 	if !ok {
-		return ErrorResult("data is required")
+		return toolshared.ErrorResult("data is required")
 	}
 
 	session, errResult := t.lookupSession(ctx, sessionID)
@@ -265,34 +363,38 @@ func (t *ExecTool) executeWrite(ctx context.Context, args map[string]any) *ToolR
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
+	}
+
+	if guardResult := t.guardSessionInput(ctx, data); guardResult != nil {
+		return guardResult
 	}
 
 	if err := session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
-			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+			return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
-		return ErrorResult(fmt.Sprintf("failed to write to session: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to write to session: %v", err))
 	}
 
-	return jsonResult(ExecResponse{
+	return jsonResult(toolshared.ExecResponse{
 		SessionID: sessionID,
 		Status:    session.GetStatus(),
 	}, "")
 }
 
-func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeKill(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, session, errResult := t.getSession(ctx, args)
 	if errResult != nil {
 		return errResult
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
 	}
 
 	if err := session.Kill(); err != nil {
-		return ErrorResult(fmt.Sprintf("failed to kill session: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to kill session: %v", err))
 	}
 
 	resp := sessionResponse(sessionID, session)
@@ -456,7 +558,7 @@ func encodeKeySequence(tokens []string, ptyKeyMode PtyKeyMode) (string, error) {
 	return result, nil
 }
 
-func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	sessionID, errResult := sessionIDArg(args)
 	if errResult != nil {
 		return errResult
@@ -464,11 +566,11 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 
 	keysStr, ok := args["keys"].(string)
 	if !ok {
-		return ErrorResult("keys must be a string")
+		return toolshared.ErrorResult("keys must be a string")
 	}
 
 	if keysStr == "" {
-		return ErrorResult("keys cannot be empty")
+		return toolshared.ErrorResult("keys cannot be empty")
 	}
 
 	// Parse comma-separated key names
@@ -482,7 +584,7 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 	}
 
 	if len(keys) == 0 {
-		return ErrorResult("keys cannot be empty")
+		return toolshared.ErrorResult("keys cannot be empty")
 	}
 
 	session, errResult := t.lookupSession(ctx, sessionID)
@@ -494,21 +596,25 @@ func (t *ExecTool) executeSendKeys(ctx context.Context, args map[string]any) *To
 
 	data, err := encodeKeySequence(keys, ptyKeyMode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("invalid key: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("invalid key: %v", err))
 	}
 
 	if session.IsDone() {
-		return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+		return toolshared.ErrorResult(sessionEndedMessage(session))
+	}
+
+	if guardResult := t.guardSessionInput(ctx, data); guardResult != nil {
+		return guardResult
 	}
 
 	if err = session.Write(data); err != nil {
 		if errors.Is(err, ErrSessionDone) {
-			return ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
+			return toolshared.ErrorResult(fmt.Sprintf("process already exited with code %d", session.GetExitCode()))
 		}
-		return ErrorResult(fmt.Sprintf("failed to send keys: %v", err))
+		return toolshared.ErrorResult(fmt.Sprintf("failed to send keys: %v", err))
 	}
 
-	resp := ExecResponse{
+	resp := toolshared.ExecResponse{
 		SessionID: sessionID,
 		Status:    "running",
 		Output:    fmt.Sprintf("Sent keys: %v", keys),

@@ -3,8 +3,6 @@ package feishu
 import (
 	"encoding/json"
 	"testing"
-
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
 func TestExtractJSONStringField(t *testing.T) {
@@ -233,7 +231,7 @@ func TestStripMentionPlaceholders(t *testing.T) {
 	tests := []struct {
 		name     string
 		content  string
-		mentions []*larkim.MentionEvent
+		mentions []*MentionEvent
 		want     string
 	}{
 		{
@@ -245,7 +243,7 @@ func TestStripMentionPlaceholders(t *testing.T) {
 		{
 			name:    "single mention",
 			content: "@_user_1 hello",
-			mentions: []*larkim.MentionEvent{
+			mentions: []*MentionEvent{
 				{Key: strPtr("@_user_1")},
 			},
 			want: "hello",
@@ -253,7 +251,7 @@ func TestStripMentionPlaceholders(t *testing.T) {
 		{
 			name:    "multiple mentions",
 			content: "@_user_1 @_user_2 hey",
-			mentions: []*larkim.MentionEvent{
+			mentions: []*MentionEvent{
 				{Key: strPtr("@_user_1")},
 				{Key: strPtr("@_user_2")},
 			},
@@ -262,19 +260,19 @@ func TestStripMentionPlaceholders(t *testing.T) {
 		{
 			name:     "empty content",
 			content:  "",
-			mentions: []*larkim.MentionEvent{{Key: strPtr("@_user_1")}},
+			mentions: []*MentionEvent{{Key: strPtr("@_user_1")}},
 			want:     "",
 		},
 		{
 			name:     "empty mentions slice",
 			content:  "@_user_1 test",
-			mentions: []*larkim.MentionEvent{},
+			mentions: []*MentionEvent{},
 			want:     "@_user_1 test",
 		},
 		{
 			name:    "mention with nil key",
 			content: "@_user_1 test",
-			mentions: []*larkim.MentionEvent{
+			mentions: []*MentionEvent{
 				{Key: nil},
 			},
 			want: "test",

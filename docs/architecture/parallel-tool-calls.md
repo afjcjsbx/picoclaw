@@ -25,7 +25,7 @@ A call is parallel-eligible only when its tool implements `tools.ParallelAware` 
 | --- | --- |
 | `web_search`, `web_fetch`, `find_skills`, `image_generate` | none |
 | `read_file`, `list_dir`, `search_files`, `load_image` | read of `path` (directories cover their whole subtree) |
-| `write_file`, `edit_file`, `append_file` | write of `path` |
+| `write_file`, `edit_file`, `append_file`, `delete_file` | write of `path` |
 
 Two file calls conflict when their resolved paths (workspace-relative, symlinks followed, compared case-insensitively) are equal or nested and at least one writes. A conflicting call closes the current group and opens the next one, so `read a`, `read b`, `write a`, `read c` runs as `[read a, read b]` then `[write a, read c]`. A path that cannot be resolved makes the call a barrier. A "parallel" group of one call is just a sequential call.
 
@@ -49,10 +49,6 @@ Consequences:
 A parallel segment is atomic. Steering and graceful interrupts are polled after each call of a sequential segment and once after a parallel segment. A pending message skips the segments after it (`Skipped due to queued user message.`); calls of the interrupted segment keep their real results. Steering latency can therefore reach the duration of the slowest call in the segment.
 
 Loop detection records calls in order during finish. If a call of a parallel segment trips the critical threshold, the rest of that segment keeps its (already computed) results and the following segments are skipped.
-
-## Subagent fallback loop
-
-`tools.RunToolLoop` (the legacy subagent path) uses the same planner. It used to run every call concurrently; now tools that do not implement `ParallelAware` run sequentially. `ToolLoopConfig.MaxParallel` is `0` for the default cap of 8 or `1` for sequential.
 
 ## Adding a tool
 

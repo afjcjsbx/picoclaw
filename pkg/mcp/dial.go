@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -6,13 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 // dialedServer is a completed MCP handshake: the live session plus the tools
@@ -121,7 +125,7 @@ func buildHTTPTransport(
 // server, applying the configured environment policy: a filtered inherited
 // environment, then the env file, then the explicit env entries.
 func buildNativeStdioTransport(
-	ctx context.Context,
+	_ context.Context,
 	name string,
 	cfg config.MCPServerConfig,
 ) (mcp.Transport, error) {
@@ -134,7 +138,11 @@ func buildNativeStdioTransport(
 			"command": cfg.Command,
 		})
 
-	cmd := exec.CommandContext(ctx, fileutil.ExpandHome(cfg.Command), cfg.Args...)
+	// Deliberately not exec.CommandContext: the MCP child outlives the reload
+	// or connect context that created it. Tying the process to that context
+	// killed every stdio server (github, playwright, ...) as soon as a reload
+	// finished. Shutdown and failed handshakes close the process explicitly.
+	cmd := exec.Command(fileutil.ExpandHome(cfg.Command), cfg.Args...)
 
 	// Use a map to ensure config variables override file variables.
 	// Inherit only basic process variables unless this server explicitly opts in.
@@ -168,5 +176,15 @@ func buildNativeStdioTransport(
 	}
 	cmd.Env = env
 
-	return &isolatedCommandTransport{Command: cmd}, nil
+	return &isolatedCommandTransport{Command: cmd, DockerImage: mcpIsolationImage(cfg)}, nil
+}
+
+// mcpIsolationImage selects the Docker image for an MCP server: the per-server
+// isolation_image override, then isolation.docker.mcp_image, then the base
+// isolation.docker.image. The isolation package ignores it for native backends.
+func mcpIsolationImage(cfg config.MCPServerConfig) string {
+	if image := strings.TrimSpace(cfg.IsolationImage); image != "" {
+		return image
+	}
+	return isolation.CurrentConfig().Docker.EffectiveMCPImage()
 }

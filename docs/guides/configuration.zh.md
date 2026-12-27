@@ -196,15 +196,45 @@ dammi le ultime news
 
 ### 统一命令执行策略
 
-- 通用斜杠命令通过 `pkg/agent/loop.go` 中的 `commands.Executor` 统一执行。
+- 通用斜杠命令通过 Agent 循环中的 `commands.Executor` 统一执行。
 - Channel 适配器不再在本地消费通用命令；它们只负责把入站文本转发到 bus/agent 路径。Telegram 仍会在启动时自动注册其支持的命令菜单，例如 `/start`、`/help`、`/show`、`/list`、`/use`。
 - 来自 `<workspace>/commands/` 和 `<PICOCLAW_HOME>/commands/` 的自定义提示词命令会展开为用户提示词，并继续走正常的 Agent 回合。详见 [Custom Prompt Commands](custom-commands.md)。
 - 未注册的斜杠命令（例如 `/foo`）会透传给 LLM 按普通输入处理。
-- 已注册但当前 channel 不支持的命令（例如 WhatsApp 上的 `/show`）会返回明确的用户可见错误，并停止后续处理。
+
+#### 在单个 Channel 上启用或禁用全部命令
+
+在 `channel_list` 的某个频道配置中将 `commands_enabled` 设为 `false`，即可禁用该已配置频道的所有斜杠命令。该选项是二元的：要么全部启用，要么全部禁用。省略时默认值为 `true`。
+
+```json
+{
+  "channel_list": {
+    "telegram": {
+      "enabled": true,
+      "type": "telegram",
+      "commands_enabled": false,
+      "settings": {
+        "token": "YOUR_TELEGRAM_BOT_TOKEN"
+      }
+    },
+    "discord": {
+      "enabled": true,
+      "type": "discord",
+      "commands_enabled": true,
+      "settings": {
+        "token": "YOUR_DISCORD_BOT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+禁用后，内置命令、别名、自定义提示词命令以及活跃回合中的 `/stop` 都会返回明确提示并被拒绝。这些命令还会从 `/help`、Web UI 命令面板（如适用）以及 Telegram/Discord 命令菜单中隐藏。普通聊天消息仍可正常使用，其他已配置频道不受影响。
+
+此设置作用于整个 `channel_list.<name>` 集成，而不是单个群组、线程或 Discord 文本频道。如果需要限制谁可以与频道交互，请使用该频道的 `allow_from` 列表。
 
 ### Session 隔离
 
-Session scope 决定了聊天、用户、线程和 space 之间共享多少上下文。
+Session scope 决定了聊天、用户、线程、会话和 space 之间共享多少上下文。
 
 - 全局默认值使用 `session.dimensions`
 - 如果只想让某条路由例外，使用 dispatch rule 上的 `session_dimensions`
@@ -315,6 +345,7 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 | `list_dir`    | 列出目录     | 仅限工作区内的目录             |
 | `edit_file`   | 编辑文件     | 仅限工作区内的文件             |
 | `append_file` | 追加文件     | 仅限工作区内的文件             |
+| `delete_file` | 删除文件     | 仅限工作区内的常规文件         |
 | `exec`        | 执行命令     | 命令路径必须在工作区内         |
 
 #### 子进程隔离
@@ -336,10 +367,12 @@ PicoClaw 默认在沙箱环境中运行。Agent 只能访问配置的工作区�
 | 配置键 | 类型 | 默认值 | 描述 |
 |--------|------|--------|------|
 | `isolation.enabled` | bool | `false` | 对子进程启用沙箱：`exec`、CLI provider、进程 hooks、MCP `stdio` server 和插件 |
+| `isolation.backend` | string | `"auto"` | `auto`（平台原生后端）、`bubblewrap`、`seatbelt`、`windows` 或 `docker` |
 | `isolation.expose_paths` | array | `[]` | 带入沙箱的宿主路径，格式为 `{source, target, mode}`，`mode` 为 `ro` 或 `rw` |
-| `isolation.block_network` | bool | `false` | 将子进程与宿主网络命名空间隔离；仅支持 Linux。为 `false` 时，沙箱内命令仍可访问宿主回环、局域网和云元数据端点 |
+| `isolation.block_network` | bool | `false` | 隔离子进程网络：Linux 使用网络命名空间，Docker 使用 `--network none`。原生 macOS/Windows 后端会拒绝该配置。为 `false` 时，沙箱内命令仍可访问宿主回环、局域网和云元数据端点 |
+| `isolation.docker` | object | `{}` | Docker 后端配置：`image`（必需）、`host`、`remote_root`、`network`、`user`、`pull`、`extra_args` |
 
-Linux 需要 `bwrap`（bubblewrap）；macOS 通过 `sandbox-exec` 使用 Seatbelt；Windows 施加进程级限制。启用隔离后，`HOME`、`TMPDIR` 和 XDG 目录会重定向到实例根目录，子进程只会继承允许列表中的环境变量。工作区限制和子进程隔离互补，不能互相替代。
+Linux 需要 `bwrap`（bubblewrap）；macOS 通过 `sandbox-exec` 使用 Seatbelt；Windows 施加进程级限制。将 `isolation.backend` 设为 `docker` 后，任何能使用 Docker CLI 并连接本地或远程 daemon 的平台都可用容器运行子进程（见 [Docker](../security/isolation.zh.md#docker) 和 [远程 Docker](../security/isolation.zh.md#远程-docker)）。启用隔离后，`HOME`、`TMPDIR` 和 XDG 目录会重定向到实例根目录，子进程只会继承允许列表中的环境变量。工作区限制和子进程隔离互补，不能互相替代。
 
 > ⚠️ **警告**：`block_network` 默认为 `false`，隔离后的命令仍可访问 `127.0.0.1`、扫描局域网，并对宿主机或其他设备进行爆破。除非 `exec`、MCP server 或 CLI provider 需要 `curl`、`wget`、`git` 等出站网络访问，否则应设为 `true`。详见[网络隔离](../security/isolation.zh.md#网络隔离)。
 
@@ -903,7 +936,7 @@ PicoClaw 按协议族路由提供商：
   },
   "tools": {
     "web": {
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       }

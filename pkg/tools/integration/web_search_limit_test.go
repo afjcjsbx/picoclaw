@@ -79,12 +79,6 @@ func TestSearchProviders_ClampResponseSize(t *testing.T) {
 			},
 		},
 		{
-			name: "duckduckgo",
-			provider: func(c *http.Client) SearchProvider {
-				return &DuckDuckGoSearchProvider{client: c}
-			},
-		},
-		{
 			name: "perplexity",
 			provider: func(c *http.Client) SearchProvider {
 				return &PerplexitySearchProvider{keyPool: NewAPIKeyPool([]string{"test-key"}), client: c}
@@ -94,6 +88,12 @@ func TestSearchProviders_ClampResponseSize(t *testing.T) {
 			name: "searxng",
 			provider: func(c *http.Client) SearchProvider {
 				return &SearXNGSearchProvider{baseURL: "http://searxng.test", client: c}
+			},
+		},
+		{
+			name: "firecrawl",
+			provider: func(c *http.Client) SearchProvider {
+				return &FirecrawlSearchProvider{client: c}
 			},
 		},
 	}

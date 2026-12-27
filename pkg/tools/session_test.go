@@ -257,3 +257,17 @@ func TestProcessSession_FinishSetsExitTimeAndClosesDone(t *testing.T) {
 		t.Fatal("Done channel should be closed after finish")
 	}
 }
+
+func TestSessionManager_ListRunningForSessionKey(t *testing.T) {
+	manager := NewSessionManager()
+	defer manager.Stop()
+
+	manager.Add(&ProcessSession{ID: "running", Status: "running", Command: "npm run dev", ownerSessionKey: "child-1"})
+	manager.Add(&ProcessSession{ID: "done", Status: "done", ownerSessionKey: "child-1"})
+	manager.Add(&ProcessSession{ID: "other", Status: "running", ownerSessionKey: "child-2"})
+
+	running := manager.ListRunningForSessionKey("child-1")
+	if len(running) != 1 || running[0].ID != "running" || running[0].Command != "npm run dev" {
+		t.Fatalf("running sessions = %+v", running)
+	}
+}

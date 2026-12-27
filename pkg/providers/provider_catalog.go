@@ -32,10 +32,10 @@ func IsModelProviderFetchable(provider string) bool {
 }
 
 // IsCreatableModelProvider reports whether provider can be selected for a new
-// model entry from the Web UI.
+// model entry from the Web UI. All supported providers are creatable; the web
+// layer may further restrict specific ones (e.g. CLI providers) at response time.
 func IsCreatableModelProvider(provider string) bool {
-	option, ok := modelProviderOptionForName(provider)
-	return ok && option.CreateAllowed
+	return IsSupportedModelProvider(provider)
 }
 
 // IsDefaultModelProvider reports whether provider can be used as the default

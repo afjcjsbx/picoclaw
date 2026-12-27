@@ -1,5 +1,6 @@
 import {
   IconActivity,
+  IconAlertTriangle,
   IconArrowBackUp,
   IconChevronDown,
   IconGitFork,
@@ -37,8 +38,11 @@ import {
   type ChatInputDisabledReason,
 } from "@/components/chat/chat-composer"
 import { ChatEmptyState } from "@/components/chat/chat-empty-state"
+import { CompactionIndicator } from "@/components/chat/compaction-indicator"
+import { ConversationNavigator } from "@/components/chat/conversation-navigator"
 import { FilePreviewPanel } from "@/components/chat/file-preview-panel"
 import { ModelSelector } from "@/components/chat/model-selector"
+import { ScrollToBottomButton } from "@/components/chat/scroll-to-bottom-button"
 import { TypingIndicator } from "@/components/chat/typing-indicator"
 import { UserMessage } from "@/components/chat/user-message"
 import { PageHeader } from "@/components/page-header"
@@ -57,6 +61,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  type ChatRenderItem,
+  buildChatRenderItems,
+} from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
 import {
   type PendingFollowUp,
@@ -77,13 +85,21 @@ import {
   mergeSplitConversations,
   removeSplitConversation,
 } from "@/features/chat/split-groups"
+import {
+  type ConversationUsageStats,
+  lastReplyCacheHitRate,
+  lastTurnWorkedMs,
+  summarizeConversationUsage,
+} from "@/features/chat/usage"
 import { useChatModels } from "@/hooks/use-chat-models"
 import { useGateway } from "@/hooks/use-gateway"
 import { usePicoChat } from "@/hooks/use-pico-chat"
+import { useSessionUsage } from "@/hooks/use-session-usage"
 import { useSlashCommands } from "@/hooks/use-slash-commands"
 import type {
   ChatAttachment,
   ChatMessage,
+  CompactionMarker,
   ConnectionState,
   SplitLayout,
   SplitLayoutSizes,
@@ -95,6 +111,7 @@ import {
   initializeSplitSessionState,
   pendingScrollTargetAtom,
   sessionRunningAtom,
+  sessionStartedAtAtom,
   sessionTitlesAtom,
   splitConversationsAtom,
   splitLayoutSizesAtom,
@@ -131,11 +148,13 @@ function AssistantActivityGroup({
   status,
   children,
   isActive,
+  hasModelFailover = false,
 }: {
   label: string
   status?: ReactNode
   children: ReactNode
   isActive: boolean
+  hasModelFailover?: boolean
 }) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -147,24 +166,36 @@ function AssistantActivityGroup({
     <Collapsible
       open={isActive || open}
       onOpenChange={setOpen}
-      className="group/activity w-full"
+      className="group/activity bg-card/30 w-full overflow-hidden rounded-lg border"
     >
       {hasDetails ? (
-        <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none">
+        <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[13px] focus-visible:ring-2 focus-visible:outline-none">
           {status ?? (
             <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-[12px] leading-4">
-              <IconActivity aria-hidden="true" className="size-3.5 shrink-0" />
+              {hasModelFailover ? (
+                <IconAlertTriangle
+                  aria-hidden="true"
+                  className="text-pc-orange size-3.5 shrink-0"
+                />
+              ) : (
+                <IconActivity
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
+              )}
               <span className="truncate">{label}</span>
             </span>
           )}
           <IconChevronDown className="size-3.5 shrink-0 transition-transform group-data-[state=open]/activity:rotate-180" />
         </CollapsibleTrigger>
       ) : (
-        status
+        <div className="flex min-w-0 flex-1 items-center px-3 py-2.5 text-[13px] leading-5">
+          {status}
+        </div>
       )}
       {hasDetails && (
         <CollapsibleContent>
-          <div className="mt-0.5 space-y-0.75">{children}</div>
+          <div className="space-y-0.75 px-2 pb-2">{children}</div>
         </CollapsibleContent>
       )}
     </Collapsible>
@@ -524,12 +555,18 @@ interface SplitConversationViewProps {
   splitSessionStates: Record<string, SplitSessionState>
   messages: ChatMessage[]
   isTyping: boolean
+  isCompacting: boolean
+  compactionMarkers: CompactionMarker[]
   renderMessages: (
     messages: ChatMessage[],
     sessionId: string,
     historyStart: number,
     isTyping: boolean,
+    isCompacting: boolean,
+    compactionMarkers: CompactionMarker[],
+    typingStartedAt?: number,
   ) => React.ReactNode
+  sessionStartedAt: Record<string, number>
   onActivate: (sessionId: string) => void
   onRemove: (sessionId: string) => void
   onScroll: (event: React.UIEvent<HTMLDivElement>) => void
@@ -547,7 +584,10 @@ function SplitConversationView({
   splitSessionStates,
   messages,
   isTyping,
+  isCompacting,
+  compactionMarkers,
   renderMessages,
+  sessionStartedAt,
   onActivate,
   onRemove,
   onScroll,
@@ -653,6 +693,17 @@ function SplitConversationView({
                 ? isTyping
                 : (splitSessionStates[sessionId]?.isTyping ?? false)
             }
+            isCompacting={
+              isActive
+                ? isCompacting
+                : (splitSessionStates[sessionId]?.isCompacting ?? false)
+            }
+            compactionMarkers={
+              isActive
+                ? compactionMarkers
+                : (splitSessionStates[sessionId]?.compactionMarkers ?? [])
+            }
+            typingStartedAt={sessionStartedAt[sessionId]}
             renderMessages={renderMessages}
             onActivate={onActivate}
             onRemove={onRemove}
@@ -691,6 +742,9 @@ interface SplitConversationPaneProps {
   isLoaded: boolean
   isActive: boolean
   isTyping: boolean
+  isCompacting: boolean
+  compactionMarkers: CompactionMarker[]
+  typingStartedAt?: number
   renderMessages: SplitConversationViewProps["renderMessages"]
   onActivate: SplitConversationViewProps["onActivate"]
   onRemove: SplitConversationViewProps["onRemove"]
@@ -711,6 +765,9 @@ function SplitConversationPane({
   isLoaded,
   isActive,
   isTyping,
+  isCompacting,
+  compactionMarkers,
+  typingStartedAt,
   renderMessages,
   onActivate,
   onRemove,
@@ -726,7 +783,7 @@ function SplitConversationPane({
     if (isLoaded && stickToBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [isLoaded, messages, isTyping])
+  }, [isLoaded, messages, isTyping, isCompacting, compactionMarkers])
 
   return (
     <section
@@ -778,7 +835,7 @@ function SplitConversationPane({
             element.scrollHeight - element.scrollTop <=
             element.clientHeight + 10
         }}
-        className="chat-scroll-fade min-h-0 flex-1 overflow-y-auto px-3"
+        className="chat-scroll-fade min-h-0 flex-1 overflow-y-auto px-3 pl-5"
       >
         {!isLoaded ? (
           <div className="text-muted-foreground py-6 text-center text-sm">
@@ -790,11 +847,41 @@ function SplitConversationPane({
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-[49.5rem] flex-col gap-6">
-            {messages.length === 0 && !isTyping && emptyContent}
-            {renderMessages(messages, sessionId, historyStart, isTyping)}
+            {messages.length === 0 &&
+              !isTyping &&
+              !isCompacting &&
+              compactionMarkers.length === 0 &&
+              emptyContent}
+            {renderMessages(
+              messages,
+              sessionId,
+              historyStart,
+              isTyping,
+              isCompacting,
+              compactionMarkers,
+              typingStartedAt,
+            )}
           </div>
         )}
       </div>
+      <ConversationNavigator
+        scrollRef={scrollRef}
+        label={t("chat.scrollNavigator", {
+          defaultValue: "Navigate conversation",
+        })}
+        messageLabel={(role, index, preview) =>
+          t(
+            role === "user"
+              ? "chat.jumpToUserMessage"
+              : "chat.jumpToAssistantMessage",
+            { index: index + 1, preview },
+          )
+        }
+      />
+      <ScrollToBottomButton
+        scrollRef={scrollRef}
+        label={t("chat.scrollToBottom", { defaultValue: "Scroll to bottom" })}
+      />
     </section>
   )
 }
@@ -838,11 +925,14 @@ export function ChatPage() {
   const sessionTitles = useAtomValue(sessionTitlesAtom)
   const splitSessionStates = useAtomValue(splitSessionStatesAtom)
   const sessionRunning = useAtomValue(sessionRunningAtom)
+  const sessionStartedAt = useAtomValue(sessionStartedAtAtom)
 
   const {
     messages,
     connectionState,
     isTyping,
+    isCompacting,
+    compactionMarkers,
     activeSessionId,
     historyStart,
     hasHydratedActiveSession,
@@ -854,6 +944,21 @@ export function ChatPage() {
     newChat,
   } = usePicoChat()
   const promptHistory = useMemo(() => getPromptHistory(messages), [messages])
+  const { summary: sessionUsage, refresh: refreshSessionUsage } =
+    useSessionUsage(activeSessionId, contextUsage)
+  const conversationUsage = useMemo<ConversationUsageStats>(() => {
+    const fallback = summarizeConversationUsage(messages)
+    const sessionCost = sessionUsage?.cost_usd
+    return {
+      inputTokens: sessionUsage?.input_tokens ?? fallback.inputTokens,
+      outputTokens: sessionUsage?.output_tokens ?? fallback.outputTokens,
+      costUsd:
+        sessionCost !== undefined && sessionCost > 0
+          ? sessionCost
+          : fallback.costUsd,
+      cacheHitPercent: lastReplyCacheHitRate(messages),
+    }
+  }, [messages, sessionUsage])
 
   // isTyping only tracks the "waiting for the model" phase, while the activity
   // stream keeps reporting the session as running until the turn is complete.
@@ -890,6 +995,7 @@ export function ChatPage() {
     apiKeyModels,
     oauthModels,
     localModels,
+    providerOptions,
     settingDefault,
     handleSetDefault,
   } = useChatModels({ isConnected: isGatewayRunning })
@@ -1029,6 +1135,9 @@ export function ChatPage() {
     sessionId: string,
     start: number,
     isTyping: boolean,
+    isCompacting: boolean,
+    completedCompactions: CompactionMarker[],
+    typingStartedAt?: number,
   ) => {
     const filePathAliasesByMessage = new Map<string, Record<string, string>>()
     const filePathAliases: Record<string, string> = {}
@@ -1086,44 +1195,16 @@ export function ChatPage() {
     const visibleMessages = messagesToRender
     const lastUserIndex = visibleMessages.reduce(
       (lastIndex, { message }, index) =>
-        message.role === "user" ? index : lastIndex,
+        message.role === "user" && message.control !== "approval_reply"
+          ? index
+          : lastIndex,
       -1,
     )
     const turnKey =
       visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
-    const renderItems: Array<
-      | {
-          type: "message"
-          item: (typeof visibleMessages)[number]
-        }
-      | {
-          type: "activity"
-          items: Array<(typeof visibleMessages)[number]>
-          label: string
-          startIndex: number
-        }
-    > = []
+    const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
+      buildChatRenderItems(visibleMessages)
 
-    visibleMessages.forEach((item, index) => {
-      const kind = item.message.kind
-      const isActivity =
-        item.message.role === "assistant" &&
-        ["thought", "tool_calls", "tool_feedback"].includes(kind ?? "")
-      const previous = renderItems.at(-1)
-
-      if (isActivity && previous?.type === "activity") {
-        previous.items.push(item)
-      } else if (isActivity) {
-        renderItems.push({
-          type: "activity",
-          items: [item],
-          label: "",
-          startIndex: index,
-        })
-      } else {
-        renderItems.push({ type: "message", item })
-      }
-    })
     renderItems.forEach((item) => {
       if (item.type !== "activity") return
       const kinds = new Set(item.items.map(({ message }) => message.kind))
@@ -1132,6 +1213,7 @@ export function ChatPage() {
         kinds.has("tool_calls") || kinds.has("tool_feedback")
           ? t("chat.toolCallsLabel")
           : "",
+        kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
       ]
         .filter(Boolean)
         .join(" · ")
@@ -1144,7 +1226,14 @@ export function ChatPage() {
           : lastIndex,
       -1,
     )
-    if (statusActivityIndex < 0 && (lastUserIndex >= 0 || isTyping)) {
+    // While compacting, the divider below conveys progress on its own. Avoid
+    // also mounting an empty "Working for…" row so the transcript matches the
+    // single centered compaction indicator.
+    if (
+      statusActivityIndex < 0 &&
+      (lastUserIndex >= 0 || isTyping) &&
+      !isCompacting
+    ) {
       renderItems.push({
         type: "activity",
         items: [],
@@ -1152,6 +1241,9 @@ export function ChatPage() {
         startIndex: visibleMessages.length,
       })
       statusActivityIndex = renderItems.length - 1
+    }
+    if (isCompacting) {
+      renderItems.push({ type: "compaction" })
     }
 
     const renderMessage = (
@@ -1170,6 +1262,12 @@ export function ChatPage() {
         <div
           key={msg.id}
           data-chat-index={messageIndex}
+          data-chat-role={msg.role}
+          data-chat-kind={msg.kind ?? "normal"}
+          data-chat-preview={msg.content
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 80)}
           className={`group flex w-full flex-col ${activityChild ? "gap-0" : "gap-1"}`}
         >
           {msg.role === "assistant" ? (
@@ -1188,6 +1286,9 @@ export function ChatPage() {
                   attachments={msg.attachments}
                   kind={msg.kind}
                   modelName={msg.modelName}
+                  isDefaultModel={
+                    Boolean(msg.modelName) && msg.modelName === defaultModelName
+                  }
                   onOpenFile={handleOpenFile}
                   filePathAliases={filePathAliasesByMessage.get(msg.id)}
                   onFork={
@@ -1196,6 +1297,7 @@ export function ChatPage() {
                       : undefined
                   }
                   toolCalls={msg.toolCalls}
+                  failover={msg.failover}
                   timestamp={msg.timestamp}
                   usage={msg.usage}
                 />
@@ -1212,32 +1314,97 @@ export function ChatPage() {
       )
     }
 
-    return renderItems.map((item, index) => {
-      if (item.type === "message") return renderMessage(item.item)
+    const markersByAnchor = new Map<string, CompactionMarker[]>()
+    const markersAtTop: CompactionMarker[] = []
+    for (const marker of completedCompactions) {
+      if (marker.afterMessageId) {
+        const anchored = markersByAnchor.get(marker.afterMessageId) ?? []
+        anchored.push(marker)
+        markersByAnchor.set(marker.afterMessageId, anchored)
+      } else {
+        markersAtTop.push(marker)
+      }
+    }
+
+    const renderedNodes: React.ReactNode[] = markersAtTop.map((marker) => (
+      <CompactionIndicator key={marker.id} phase="completed" />
+    ))
+    const pushMarkersAfterMessages = (messageIds: string[]) => {
+      for (const messageId of messageIds) {
+        const anchored = markersByAnchor.get(messageId)
+        if (!anchored) continue
+        for (const marker of anchored) {
+          renderedNodes.push(
+            <CompactionIndicator key={marker.id} phase="completed" />,
+          )
+        }
+      }
+    }
+
+    renderItems.forEach((item, index) => {
+      if (item.type === "message") {
+        renderedNodes.push(renderMessage(item.item))
+        pushMarkersAfterMessages([item.item.message.id])
+        return
+      }
+      if (item.type === "compaction") {
+        renderedNodes.push(
+          <CompactionIndicator
+            key={`compaction-${sessionId}`}
+            phase="running"
+          />,
+        )
+        return
+      }
 
       const isStatusGroup = index === statusActivityIndex
       const firstMessageId = item.items[0]?.message.id ?? turnKey
-      return (
+      const workedDurationMs = isStatusGroup
+        ? lastTurnWorkedMs(renderedMessages)
+        : undefined
+      const reasoningCount = item.items.filter(
+        ({ message }) => message.kind === "thought",
+      ).length
+      const toolCount = item.items.reduce(
+        (total, { message }) =>
+          total +
+          (message.kind === "tool_calls"
+            ? (message.toolCalls?.length ?? 0)
+            : 0),
+        0,
+      )
+      const hasModelFailover = item.items.some(
+        ({ message }) => message.kind === "model_failover",
+      )
+      renderedNodes.push(
         <AssistantActivityGroup
           key={
             isStatusGroup ? `activity-${turnKey}` : `activity-${firstMessageId}`
           }
           label={item.label}
+          hasModelFailover={hasModelFailover}
           isActive={isStatusGroup && isTyping}
           status={
-            isStatusGroup ? (
+            isStatusGroup && !isCompacting ? (
               <TypingIndicator
                 key={sessionId}
                 isTyping={isTyping}
                 fallbackLabel={item.label}
+                reasoningCount={reasoningCount}
+                toolCount={toolCount}
+                startedAt={typingStartedAt}
+                workedDurationMs={workedDurationMs}
               />
             ) : undefined
           }
         >
           {item.items.map((activityItem) => renderMessage(activityItem, true))}
-        </AssistantActivityGroup>
+        </AssistantActivityGroup>,
       )
+      pushMarkersAfterMessages(item.items.map(({ message }) => message.id))
     })
+
+    return renderedNodes
   }
 
   const syncScrollState = (element: HTMLDivElement) => {
@@ -1273,7 +1440,15 @@ export function ChatPage() {
       }
       syncScrollState(activeScroller)
     }
-  }, [messages, isTyping, isAtBottom, activeSplitGroup, getActiveScroller])
+  }, [
+    messages,
+    isTyping,
+    isCompacting,
+    compactionMarkers,
+    isAtBottom,
+    activeSplitGroup,
+    getActiveScroller,
+  ])
 
   const handleSend = () => {
     if ((!input.trim() && attachments.length === 0) || !canInput) return
@@ -1538,7 +1713,7 @@ export function ChatPage() {
                 size="icon"
                 aria-label={t("chat.paneLayout")}
                 title={t("chat.paneLayout")}
-                className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-full"
+                className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-lg"
               >
                 <ActiveSplitLayoutIcon className="size-4" />
               </Button>
@@ -1567,7 +1742,7 @@ export function ChatPage() {
             aria-label={t("chat.addSplitPane")}
             title={t("chat.addSplitPane")}
             onClick={() => void handleAddSplitPane()}
-            className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-full"
+            className="text-muted-foreground hover:text-foreground h-8 w-8 rounded-lg"
           >
             <IconPlus className="size-4" />
           </Button>
@@ -1610,7 +1785,10 @@ export function ChatPage() {
                 splitSessionStates={splitSessionStates}
                 messages={messages}
                 isTyping={isTyping}
+                isCompacting={isCompacting}
+                compactionMarkers={compactionMarkers}
                 renderMessages={renderMessages}
+                sessionStartedAt={sessionStartedAt}
                 onActivate={(sessionId) => {
                   void switchSession(sessionId)
                 }}
@@ -1621,21 +1799,50 @@ export function ChatPage() {
               />
             </div>
           ) : (
-            <div
-              ref={scrollRef}
-              data-session-scroll={activeSessionId}
-              onScroll={handleScroll}
-              className="chat-scroll-fade min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto px-4 md:px-8 lg:px-24 xl:px-48"
-            >
-              <div className="mx-auto flex w-full max-w-[49.5rem] flex-col gap-8">
-                {messages.length === 0 && !isTyping && activeEmptyState}
-                {renderMessages(
-                  messages,
-                  activeSessionId,
-                  historyStart,
-                  isTyping,
-                )}
+            <div className="relative flex min-h-0 flex-1">
+              <div
+                ref={scrollRef}
+                data-session-scroll={activeSessionId}
+                onScroll={handleScroll}
+                className="chat-scroll-fade min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto px-4 md:px-8 lg:px-24 xl:px-48"
+              >
+                <div className="mx-auto flex w-full max-w-[49.5rem] flex-col gap-8">
+                  {messages.length === 0 &&
+                    !isTyping &&
+                    !isCompacting &&
+                    compactionMarkers.length === 0 &&
+                    activeEmptyState}
+                  {renderMessages(
+                    messages,
+                    activeSessionId,
+                    historyStart,
+                    isTyping,
+                    isCompacting,
+                    compactionMarkers,
+                    sessionStartedAt[activeSessionId],
+                  )}
+                </div>
               </div>
+              <ConversationNavigator
+                scrollRef={scrollRef}
+                label={t("chat.scrollNavigator", {
+                  defaultValue: "Navigate conversation",
+                })}
+                messageLabel={(role, index, preview) =>
+                  t(
+                    role === "user"
+                      ? "chat.jumpToUserMessage"
+                      : "chat.jumpToAssistantMessage",
+                    { index: index + 1, preview },
+                  )
+                }
+              />
+              <ScrollToBottomButton
+                scrollRef={scrollRef}
+                label={t("chat.scrollToBottom", {
+                  defaultValue: "Scroll to bottom",
+                })}
+              />
             </div>
           )}
 
@@ -1672,6 +1879,7 @@ export function ChatPage() {
                   apiKeyModels={apiKeyModels}
                   oauthModels={oauthModels}
                   localModels={localModels}
+                  providerOptions={providerOptions}
                   disabled={settingDefault}
                   onValueChange={handleSetDefault}
                 />
@@ -1682,11 +1890,13 @@ export function ChatPage() {
                 setInput("")
               }
             }}
+            onContextOpen={refreshSessionUsage}
             inputDisabledReason={inputDisabledReason}
             canSend={canSubmit}
             isTyping={isAgentRunning}
             isDragActive={isDragActive}
             contextUsage={contextUsage}
+            conversationUsage={conversationUsage}
             slashCommands={slashCommands}
             promptHistory={promptHistory}
             focusSignal={composerFocusSignal}
@@ -1706,7 +1916,7 @@ export function ChatPage() {
               aria-valuemax={900}
               aria-valuenow={Math.round(filePreviewWidth)}
               tabIndex={0}
-              className="group border-border/70 hover:border-primary focus-visible:border-primary focus-visible:ring-ring relative z-10 hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center border-l outline-none focus-visible:ring-2 focus-visible:ring-inset sm:flex"
+              className="group border-border hover:border-primary focus-visible:border-primary focus-visible:ring-ring relative z-10 hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center border-l outline-none focus-visible:ring-2 focus-visible:ring-inset sm:flex"
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 event.preventDefault()

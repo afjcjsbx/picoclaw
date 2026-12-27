@@ -87,10 +87,8 @@ export function ModelCard({
   return (
     <div
       className={[
-        "group/card hover:bg-muted/30 relative flex w-full max-w-[36rem] flex-col gap-3 justify-self-start rounded-xl border p-4 transition-colors hover:shadow-xs",
-        model.available
-          ? "border-border/60 bg-card"
-          : "border-border/50 bg-card/60",
+        "group/card hover:bg-surface relative flex w-full max-w-[36rem] flex-col gap-3 justify-self-start rounded-lg border p-4 transition-colors",
+        model.available ? "border-border bg-card" : "border-border bg-card/60",
       ].join(" ")}
     >
       <div className="flex items-start justify-between gap-2">
@@ -99,25 +97,25 @@ export function ModelCard({
             className={[
               "mt-0.5 h-2 w-2 shrink-0 rounded-full",
               isDefault
-                ? "bg-green-400 shadow-[0_0_0_2px_rgba(74,222,128,0.35)]"
+                ? "bg-[#3aa475] shadow-[0_0_0_2px_rgba(58,164,117,0.3)]"
                 : status === "available"
-                  ? "bg-green-500"
+                  ? "bg-[#3aa475]"
                   : status === "unreachable"
-                    ? "bg-amber-500"
+                    ? "bg-pc-yellow"
                     : "bg-muted-foreground/25",
             ].join(" ")}
             title={statusLabel}
           />
-          <span className="text-foreground truncate text-sm font-semibold">
+          <span className="text-foreground truncate text-sm font-medium">
             {model.model_name}
           </span>
           {isDefault && (
-            <span className="bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none font-medium">
+            <span className="bg-pc-orange/10 text-brand border-pc-orange/30 font-label shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] leading-none font-medium tracking-wide uppercase">
               {t("models.badge.default")}
             </span>
           )}
           {model.is_virtual && (
-            <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none font-medium">
+            <span className="bg-surface text-muted-foreground border-border font-label shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] leading-none font-medium tracking-wide uppercase">
               {t("models.badge.virtual")}
             </span>
           )}
@@ -126,7 +124,7 @@ export function ModelCard({
         <div className="flex shrink-0 items-center gap-0.5">
           {isDefault ? (
             <span
-              className="text-primary p-1"
+              className="text-pc-orange p-1"
               title={t("models.badge.default")}
             >
               <IconStarFilled className="size-3.5" />
@@ -189,7 +187,7 @@ export function ModelCard({
                   <IconArrowAutofitDown
                     className={[
                       "size-3.5",
-                      inFallbackChain ? "text-primary" : "",
+                      inFallbackChain ? "text-pc-orange" : "",
                     ].join(" ")}
                   />
                 </Button>

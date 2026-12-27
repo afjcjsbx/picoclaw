@@ -65,7 +65,7 @@ export function FilePreviewPanel({
   return (
     <aside
       aria-label={t("chat.filePreview", { defaultValue: "File preview" })}
-      className="bg-background flex min-h-0 min-w-0 flex-col border-l max-sm:absolute max-sm:inset-y-0 max-sm:right-0 max-sm:z-30 max-sm:shadow-xl"
+      className="bg-background flex min-h-0 min-w-0 flex-col border-l max-sm:absolute max-sm:inset-y-0 max-sm:right-0 max-sm:z-30"
       style={{ width, maxWidth: "100%" }}
     >
       <div className="border-border flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
@@ -103,7 +103,7 @@ export function FilePreviewPanel({
         ) : (
           <>
             {currentState.preview.truncated && (
-              <div className="border-b border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <div className="border-pc-yellow/40 bg-pc-yellow/10 text-foreground border-b px-3 py-2 text-xs">
                 {t("chat.filePreviewTruncated", {
                   defaultValue: "Preview limited to the first 384 KiB.",
                 })}

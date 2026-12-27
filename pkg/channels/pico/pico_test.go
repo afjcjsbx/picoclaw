@@ -17,10 +17,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/wsutil"
 )
 
 func newTestPicoChannel(t *testing.T) *PicoChannel {
@@ -36,6 +37,160 @@ func newTestPicoChannel(t *testing.T) *PicoChannel {
 
 	ch.ctx = context.Background()
 	return ch
+}
+
+func TestPicoChannel_CheckOriginFailsClosedWhenAllowOriginsEmpty(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	tests := []struct {
+		name    string
+		origins []string
+		want    bool
+	}{
+		{name: "no_origin_non_browser", want: true},
+		{name: "foreign_browser_origin", origins: []string{"http://evil.example"}, want: false},
+		{name: "same_origin_browser", origins: []string{"http://launcher.local:18800"}, want: false},
+		{name: "empty_origin_header", origins: []string{""}, want: false},
+		{
+			name:    "multiple_origin_headers",
+			origins: []string{"http://localhost:18800", "http://evil.example"},
+			want:    false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://launcher.local:18800/pico/ws", nil)
+			for _, origin := range tc.origins {
+				req.Header.Add("Origin", origin)
+			}
+			if got := ch.upgrader.CheckOrigin(req); got != tc.want {
+				t.Fatalf("CheckOrigin() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPicoChannel_CheckOriginUsesAllowOrigins(t *testing.T) {
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{AllowOrigins: []string{"https://allowed.example"}}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+
+	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	allowed.Header.Set("Origin", "https://allowed.example")
+	if !ch.upgrader.CheckOrigin(allowed) {
+		t.Fatal("CheckOrigin() = false for configured origin")
+	}
+
+	denied := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	denied.Header.Set("Origin", "https://evil.example")
+	if ch.upgrader.CheckOrigin(denied) {
+		t.Fatal("CheckOrigin() = true for unlisted origin")
+	}
+
+	wildcardCfg := &config.PicoSettings{AllowOrigins: []string{"*"}}
+	wildcardCfg.SetToken("test-token")
+	wildcardCh, err := NewPicoChannel(bc, wildcardCfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel wildcard: %v", err)
+	}
+	wildcard := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18790/pico/ws", nil)
+	wildcard.Header.Set("Origin", "https://any.example")
+	if !wildcardCh.upgrader.CheckOrigin(wildcard) {
+		t.Fatal("CheckOrigin() = false for wildcard allow_origins")
+	}
+}
+
+func TestHandleWebSocket_RejectsBrowserOriginWhenAllowOriginsEmpty(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws"
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization": {"Bearer test-token"},
+		"Origin":        {"http://evil.example"},
+	})
+	if err == nil {
+		t.Fatal("Dial() succeeded for browser origin with empty allow_origins")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("status = %d, want %d", status, http.StatusForbidden)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestHandleWebSocket_OriginAllowlistEnforcement(t *testing.T) {
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{AllowOrigins: []string{"https://allowed.example"}}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws"
+
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		set     bool
+		wantErr bool
+	}{
+		{name: "configured_origin", origin: "https://allowed.example", set: true, wantErr: false},
+		{name: "non_browser_missing_origin", set: false, wantErr: false},
+		{name: "foreign_origin", origin: "https://evil.example", set: true, wantErr: true},
+		{name: "null_origin", origin: "null", set: true, wantErr: true},
+		{name: "empty_origin", origin: "", set: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := http.Header{"Authorization": {"Bearer test-token"}}
+			if tc.set {
+				header.Set("Origin", tc.origin)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+			if tc.wantErr {
+				if err == nil {
+					_ = conn.Close()
+					t.Fatal("Dial() succeeded, want origin rejection")
+				}
+				if resp == nil || resp.StatusCode != http.StatusForbidden {
+					status := 0
+					if resp != nil {
+						status = resp.StatusCode
+					}
+					t.Fatalf("status = %d, want %d", status, http.StatusForbidden)
+				}
+				_ = resp.Body.Close()
+				return
+			}
+			if err != nil {
+				t.Fatalf("Dial() error = %v", err)
+			}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			_ = conn.Close()
+		})
+	}
 }
 
 func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
@@ -161,7 +316,7 @@ func TestPicoAudioFilename(t *testing.T) {
 
 func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T) {
 	ch := &PicoChannel{
-		progress: channels.NewToolFeedbackAnimator(nil),
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 	}
 	ch.RecordToolFeedbackMessage("pico:chat-1", "msg-1", "🔧 `read_file`")
 
@@ -170,7 +325,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 		"pico:chat-1",
 		"final reply",
 		func(_ context.Context, chatID, messageID string, payload map[string]any, contextUsage *bus.ContextUsage) error {
-			if _, ok := ch.currentToolFeedbackMessage(chatID); ok {
+			if _, ok := ch.CurrentToolFeedbackMessage(chatID); ok {
 				t.Fatal("expected tracked tool feedback to be stopped before edit")
 			}
 			if chatID != "pico:chat-1" || messageID != "msg-1" {
@@ -197,7 +352,7 @@ func TestFinalizeTrackedToolFeedbackMessage_StopsTrackingBeforeEdit(t *testing.T
 
 func TestDismissTrackedToolFeedbackMessage_DeletesProgressMessage(t *testing.T) {
 	ch := &PicoChannel{
-		progress: channels.NewToolFeedbackAnimator(nil),
+		ToolFeedbackTracker: channels.NewToolFeedbackTracker(channels.NewToolFeedbackAnimator(nil), nil),
 	}
 	ch.RecordToolFeedbackMessage("pico:chat-1", "msg-1", "🔧 `read_file`")
 
@@ -216,7 +371,7 @@ func TestDismissTrackedToolFeedbackMessage_DeletesProgressMessage(t *testing.T) 
 	if deleted.chatID != "pico:chat-1" || deleted.messageID != "msg-1" {
 		t.Fatalf("unexpected delete target: %+v", deleted)
 	}
-	if _, ok := ch.currentToolFeedbackMessage("pico:chat-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:chat-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after dismissal")
 	}
 }
@@ -275,7 +430,7 @@ func TestSend_ThoughtMessageDoesNotFinalizeTrackedToolFeedback(t *testing.T) {
 		t.Fatal("expected thought message to be delivered")
 	}
 
-	if msgID, ok := ch.currentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
 		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
 	}
 
@@ -332,7 +487,7 @@ func TestSend_ThoughtMessageDoesNotFinalizeTrackedToolFeedback(t *testing.T) {
 		t.Fatal("expected final reply to finalize tracked tool feedback")
 	}
 
-	if _, ok := ch.currentToolFeedbackMessage("pico:sess-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after final reply")
 	}
 }
@@ -401,7 +556,54 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 		t.Fatal("expected approval message to be delivered")
 	}
 
-	if msgID, ok := ch.currentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
+	}
+}
+
+func TestSend_ApprovalNoticeKeepsTrackedToolFeedback(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+	ch.RecordToolFeedbackMessage("pico:sess-1", "msg-progress", "🔧 `exec`\nRunning")
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Approval response received.",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindApprovalNotice,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(approval notice) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("approval notice type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyKind]; got != MessageKindApprovalNotice {
+			t.Fatalf("approval notice kind = %#v, want %q", got, MessageKindApprovalNotice)
+		}
+		if _, ok := msg.Payload[PayloadKeyFinal]; ok {
+			t.Fatal("approval notice must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected approval notice to be delivered")
+	}
+
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
 		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
 	}
 }
@@ -451,6 +653,105 @@ func TestSend_ToolCallsMessageIncludesModelName(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected tool_calls message to be delivered")
+	}
+}
+
+func TestSend_ModelFailoverCarriesStructuredDetails(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Model fallback: deepseek failed",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindModelFailover,
+				PayloadKeyModelFailover: `{"failures":[{"provider":"opencode-go",` +
+					`"model":"deepseek-v4.1-flash","reason":"auth","status":401,` +
+					`"message":"Invalid credential"}],` +
+					`"fallback_provider":"openrouter",` +
+					`"fallback_model":"nvidia/nemotron-3-ultra-550b-a55b:free"}`,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(model_failover) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		payload := msg.Payload
+		if got := payload[PayloadKeyKind]; got != MessageKindModelFailover {
+			t.Fatalf("model_failover kind = %#v, want %q", got, MessageKindModelFailover)
+		}
+		failover, ok := payload[PayloadKeyModelFailover].(map[string]any)
+		if !ok {
+			t.Fatalf("model_failover payload = %#v, want parsed object", payload[PayloadKeyModelFailover])
+		}
+		failures, ok := failover["failures"].([]any)
+		if !ok || len(failures) != 1 {
+			t.Fatalf("failures = %#v, want one", failover["failures"])
+		}
+		if _, ok := payload[PayloadKeyFinal]; ok {
+			t.Fatal("model_failover message must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected model_failover message to be delivered")
+	}
+}
+
+func TestSend_ToolResultMessageIncludesCallIDAndOutput(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "test result",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind":       MessageKindToolResult,
+				PayloadKeyToolCallID: "call_1",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(tool_result) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("tool_result message type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyKind]; got != MessageKindToolResult {
+			t.Fatalf("kind = %#v, want %q", got, MessageKindToolResult)
+		}
+		if got := msg.Payload[PayloadKeyToolCallID]; got != "call_1" {
+			t.Fatalf("tool_call_id = %#v, want call_1", got)
+		}
+		if got := msg.Payload[PayloadKeyContent]; got != "test result" {
+			t.Fatalf("content = %#v, want test result", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected tool_result message to be delivered")
 	}
 }
 
@@ -991,6 +1292,122 @@ func TestBroadcastToSession_SendsActivityToAllSessionsObserver(t *testing.T) {
 	}
 }
 
+func TestBroadcastToSession_ToolCardsDoNotEmitSessionActivity(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{
+		id:        "observer",
+		conn:      observerConn,
+		sessionID: allSessionsSessionID,
+	})
+
+	for _, kind := range []string{MessageKindToolCalls, MessageKindToolResult} {
+		_ = ch.broadcastToSession("pico:s-target", newMessage(TypeMessageCreate, map[string]any{
+			PayloadKeyKind: kind,
+		}))
+	}
+
+	select {
+	case activity := <-observerMessages:
+		t.Fatalf("tool card emitted session activity: %+v", activity)
+	default:
+	}
+}
+
+func TestSetCompactionState_BroadcastsSessionCompaction(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	var (
+		gotChatID string
+		gotMsg    PicoMessage
+	)
+	ch.broadcastFn = func(chatID string, msg PicoMessage) error {
+		gotChatID = chatID
+		gotMsg = msg
+		return nil
+	}
+
+	if err := ch.SetCompactionState(
+		context.Background(),
+		"pico:sess-1",
+		channels.CompactionStateCompleted,
+	); err != nil {
+		t.Fatalf("SetCompactionState() error = %v", err)
+	}
+
+	if gotChatID != "pico:sess-1" {
+		t.Fatalf("chatID = %q, want pico:sess-1", gotChatID)
+	}
+	if gotMsg.Type != TypeSessionCompaction {
+		t.Fatalf("type = %q, want %q", gotMsg.Type, TypeSessionCompaction)
+	}
+	if got := gotMsg.Payload[PayloadKeyCompactionPhase]; got != string(channels.CompactionStateCompleted) {
+		t.Fatalf("phase = %#v, want completed", got)
+	}
+}
+
+func TestSetContextUsage_BroadcastsContextUsage(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	var (
+		gotChatID string
+		gotMsg    PicoMessage
+	)
+	ch.broadcastFn = func(chatID string, msg PicoMessage) error {
+		gotChatID = chatID
+		gotMsg = msg
+		return nil
+	}
+
+	usage := &bus.ContextUsage{
+		UsedTokens:        1200,
+		TotalTokens:       8000,
+		HistoryTokens:     900,
+		CompressAtTokens:  6000,
+		SummarizeAtTokens: 4500,
+		UsedPercent:       20,
+	}
+	if err := ch.SetContextUsage(context.Background(), "pico:sess-usage", usage); err != nil {
+		t.Fatalf("SetContextUsage() error = %v", err)
+	}
+
+	if gotChatID != "pico:sess-usage" {
+		t.Fatalf("chatID = %q, want pico:sess-usage", gotChatID)
+	}
+	if gotMsg.Type != TypeContextUsage {
+		t.Fatalf("type = %q, want %q", gotMsg.Type, TypeContextUsage)
+	}
+	rawUsage, ok := gotMsg.Payload["context_usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("context_usage = %#v, want map payload", gotMsg.Payload["context_usage"])
+	}
+	if rawUsage["used_tokens"] != 1200 || rawUsage["total_tokens"] != 8000 {
+		t.Fatalf("context_usage = %#v, want 1200/8000 tokens", rawUsage)
+	}
+}
+
+func TestSetContextUsage_DoesNotEmitSessionActivity(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{
+		id:        "observer",
+		conn:      observerConn,
+		sessionID: allSessionsSessionID,
+	})
+
+	_ = ch.broadcastToSession("pico:s-target", newMessage(TypeContextUsage, map[string]any{
+		"context_usage": map[string]any{"used_tokens": 1, "total_tokens": 2},
+	}))
+
+	select {
+	case activity := <-observerMessages:
+		t.Fatalf("context usage emitted session activity: %+v", activity)
+	default:
+	}
+}
+
 func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 	ch := newTestPicoChannel(t)
 	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
@@ -1016,6 +1433,9 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 	if got := started.Payload[PayloadKeyEvent]; got != TypeTypingStart {
 		t.Fatalf("activity event = %#v, want %q", got, TypeTypingStart)
 	}
+	if startedAt, ok := started.Payload[PayloadKeyStartedAt].(float64); !ok || startedAt <= 0 {
+		t.Fatalf("started_at = %#v, want positive epoch milliseconds", started.Payload[PayloadKeyStartedAt])
+	}
 
 	stop()
 
@@ -1023,6 +1443,51 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 	if got := stopped.Payload[PayloadKeyEvent]; got != TypeTypingStop {
 		t.Fatalf("activity event = %#v, want %q", got, TypeTypingStop)
 	}
+}
+
+func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	stop, err := ch.StartTyping(context.Background(), "pico:s-target")
+	if err != nil {
+		t.Fatalf("StartTyping() error = %v", err)
+	}
+
+	sessionConn, sessionMessages, sessionCleanup := newTestPicoWebSocket(t)
+	defer sessionCleanup()
+	sessionPC := &picoConn{id: "session", conn: sessionConn, sessionID: "s-target"}
+	ch.sendTypingSnapshot(sessionPC)
+
+	started := mustReceivePicoMessage(t, sessionMessages)
+	if started.Type != TypeTypingStart {
+		t.Fatalf("type = %q, want %q", started.Type, TypeTypingStart)
+	}
+	if started.SessionID != "s-target" {
+		t.Fatalf("session_id = %q, want s-target", started.SessionID)
+	}
+	if startedAt, ok := started.Payload[PayloadKeyStartedAt].(float64); !ok || startedAt <= 0 {
+		t.Fatalf("started_at = %#v, want positive epoch milliseconds", started.Payload[PayloadKeyStartedAt])
+	}
+
+	observerConn, observerMessages, observerCleanup := newTestPicoWebSocket(t)
+	defer observerCleanup()
+	observerPC := &picoConn{id: "observer", conn: observerConn, sessionID: allSessionsSessionID}
+	ch.sendTypingSnapshot(observerPC)
+
+	activity := mustReceivePicoMessage(t, observerMessages)
+	if activity.Type != TypeSessionActivity {
+		t.Fatalf("type = %q, want %q", activity.Type, TypeSessionActivity)
+	}
+	if activity.SessionID != "s-target" {
+		t.Fatalf("session_id = %q, want s-target", activity.SessionID)
+	}
+	if got := activity.Payload[PayloadKeyEvent]; got != TypeTypingStart {
+		t.Fatalf("activity event = %#v, want %q", got, TypeTypingStart)
+	}
+
+	stop()
+
+	ch.sendTypingSnapshot(sessionPC)
+	assertNoPicoMessage(t, sessionMessages)
 }
 
 func TestBroadcastToSession_ActivityCarriesFinalFlag(t *testing.T) {
@@ -1285,7 +1750,7 @@ func TestSendMedia_DismissesTrackedToolFeedbackMessage(t *testing.T) {
 	if deleted.chatID != "pico:sess-1" || deleted.messageID != "msg-progress" {
 		t.Fatalf("unexpected delete target: %+v", deleted)
 	}
-	if _, ok := ch.currentToolFeedbackMessage("pico:sess-1"); ok {
+	if _, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after media delivery")
 	}
 }
@@ -1451,7 +1916,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	bySession[pc.id] = pc
 }
 
-func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {
+func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func()) {
 	t.Helper()
 
 	received := make(chan PicoMessage, 4)
@@ -1473,16 +1938,15 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	clientConn, err := wsutil.Dial(context.Background(), wsURL, nil, 0)
 	if err != nil {
 		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
 
 	cleanup := func() {
-		clientConn.Close()
+		_ = clientConn.Close()
 		server.Close()
 	}
-	defer resp.Body.Close()
 	return clientConn, received, cleanup
 }

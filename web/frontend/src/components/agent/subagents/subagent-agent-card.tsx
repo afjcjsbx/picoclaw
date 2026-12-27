@@ -94,9 +94,9 @@ export function SubagentAgentCard({
 
   return (
     <Card className="shadow-none">
-      <CardHeader className="border-border/40 border-b">
+      <CardHeader className="border-border border-b">
         <div className="flex items-start gap-3">
-          <div className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-xl">
+          <div className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg">
             <IconRobot className="size-5" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
@@ -202,7 +202,7 @@ export function SubagentAgentCard({
           )}
         </section>
 
-        <section className="border-border/40 space-y-3 border-t pt-5">
+        <section className="border-border space-y-3 border-t pt-5">
           <div className="space-y-0.5">
             <Label
               htmlFor={`subagent-model-${agent.id}`}
@@ -228,7 +228,7 @@ export function SubagentAgentCard({
             >
               <SelectTrigger
                 id={`subagent-model-${agent.id}`}
-                className="h-10 w-full rounded-xl"
+                className="h-10 w-full rounded-lg"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -288,7 +288,7 @@ function PeerToggle({
   onCheckedChange: (checked: boolean) => void
 }) {
   return (
-    <div className="bg-muted/30 flex items-center justify-between gap-4 rounded-xl px-3 py-2.5">
+    <div className="bg-muted/30 flex items-center justify-between gap-4 rounded-lg px-3 py-2.5">
       <div className="min-w-0">
         <Label htmlFor={id} className="cursor-pointer text-[13px] font-medium">
           {label}
@@ -336,7 +336,7 @@ function FallbackModelsInput({
           event.currentTarget.blur()
         }
       }}
-      className="h-10 rounded-xl"
+      className="h-10 rounded-lg"
     />
   )
 }

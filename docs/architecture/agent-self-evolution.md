@@ -11,7 +11,13 @@ The hot path runs at the end of an agent turn. When `evolution.enabled` is true,
 
 The cold path groups related task records, checks the configured success threshold, and prepares skill drafts for patterns that have enough evidence. Drafts can target new skills or append/replace/merge existing workspace skills.
 
+Drafts are shaped as reusable procedural memory, not as session logs: they prefer class-level umbrella skills, put the procedure first, state each pitfall as a generalizable rule plus its mechanism, omit PR/issue numbers and dates, merge repeated lessons into one rule, and fix existing guidance in place instead of appending corrections.
+
 The apply path validates generated `SKILL.md` content before writing. Invalid drafts are rejected before a skill directory or file is created.
+
+LLM use is bounded. `model` routes evolution work to an optional auxiliary model, `max_input_chars` truncates oversized prompts while preserving their head and tail, and `max_calls_per_run` stops a cold path after a fixed number of provider calls. When another cold path is already using the provider, `skip_when_busy` makes the new run fall back to the heuristic clusterer, judge, and draft generator instead of queueing.
+
+The draft review also applies a deterministic capture policy. A draft is quarantined when it asserts that a tool or feature is broken, records an environment failure without its fix, promotes a transient failure without the retry pattern, narrates a one-off incident, or presents an unresolved failure as guidance. The policy runs on prose only; fenced code blocks are ignored so an error string in an example does not quarantine a valid skill.
 
 ## Safety Considerations
 
@@ -37,11 +43,15 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 
 | Trigger | Behavior |
 |---------|----------|
-| `after_turn` | Run the cold path after eligible turns. |
+| `after_turn` | Run the cold path after the cadence thresholds are met and the workspace has been idle for `min_idle_minutes`. |
 | `scheduled` | Run the cold path at configured `cold_path_times`. |
-| `manual` | Do not run automatically. There is no user-facing Web/API/CLI trigger yet; code can still invoke `Runtime.RunColdPathOnce`. |
+| `manual` | Do not run automatically. Use `/learn [focus]` for an explicit review, or call `Runtime.RunColdPathOnce` from code. |
 
 `cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is `scheduled`.
+
+In `after_turn` mode the cold path no longer runs after every turn. It waits until `review_every_turns` completed turns or `review_every_tool_calls` tool executions have accumulated, then until the workspace has been idle for `min_idle_minutes`, and never more often than `interval_hours`. Setting a threshold to `0` disables that threshold; setting both to `0` restores a run on every eligible turn, still subject to the idle window and interval. Cadence state is stored with the evolution state as `cadence.json`, so a restart does not trigger an immediate review.
+
+An explicit review can be requested at any time with `/learn [focus]` in chat (for a one-shot CLI invocation, `picoclaw agent -m "/learn <focus>"`). The focus prioritizes task records that mention it and is included in the clustering and draft prompts; it does not change which records are eligible. Explicit reviews require `draft` or `apply` mode and bypass the after-turn cadence.
 
 ## State
 

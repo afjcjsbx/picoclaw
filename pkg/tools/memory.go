@@ -10,7 +10,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // Memory targets accepted by MemoryTool.
@@ -57,18 +58,14 @@ func MemoryFilePaths(workspace string) []string {
 func (t *MemoryTool) Name() string { return "memory" }
 
 func (t *MemoryTool) Description() string {
-	return "Save durable facts to bounded persistent memory that survives across sessions.\n\n" +
-		"Targets: `memory` = facts about the environment, projects, decisions and lessons learned (MEMORY.md); " +
-		"`user` = who the user is: name, preferences, communication style (USER.md).\n\n" +
-		"Actions: `add` appends `content` as a new entry; `replace` swaps the unique text `old_text` for `content` " +
-		"(use it to shorten or fix an entry); `remove` deletes the line(s) holding the unique text `old_text`.\n\n" +
-		"Keep each fact compact (1-2 lines). Never save task progress, logs or investigation details here: " +
-		"those belong in the daily note memory/YYYYMM/YYYYMMDD.md.\n\n" +
-		"Both files have a hard character limit and nothing is ever dropped silently. If a write would exceed it, " +
-		"the call returns success=false with the characters to free and the current entries: consolidate, shorten " +
-		"(replace) or delete (remove) entries, then retry.\n\n" +
-		"Writes reach the file immediately but only show up in your system prompt from the next session: " +
-		"do not re-save a fact to \"check\" it."
+	return "Save durable facts in bounded persistent memory across sessions. " +
+		"Targets: `memory` = environment, projects, decisions, lessons (MEMORY.md); " +
+		"`user` = identity, preferences, communication style (USER.md). " +
+		"Actions: `add` appends `content`; `replace` swaps unique `old_text` for `content` (shorten/fix); " +
+		"`remove` deletes line(s) with unique `old_text`. " +
+		"Keep facts compact (1-2 lines); never store task progress, logs, or investigation details here (use daily note memory/YYYYMM/YYYYMMDD.md). " +
+		"Hard char limits, no silent drops: over-limit writes return success=false with chars to free and current entries; consolidate/shorten/remove, then retry. " +
+		"Writes hit disk immediately but appear in your system prompt next session; never re-save a fact to \"check\" it."
 }
 
 func (t *MemoryTool) Parameters() map[string]any {
@@ -93,9 +90,9 @@ func (t *MemoryTool) Parameters() map[string]any {
 	}
 }
 
-func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if err := ctx.Err(); err != nil {
-		return ErrorResult(err.Error())
+		return toolshared.ErrorResult(err.Error())
 	}
 	action, _ := args["action"].(string)
 	target, _ := args["target"].(string)
@@ -105,17 +102,17 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 
 	file, ok := t.files[target]
 	if !ok {
-		return ErrorResult("target must be memory or user")
+		return toolshared.ErrorResult("target must be memory or user")
 	}
 	needContent := action == "add" || action == "replace"
 	needOld := action == "replace" || action == "remove"
 	switch {
 	case action != "add" && action != "replace" && action != "remove":
-		return ErrorResult("action must be add, replace or remove")
+		return toolshared.ErrorResult("action must be add, replace or remove")
 	case needContent && content == "":
-		return ErrorResult(action + " requires non-empty content")
+		return toolshared.ErrorResult(action + " requires non-empty content")
 	case needOld && oldText == "":
-		return ErrorResult(action + " requires old_text")
+		return toolshared.ErrorResult(action + " requires old_text")
 	}
 
 	t.mu.Lock()
@@ -123,7 +120,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 
 	data, err := os.ReadFile(file.path)
 	if err != nil && !os.IsNotExist(err) {
-		return ErrorResult("read " + target + ": " + err.Error())
+		return toolshared.ErrorResult("read " + target + ": " + err.Error())
 	}
 	cur := strings.TrimRight(string(data), " \t\r\n")
 	next := cur
@@ -139,9 +136,11 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 	case "replace", "remove":
 		switch n := strings.Count(cur, oldText); {
 		case n == 0:
-			return ErrorResult("old_text not found in " + target)
+			return toolshared.ErrorResult("old_text not found in " + target)
 		case n > 1:
-			return ErrorResult(fmt.Sprintf("old_text matches %d places in %s; use a longer, unique snippet", n, target))
+			return toolshared.ErrorResult(
+				fmt.Sprintf("old_text matches %d places in %s; use a longer, unique snippet", n, target),
+			)
 		}
 		i := strings.Index(cur, oldText)
 		if action == "replace" {
@@ -166,7 +165,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 		next += "\n"
 	}
 	if err := fileutil.WriteFileAtomic(file.path, []byte(next), 0o600); err != nil {
-		return ErrorResult("write " + target + ": " + err.Error())
+		return toolshared.ErrorResult("write " + target + ": " + err.Error())
 	}
 	return memorySuccess(target, "Saved. It appears in your system prompt from the next session.", next, file.limit)
 }
@@ -185,14 +184,14 @@ func memoryEntries(text string) []string {
 	return entries
 }
 
-func memorySuccess(target, msg, text string, limit int) *ToolResult {
+func memorySuccess(target, msg, text string, limit int) *toolshared.ToolResult {
 	out, _ := json.Marshal(map[string]any{
 		"success": true, "target": target, "message": msg, "usage": memoryUsage(text, limit),
 	})
-	return SilentResult(string(out))
+	return toolshared.SilentResult(string(out))
 }
 
-func memoryOverLimit(target, cur string, used, limit int) *ToolResult {
+func memoryOverLimit(target, cur string, used, limit int) *toolshared.ToolResult {
 	free := used - limit
 	out, _ := json.Marshal(map[string]any{
 		"success": false,
@@ -205,5 +204,5 @@ func memoryOverLimit(target, cur string, used, limit int) *ToolResult {
 		"chars_to_free":   free,
 		"current_entries": memoryEntries(cur),
 	})
-	return ErrorResult(string(out))
+	return toolshared.ErrorResult(string(out))
 }

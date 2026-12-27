@@ -96,7 +96,12 @@ func TestApplyCondensedSummaryRejectsMissingCandidatesWithoutOrphan(t *testing.T
 	}
 	version, _ := s.GetConversationVersion(ctx, convID)
 	// Remove one candidate after selection; the apply must not create a row.
-	if err := s.ReplaceContextItemsWithSummary(ctx, convID, []string{candidates[0]}, candidates[0]); err != nil {
+	if _, err := s.db.ExecContext(
+		ctx,
+		"DELETE FROM context_items WHERE conversation_id = ? AND summary_id = ?",
+		convID,
+		candidates[0],
+	); err != nil {
 		t.Fatalf("remove candidate: %v", err)
 	}
 	before, _ := s.GetSummariesByConversation(ctx, convID)

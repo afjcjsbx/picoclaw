@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestHandleListCommands(t *testing.T) {
@@ -50,6 +50,45 @@ func TestHandleListCommands(t *testing.T) {
 	if help.ArgHint != "" {
 		t.Fatalf("/help arg_hint = %q, want empty", help.ArgHint)
 	}
+}
+
+func TestHandleListCommands_EmptyWhenPicoCommandsDisabled(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	cfg.Channels.Get(config.ChannelPico).CommandsEnabled = boolPointer(false)
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/commands", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var resp slashCommandsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	byCommand := make(map[string]slashCommandItem, len(resp.Commands))
+	for _, item := range resp.Commands {
+		byCommand[item.Command] = item
+	}
+	if len(resp.Commands) != 0 {
+		t.Fatalf("commands = %+v, want empty palette", resp.Commands)
+	}
+}
+
+func boolPointer(value bool) *bool {
+	return &value
 }
 
 func TestHandleListCommands_IncludesWorkspaceCustomCommands(t *testing.T) {

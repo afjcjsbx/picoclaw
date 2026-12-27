@@ -9,7 +9,7 @@
 _Small on purpose. Small is not lesser. Small is enough._
 
 <p>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.5+">
   <img src="https://img.shields.io/badge/Platforms-x86__64%20%7C%20ARM64%20%7C%20MIPS%20%7C%20RISC--V%20%7C%20LoongArch-blue" alt="Supported platforms">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/github/v/release/afjcjsbx/picoclaw?style=flat&label=release" alt="Latest release">
@@ -131,7 +131,7 @@ Download the binary for your platform from [GitHub Releases](https://github.com/
 
 Prerequisites:
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 22+ and pnpm 10.33.0+ for Web UI and launcher builds
 
 ```bash
@@ -181,6 +181,14 @@ make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_seah
 ```
 
 That is the right choice when an external system provides memory instead, for example the [Mem0 plugin](docs/guides/plugins.md#mem0). In the measured macOS ARM64 Telegram-only build, adding `no_seahorse` reduced the binary by 4.00 MiB (10.0%). See the guide for full measurement details and the cases where Matrix or WhatsApp Native still require SQLite.
+
+If you use neither MCP servers nor [Agent Plugins](docs/guides/plugins.md), the `no_mcp` tag removes both, together with the MCP client SDK:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,no_mcp'
+```
+
+On Linux ARM64 it saved 2.25 MiB (7.3% of the full default build, 12.2% of a build without channels and Seahorse). Configuration files stay compatible: enabled MCP servers and plugins are ignored with a startup warning. See [Omit MCP and Plugins](docs/guides/custom-builds.md#omit-mcp-and-plugins).
 
 </details>
 
@@ -368,7 +376,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
 | **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket long-connection mode and does not use the shared HTTP server.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -387,13 +395,13 @@ PicoClaw can search the web to provide up-to-date information. Configure it in `
 
 | Search Engine | API Key | Free Tier | Link |
 |--------------|---------|-----------|------|
-| DuckDuckGo | Not needed | Unlimited | Built-in fallback |
 | [Gemini Google Search](https://aistudio.google.com/apikey) | Required | Varies | Gemini with Google Search grounding |
 | [Baidu Search](https://cloud.baidu.com/doc/qianfan-api/s/Wmbq4z7e5) | Required | 1500/month (daily allocation) | AI-powered, China-optimized |
 | [Tavily](https://tavily.com) | Required | 1000 queries/month | Optimized for AI agents |
 | [Brave Search](https://brave.com/search/api) | Required | 2000 queries/month | Fast and private |
 | [Kagi Search](https://help.kagi.com/kagi/api/search.html) | Required | Paid/limited by API setup | Premium search results |
 | [Keenable](https://keenable.ai) | Optional | Keyless: 10 req/s, 1000/hour per IP | Works without a key; a key lifts the rate limits |
+| [Firecrawl](https://firecrawl.dev) | Optional | Keyless public cloud endpoint | Works without a key; a key switches to the authenticated API |
 | [Perplexity](https://www.perplexity.ai) | Required | Paid | AI-powered search |
 | [SearXNG](https://github.com/searxng/searxng) | Not needed | Self-hosted | Free metasearch engine |
 | [GLM Search](https://open.bigmodel.cn/) | Required | Varies | Zhipu web search |
@@ -505,6 +513,8 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw gateway`        | Start the gateway                    |
 | `picoclaw status`         | Show status                          |
 | `picoclaw usage`          | Show session token usage and cost    |
+| `picoclaw backup`         | Snapshot config, sessions, and skills |
+| `picoclaw restore <file>` | Restore a PicoClaw snapshot           |
 | `picoclaw version`        | Show version info                    |
 | `picoclaw model`          | View or switch the default model     |
 | `picoclaw mcp list`       | List configured MCP servers          |
@@ -518,7 +528,6 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw cron remove`    | Remove a scheduled job               |
 | `picoclaw skills list`    | List installed skills                |
 | `picoclaw skills install` | Install a skill                      |
-| `picoclaw migrate`        | Migrate data from older versions     |
 | `picoclaw auth login`     | Authenticate with providers          |
 
 ### Chat commands
@@ -537,6 +546,7 @@ Slash commands work in interactive CLI mode and in connected chat channels:
 | `/context` | Show session context and token usage. |
 | `/usage` (alias `/cost`) | Show token usage and cost for this session, with a per-model split when several models were used. |
 | `/compact [--force] [focus]` | Compact conversation context, optionally focusing the summary. |
+| `/export [markdown\|json] [--no-tools]` | Export the current conversation. Defaults to Markdown; `json` keeps the full conversation including tool usage, and `--no-tools` removes tool calls and results. Chat channels that support attachments receive the export as a file. |
 | `/clear` (alias `/new`) | Clear the chat history. |
 | `/subagents` | Show running tasks and subagents in this chat. |
 | `/use <skill> [message]` | Force an installed skill for one request. |
@@ -544,7 +554,7 @@ Slash commands work in interactive CLI mode and in connected chat channels:
 | `/reload` | Reload the configuration file. |
 | `/<name> [arguments]` | Run a [custom prompt command](docs/guides/custom-commands.md) from the workspace or global `commands/` directory. |
 
-Use `/help <command>` for usage details. Availability depends on the channel; unsupported commands return an explicit error.
+Use `/help <command>` for usage details. To disable all commands on one configured channel, set `channel_list.<name>.commands_enabled` to `false`; it defaults to `true`. Disabled commands are hidden from command menus and return an explicit notice when invoked.
 
 ### Custom prompt commands
 
@@ -571,7 +581,7 @@ Invoke it like any other command:
 | No placeholder | Appends non-empty arguments after a blank line. |
 | `description` frontmatter | Shown in `/help` and the Web UI command palette. |
 
-Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` on every channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
+Workspace commands override global commands with the same name, while built-in commands always win. Custom commands appear in `/help` unless disabled on that channel; the Web UI, Telegram, and Discord also list compatible names in their command menus. See [Custom Prompt Commands](docs/guides/custom-commands.md) for precedence, examples, and limitations.
 
 ### Scheduled tasks and reminders
 
@@ -607,6 +617,7 @@ For detailed guides beyond this README:
 | [Tools Configuration](docs/reference/tools_configuration.md) | Tool switches, exec policies, path policies, MCP, skills |
 | [Hardware Compatibility](docs/guides/hardware-compatibility.md) | Tested boards, minimum requirements |
 | [Maintenance Status](docs/project/maintenance-status.md) | Upstream vs fork release dates and migration path |
+| [Migrating from OpenClaw, Hermes, or another agent](docs/migration/from-other-agents.md) | Run a reviewed, guided migration with a coding agent |
 | [Migrating from sipeed/picoclaw](docs/migration/from-sipeed-picoclaw.md) | Back up, install, and verify the fork |
 
 ## Contributing

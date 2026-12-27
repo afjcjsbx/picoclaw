@@ -53,9 +53,9 @@ func TestIsLinuxArgPathCandidate(t *testing.T) {
 		// Empty: rejected.
 		{arg: "", want: false},
 	} {
-		_, got := isLinuxArgPathCandidate(tc.arg)
+		_, got := isArgPathCandidate(tc.arg)
 		if got != tc.want {
-			t.Errorf("isLinuxArgPathCandidate(%q) = %v, want %v", tc.arg, got, tc.want)
+			t.Errorf("isArgPathCandidate(%q) = %v, want %v", tc.arg, got, tc.want)
 		}
 	}
 }
@@ -103,9 +103,9 @@ func TestIsLinuxBroadMount(t *testing.T) {
 		{path: "/tmp/picoclaw_media", want: false},
 		{path: "/tmp/picoclaw_media/weixin-voice-abc123.silk", want: false},
 	} {
-		got := isLinuxBroadMount(tc.path)
+		got := isBroadMount(tc.path)
 		if got != tc.want {
-			t.Errorf("isLinuxBroadMount(%q) = %v, want %v", tc.path, got, tc.want)
+			t.Errorf("isBroadMount(%q) = %v, want %v", tc.path, got, tc.want)
 		}
 	}
 }
@@ -178,9 +178,9 @@ func TestLinuxPlanCoversPath(t *testing.T) {
 		{path: "/etc/passwd", want: false},
 		{path: "/tmp/other", want: false},
 	} {
-		got := linuxPlanCoversPath(plan, tc.path)
+		got := planCoversPath(plan, tc.path)
 		if got != tc.want {
-			t.Errorf("linuxPlanCoversPath(%q) = %v, want %v", tc.path, got, tc.want)
+			t.Errorf("planCoversPath(%q) = %v, want %v", tc.path, got, tc.want)
 		}
 	}
 }
@@ -191,19 +191,19 @@ func TestLinuxArgumentPath_FlagEqualsValue(t *testing.T) {
 	// Valid absolute path in --output=...
 	dir := t.TempDir()
 	arg := "--output=" + filepath.Join(dir, "result.bin")
-	got, ok := linuxArgumentPath(arg)
+	got, ok := argumentPath(arg)
 	if !ok {
-		t.Fatalf("linuxArgumentPath(%q) = false, want true", arg)
+		t.Fatalf("argumentPath(%q) = false, want true", arg)
 	}
 	if !filepath.IsAbs(got) {
-		t.Fatalf("linuxArgumentPath(%q) = %q, want absolute path", arg, got)
+		t.Fatalf("argumentPath(%q) = %q, want absolute path", arg, got)
 	}
 
 	// Shell metacharacter in the value: rejected.
 	bad := "--output=/tmp/a;rm -rf /"
-	_, badOK := linuxArgumentPath(bad)
+	_, badOK := argumentPath(bad)
 	if badOK {
-		t.Fatalf("linuxArgumentPath(%q) must not parse shell metacharacter as path", bad)
+		t.Fatalf("argumentPath(%q) must not parse shell metacharacter as path", bad)
 	}
 }
 

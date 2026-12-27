@@ -40,12 +40,8 @@ type SubscribeOptions struct {
 type ConcurrencyKind string
 
 const (
-	// Concurrent processes each event in its own goroutine.
-	Concurrent ConcurrencyKind = "concurrent"
 	// Locked processes events sequentially in subscription order.
 	Locked ConcurrencyKind = "locked"
-	// Keyed is reserved for keyed sequential processing and currently behaves as Locked.
-	Keyed ConcurrencyKind = "keyed"
 )
 
 // BackpressurePolicy controls delivery when a subscription queue is full.
@@ -54,8 +50,6 @@ type BackpressurePolicy string
 const (
 	// DropNewest drops the event being published when the queue is full.
 	DropNewest BackpressurePolicy = "drop_newest"
-	// DropOldest drops one queued event and enqueues the event being published.
-	DropOldest BackpressurePolicy = "drop_oldest"
 	// Block waits for queue capacity until Publish's context is canceled.
 	Block BackpressurePolicy = "block"
 )
@@ -66,8 +60,6 @@ type PanicPolicy string
 const (
 	// RecoverAndLog recovers handler panics and records them in subscription stats.
 	RecoverAndLog PanicPolicy = "recover_and_log"
-	// Crash lets handler panics propagate from the worker goroutine.
-	Crash PanicPolicy = "crash"
 )
 
 // Subscription represents an active event subscription.
@@ -95,7 +87,6 @@ type eventSubscription struct {
 	opts    SubscribeOptions
 	filters []Filter
 	handler Handler
-	once    bool
 
 	ch      chan Event
 	done    chan struct{}
@@ -105,7 +96,6 @@ type eventSubscription struct {
 	doneOnce  sync.Once
 	mu        sync.RWMutex
 	closed    bool
-	wg        sync.WaitGroup
 	blockWG   sync.WaitGroup
 
 	counters subscriberCounters
@@ -138,7 +128,6 @@ func newSubscription(
 	filters []Filter,
 	opts SubscribeOptions,
 	handler Handler,
-	once bool,
 ) *eventSubscription {
 	opts = normalizeSubscribeOptions(opts)
 	return &eventSubscription{
@@ -148,7 +137,6 @@ func newSubscription(
 		opts:    opts,
 		filters: append([]Filter(nil), filters...),
 		handler: handler,
-		once:    once,
 		ch:      make(chan Event, opts.Buffer),
 		done:    make(chan struct{}),
 		closing: make(chan struct{}),
@@ -208,44 +196,15 @@ func (s *eventSubscription) Stats() SubscriberStats {
 }
 
 func (s *eventSubscription) run(ctx context.Context) {
-	defer func() {
-		s.wg.Wait()
-		s.closeDone()
-	}()
+	defer s.closeDone()
 
 	for evt := range s.ch {
 		s.dispatch(ctx, evt)
-		if s.once {
-			_ = s.Close()
-			return
-		}
 	}
 }
 
 func (s *eventSubscription) dispatch(ctx context.Context, evt Event) {
-	switch s.opts.Concurrency {
-	case Concurrent:
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					if s.opts.PanicPolicy == Crash {
-						panic(r)
-					}
-					s.counters.panicked.Add(1)
-					log.Printf("events: subscriber %q goroutine panic recovered: %v\n%s", s.name, r, debug.Stack())
-				}
-			}()
-			s.handle(ctx, evt)
-		}()
-	case Keyed:
-		// TODO: replace this with keyed executors when runtime events need
-		// per-scope ordering with cross-scope concurrency.
-		s.handle(ctx, evt)
-	default:
-		s.handle(ctx, evt)
-	}
+	s.handle(ctx, evt)
 }
 
 func (s *eventSubscription) handle(ctx context.Context, evt Event) {
@@ -265,9 +224,6 @@ func (s *eventSubscription) handle(ctx context.Context, evt Event) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				if s.opts.PanicPolicy == Crash {
-					panic(r)
-				}
 				s.counters.panicked.Add(1)
 				log.Printf(
 					"events: subscriber %q timeout-handler goroutine panic recovered: %v\n%s",
@@ -291,14 +247,12 @@ func (s *eventSubscription) handle(ctx context.Context, evt Event) {
 }
 
 func (s *eventSubscription) invokeHandler(ctx context.Context, evt Event) (result handlerResult) {
-	if s.opts.PanicPolicy != Crash {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				result.panicked = true
-				log.Printf("events: subscriber %q recovered panic: %v", s.name, recovered)
-			}
-		}()
-	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result.panicked = true
+			log.Printf("events: subscriber %q recovered panic: %v", s.name, recovered)
+		}
+	}()
 
 	result.err = s.handler(ctx, evt)
 	return result
@@ -391,13 +345,7 @@ func (s *eventSubscription) enqueue(ctx context.Context, evt Event, nonBlocking 
 	}
 
 	s.counters.received.Add(1)
-
-	switch s.opts.Backpressure {
-	case DropOldest:
-		return s.enqueueDropOldest(evt)
-	default:
-		return s.enqueueDropNewest(evt)
-	}
+	return s.enqueueDropNewest(evt)
 }
 
 func (s *eventSubscription) enqueueBlocking(ctx context.Context, evt Event) deliveryResult {
@@ -423,9 +371,6 @@ func (s *eventSubscription) enqueueNonBlocking(evt Event) deliveryResult {
 	}
 
 	s.counters.received.Add(1)
-	if s.opts.Backpressure == DropOldest {
-		return s.enqueueDropOldest(evt)
-	}
 	return s.enqueueDropNewest(evt)
 }
 
@@ -442,38 +387,6 @@ func (s *eventSubscription) enqueueDropNewest(evt Event) deliveryResult {
 	default:
 		s.counters.dropped.Add(1)
 		return deliveryResult{dropped: 1}
-	}
-}
-
-func (s *eventSubscription) enqueueDropOldest(evt Event) deliveryResult {
-	select {
-	case <-s.closing:
-		return deliveryResult{closed: true}
-	default:
-	}
-
-	select {
-	case s.ch <- evt:
-		return deliveryResult{delivered: 1}
-	default:
-	}
-
-	dropped := 0
-	select {
-	case <-s.ch:
-		s.counters.dropped.Add(1)
-		dropped = 1
-	default:
-	}
-
-	select {
-	case <-s.closing:
-		return deliveryResult{dropped: dropped, closed: true}
-	case s.ch <- evt:
-		return deliveryResult{delivered: 1, dropped: dropped}
-	default:
-		s.counters.dropped.Add(1)
-		return deliveryResult{dropped: dropped + 1}
 	}
 }
 

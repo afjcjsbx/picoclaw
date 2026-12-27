@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -13,7 +15,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestPluginHTTPTransports(t *testing.T) {

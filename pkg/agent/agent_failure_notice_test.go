@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestPublishTurnFailureNoticeBypassesMessageToolSuppression(t *testing.T) {
@@ -33,7 +33,7 @@ func TestPublishTurnFailureNoticeBypassesMessageToolSuppression(t *testing.T) {
 	defaultAgent.Tools.Register(messageTool)
 
 	result := messageTool.Execute(
-		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		toolshared.WithToolSessionContext(context.Background(), "main", "session-1", nil),
 		map[string]any{
 			"content": "ack",
 			"channel": "telegram",

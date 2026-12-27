@@ -152,8 +152,9 @@ type ToolExecEndPayload struct {
 
 // ToolExecSkippedPayload describes a skipped tool call.
 type ToolExecSkippedPayload struct {
-	Tool   string
-	Reason string
+	Tool        string
+	Reason      string
+	HookOutcome HookOutcome
 }
 
 // SteeringInjectedPayload describes steering messages appended before the next LLM call.
@@ -188,14 +189,27 @@ type InterruptReceivedPayload struct {
 // SubTurnSpawnPayload describes the creation of a child turn.
 type SubTurnSpawnPayload struct {
 	AgentID      string
+	ChildID      string
 	Label        string
 	ParentTurnID string
+	Goal         string
+	ContextLen   int
+	Model        string
+	Depth        int
 }
 
 // SubTurnEndPayload describes the completion of a child turn.
 type SubTurnEndPayload struct {
-	AgentID string
-	Status  string
+	AgentID        string
+	ChildID        string
+	Label          string
+	Status         string
+	Reason         string
+	DurationMS     int64
+	ResultLen      int
+	Truncated      bool
+	TimeoutPhase   string
+	LastEventAgeMS int64
 }
 
 // SubTurnResultDeliveredPayload describes delivery of a sub-turn result.

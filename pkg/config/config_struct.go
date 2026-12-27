@@ -11,9 +11,27 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
+
+// FlexibleString is a string that also accepts a JSON number, so a numeric
+// chat ID can be written as 123456789 or "123456789".
+type FlexibleString string
+
+func (f *FlexibleString) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*f = FlexibleString(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return fmt.Errorf("expected a string or number: %w", err)
+	}
+	*f = FlexibleString(n)
+	return nil
+}
 
 // FlexibleStringSlice is a []string that also accepts JSON numbers,
 // so allow_from can contain both "123" and 123.
@@ -137,6 +155,21 @@ func SimpleSecureStrings(val ...string) SecureStrings {
 		vv[i] = NewSecureString(s)
 	}
 	return vv
+}
+
+// firstKey returns the first API key from keys, or "" when none is set.
+// Shared by the provider configs that expose an APIKey() accessor.
+func firstKey(keys SecureStrings) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0].String()
+}
+
+// setKeys replaces the SecureStrings pointed to by dst with the given values.
+// Shared by the provider configs that expose SetAPIKey/SetAPIKeys accessors.
+func setKeys(dst *SecureStrings, values ...string) {
+	*dst = SimpleSecureStrings(values...)
 }
 
 // unique returns a new slice with duplicate elements removed.

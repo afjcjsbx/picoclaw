@@ -10,8 +10,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 type Applier struct {
@@ -151,7 +152,7 @@ func validateAppliedSkillBody(body, targetSkillName string, allowExtraFrontmatte
 	if !strings.Contains(body, "\n# ") {
 		return fmt.Errorf("skill heading is required")
 	}
-	frontmatter, _ := splitSkillFrontmatter(body)
+	frontmatter, _, _ := textutil.SplitFrontmatter(body)
 	fields, err := parseSkillFrontmatterFields(frontmatter, allowExtraFrontmatterFields)
 	if err != nil {
 		return err
@@ -216,7 +217,7 @@ func renderAppliedBody(draft SkillDraft, existingBody string, hadOriginal bool) 
 
 func renderDeployablePatchBody(body, targetSkillName string) (string, error) {
 	body = renderDeployableSkillBody(body)
-	frontmatter, markdownBody := splitSkillFrontmatter(body)
+	frontmatter, markdownBody, _ := textutil.SplitFrontmatter(body)
 	if frontmatter == "" {
 		markdownBody = body
 	} else {
@@ -233,25 +234,6 @@ func renderDeployablePatchBody(body, targetSkillName string) (string, error) {
 		}
 	}
 	return strings.TrimSpace(stripLeadingH1(markdownBody)), nil
-}
-
-func splitSkillFrontmatter(body string) (frontmatter, markdownBody string) {
-	normalized := strings.ReplaceAll(strings.TrimSpace(body), "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return "", body
-	}
-	end := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			end = i
-			break
-		}
-	}
-	if end < 0 {
-		return "", body
-	}
-	return strings.Join(lines[1:end], "\n"), strings.TrimLeft(strings.Join(lines[end+1:], "\n"), "\n")
 }
 
 func parseSkillFrontmatterFields(frontmatter string, allowExtraFields bool) (map[string]string, error) {
@@ -290,19 +272,4 @@ func stripLeadingH1(body string) string {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")
-}
-
-func errorsJoin(errs ...error) error {
-	var first error
-	for _, err := range errs {
-		if err == nil {
-			continue
-		}
-		if first == nil {
-			first = err
-			continue
-		}
-		first = fmt.Errorf("%w; %v", first, err)
-	}
-	return first
 }

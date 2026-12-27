@@ -3,11 +3,11 @@ package providers
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/auth"
-	"github.com/sipeed/picoclaw/pkg/config"
-	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
-	"github.com/sipeed/picoclaw/pkg/providers/httpapi"
-	oauthprovider "github.com/sipeed/picoclaw/pkg/providers/oauth"
+	"github.com/afjcjsbx/picoclaw/pkg/auth"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	anthropicmessages "github.com/afjcjsbx/picoclaw/pkg/providers/anthropic_messages"
+	cliprovider "github.com/afjcjsbx/picoclaw/pkg/providers/cli"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/openai_compat"
 )
 
 func TestCreateProviderReturnsHTTPProviderForOpenRouter(t *testing.T) {
@@ -26,8 +26,8 @@ func TestCreateProviderReturnsHTTPProviderForOpenRouter(t *testing.T) {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	if _, ok := provider.(*httpapi.HTTPProvider); !ok {
-		t.Fatalf("provider type = %T, want *httpapi.HTTPProvider", provider)
+	if _, ok := provider.(*openai_compat.Provider); !ok {
+		t.Fatalf("provider type = %T, want *openai_compat.Provider", provider)
 	}
 }
 
@@ -47,8 +47,8 @@ func TestCreateProviderResolvesRawDefaultFromProviderTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
-	if _, ok := provider.(*httpapi.HTTPProvider); !ok {
-		t.Fatalf("provider type = %T, want *httpapi.HTTPProvider", provider)
+	if _, ok := provider.(*openai_compat.Provider); !ok {
+		t.Fatalf("provider type = %T, want *openai_compat.Provider", provider)
 	}
 	if modelID != "deepseek/deepseek-v3.2" {
 		t.Fatalf("model ID = %q, want %q", modelID, "deepseek/deepseek-v3.2")
@@ -258,8 +258,8 @@ func TestCreateProviderReturnsClaudeProviderForAnthropicOAuth(t *testing.T) {
 		t.Fatalf("CreateProvider() error = %v", err)
 	}
 
-	if _, ok := provider.(*oauthprovider.ClaudeProvider); !ok {
-		t.Fatalf("provider type = %T, want *oauthprovider.ClaudeProvider", provider)
+	if _, ok := provider.(*anthropicmessages.Provider); !ok {
+		t.Fatalf("provider type = %T, want *anthropicmessages.Provider", provider)
 	}
 	// TODO: Test custom APIBase when createClaudeAuthProvider supports it
 }

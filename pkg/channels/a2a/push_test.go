@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	proto "github.com/sipeed/picoclaw/pkg/a2a"
-	"github.com/sipeed/picoclaw/pkg/config"
+	proto "github.com/afjcjsbx/picoclaw/pkg/a2a"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 type hit struct {

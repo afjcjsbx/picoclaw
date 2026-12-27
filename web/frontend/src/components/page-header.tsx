@@ -20,7 +20,7 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "z-40 flex h-14 shrink-0 items-center gap-2 px-3 pt-2 sm:px-6",
+        "border-border z-40 flex h-14 shrink-0 items-center gap-2 border-b px-4 sm:px-6",
         className,
       )}
     >
@@ -32,9 +32,15 @@ export function PageHeader({
           <IconMenu2 />
         </SidebarTrigger>
         {title && (
-          <h2 className="text-foreground/90 min-w-0 truncate text-xl font-medium tracking-tight">
-            {title}
-          </h2>
+          <>
+            <span
+              aria-hidden="true"
+              className="bg-pc-orange size-1.5 shrink-0"
+            />
+            <h2 className="font-display text-foreground min-w-0 truncate text-[19px] font-medium tracking-[-0.02em]">
+              {title}
+            </h2>
+          </>
         )}
         {titleExtra}
       </div>

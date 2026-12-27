@@ -9,14 +9,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ToolEntry struct {
-	Tool   Tool
+	Tool   toolshared.Tool
 	IsCore bool
 	TTL    int
 }
@@ -53,7 +54,7 @@ func NewToolRegistry() *ToolRegistry {
 // Register it never replaces an existing tool. A filtered tool returns false.
 // storeEntryLocked stores an entry under name and applies the registry-wide
 // media store. Callers own the lock and decide the duplicate policy.
-func (r *ToolRegistry) storeEntryLocked(name string, tool Tool, isCore bool) {
+func (r *ToolRegistry) storeEntryLocked(name string, tool toolshared.Tool, isCore bool) {
 	r.tools[name] = &ToolEntry{Tool: tool, IsCore: isCore}
 	if aware, ok := tool.(mediaStoreAware); ok && r.mediaStore != nil {
 		aware.SetMediaStore(r.mediaStore)
@@ -61,7 +62,7 @@ func (r *ToolRegistry) storeEntryLocked(name string, tool Tool, isCore bool) {
 	r.version.Add(1)
 }
 
-func (r *ToolRegistry) RegisterUnique(tool Tool, hidden bool) (bool, error) {
+func (r *ToolRegistry) RegisterUnique(tool toolshared.Tool, hidden bool) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := tool.Name()
@@ -76,7 +77,7 @@ func (r *ToolRegistry) RegisterUnique(tool Tool, hidden bool) (bool, error) {
 }
 
 // UnregisterOwned removes only the exact tool instance originally registered.
-func (r *ToolRegistry) UnregisterOwned(tool Tool) {
+func (r *ToolRegistry) UnregisterOwned(tool toolshared.Tool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if entry, ok := r.tools[tool.Name()]; ok && entry.Tool == tool {
@@ -107,7 +108,7 @@ func (r *ToolRegistry) SetAllowlist(names []string) {
 	r.allowlist = allowlist
 }
 
-func (r *ToolRegistry) Register(tool Tool) {
+func (r *ToolRegistry) Register(tool toolshared.Tool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := tool.Name()
@@ -128,7 +129,7 @@ func (r *ToolRegistry) Register(tool Tool) {
 }
 
 // RegisterHidden saves hidden tools (visible only via TTL)
-func (r *ToolRegistry) RegisterHidden(tool Tool) {
+func (r *ToolRegistry) RegisterHidden(tool toolshared.Tool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := tool.Name()
@@ -179,62 +180,100 @@ func (r *ToolRegistry) SetMaxInlineResultRunes(limit int) {
 	r.maxInlineResultRunes = limit
 }
 
-// SpillLargeResult re-applies the large-result artifact spill to a result that a
-// hook may have produced or replaced after tool execution. Execution already
-// spills the original result, but an AfterTool (or hook-respond) result bypasses
-// that path; calling this keeps every code path bounded. It is a no-op when
-// spilling is disabled or the result is already a bounded preview.
-func (r *ToolRegistry) SpillLargeResult(result *ToolResult, toolName string) {
+// SpillLargeResultWithLimit re-applies the large-result artifact spill, with the
+// active model's per-result budget, to a result that a hook may have produced or
+// replaced after tool execution. Execution already spills the original result,
+// but an AfterTool (or hook-respond) result bypasses that path, and there is no
+// tool execution context to carry the budget; calling this keeps every code path
+// bounded. It is a no-op when spilling is disabled or the result is already a
+// bounded preview.
+func (r *ToolRegistry) SpillLargeResultWithLimit(
+	result *toolshared.ToolResult,
+	toolName string,
+	maxInlineResultRunes int,
+) {
 	if result == nil {
 		return
 	}
 	r.mu.RLock()
 	workspace := r.workspace
-	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes)
+	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, r.artifactPaging())
 }
 
-// PromoteTools atomically sets the TTL for multiple non-core tools.
-// This prevents a concurrent TickTTL from decrementing between promotions.
+// SpillLargeResultForcedWithLimit reduces a result that fits the per-result cap
+// to a bounded preview. The per-turn aggregate budget calls it on the largest
+// results first, so one tool-heavy turn cannot fill the context window; the
+// active model's per-result budget sizes the page guidance. It reports whether
+// the result was changed.
+func (r *ToolRegistry) SpillLargeResultForcedWithLimit(
+	result *toolshared.ToolResult,
+	toolName string,
+	maxInlineResultRunes int,
+) bool {
+	if result == nil {
+		return false
+	}
+	r.mu.RLock()
+	workspace := r.workspace
+	r.mu.RUnlock()
+	return persistLargeResultArtifactForced(
+		result, toolName, workspace,
+		largeResultPreviewHeadRunes+largeResultPreviewTailRunes,
+		maxInlineResultRunes,
+		r.artifactPaging(),
+	)
+}
+
+// artifactPaging reports how the model can page a spill artifact with the
+// read_file this registry exposes: by byte range, by the tool's own arguments
+// (line mode), or not at all when read_file is not available.
+func (r *ToolRegistry) artifactPaging() artifactPaging {
+	tool, ok := r.Get("read_file")
+	if !ok {
+		return pagingNone
+	}
+	if reader, ok := tool.(toolshared.ByteRangeReader); ok && reader.ReadsByteRange() {
+		return pagingBytes
+	}
+	return pagingTool
+}
+
+// PromoteTools is retained for API compatibility with the old TTL-based
+// discovery model. Deferred tools are no longer promoted into provider
+// definitions: they stay behind the stable tool_search/tool_describe/tool_call
+// bridge and are executed by exact name. Promoting now only records the legacy
+// TTL value.
+//
+// Deprecated: use tool_search + tool_describe + tool_call instead.
 func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	promoted := 0
 	for _, name := range names {
-		if entry, exists := r.tools[name]; exists {
-			if !entry.IsCore {
-				entry.TTL = ttl
-				promoted++
-			}
+		if entry, exists := r.tools[name]; exists && !entry.IsCore {
+			entry.TTL = ttl
+			promoted++
 		}
-	}
-	if promoted > 0 {
-		// TTL changes the visible tool set, so caches keyed by the registry
-		// version (provider defs, hidden-tool snapshot) must invalidate.
-		r.version.Add(1)
 	}
 	logger.DebugCF(
 		"tools",
-		"PromoteTools completed",
-		map[string]any{"requested": len(names), "promoted": promoted, "ttl": ttl},
+		"PromoteTools ignored for provider visibility",
+		map[string]any{"requested": len(names), "recorded": promoted, "ttl": ttl},
 	)
 }
 
-// TickTTL decreases TTL only for non-core tools
+// TickTTL is retained for API compatibility. The deferred tool set is now
+// stable across turns, so ticking it never changes provider definitions.
+//
+// Deprecated: use tool_search + tool_describe + tool_call instead.
 func (r *ToolRegistry) TickTTL() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	changed := false
 	for _, entry := range r.tools {
 		if !entry.IsCore && entry.TTL > 0 {
 			entry.TTL--
-			changed = true
 		}
-	}
-	if changed {
-		// A TTL reaching zero hides the tool; keep version-keyed caches in sync.
-		r.version.Add(1)
 	}
 }
 
@@ -247,11 +286,11 @@ func (r *ToolRegistry) toolAllowedLocked(name string) bool {
 	if r.allowlist == nil {
 		return true
 	}
-	if isToolDiscoveryToolName(name) {
+	if IsDiscoveryToolName(name) {
 		// Discovery tools are part of the MCP control plane: they must remain
 		// available whenever configured so deferred MCP tools can still be
-		// unlocked. Per-agent allowlists still apply to the hidden MCP tools
-		// themselves during RegisterHidden.
+		// discovered and invoked. Per-agent allowlists still apply to the hidden
+		// MCP tools themselves during RegisterHidden.
 		return true
 	}
 	_, ok := r.allowlist[strings.ToLower(strings.TrimSpace(name))]
@@ -301,21 +340,85 @@ func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	}
 }
 
-func (r *ToolRegistry) Get(name string) (Tool, bool) {
+// toolAccessMode selects which registered tools a lookup may return. Deferred
+// tools are invisible by default; exact-name access requires the tool's opt-in,
+// while the tool_call bridge uses deferred access.
+type toolAccessMode uint8
+
+const (
+	toolAccessDefault toolAccessMode = iota
+	toolAccessExactName
+	toolAccessDeferred
+)
+
+func (r *ToolRegistry) get(name string, access toolAccessMode) (toolshared.Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.tools[name]
-	if !ok {
+	if !ok || !r.toolAllowedLocked(name) {
 		return nil, false
 	}
-	// Hidden tools with expired TTL are not callable.
-	if !entry.IsCore && entry.TTL <= 0 {
+	if !entry.IsCore {
+		switch access {
+		case toolAccessDeferred:
+			return entry.Tool, true
+		case toolAccessExactName:
+			executor, ok := entry.Tool.(toolshared.ExactNameExecutor)
+			if !ok || !executor.AllowExactNameExecution() {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	return entry.Tool, true
+}
+
+func (r *ToolRegistry) Get(name string) (toolshared.Tool, bool) {
+	return r.get(name, toolAccessDefault)
+}
+
+// GetDeferred returns a registered non-core tool by exact name. It deliberately
+// ignores the legacy TTL: deferred tools are always reachable through the
+// tool_call bridge, even though their schema is never exposed in provider
+// definitions.
+func (r *ToolRegistry) GetDeferred(name string) (toolshared.Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, ok := r.tools[name]
+	if !ok || entry.IsCore || !r.toolAllowedLocked(name) {
 		return nil, false
 	}
 	return entry.Tool, true
 }
 
-func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string]any) *ToolResult {
+// DeferredToolSchema returns the JSON parameter schema of a registered deferred
+// tool, or false when the name is not a deferred tool in this registry. This is
+// what tool_search and tool_describe return to the model as a tool result
+// instead of mutating provider tool definitions.
+func (r *ToolRegistry) DeferredToolSchema(name string) (map[string]any, bool) {
+	r.mu.RLock()
+	entry, ok := r.tools[name]
+	if !ok || entry.IsCore || !r.toolAllowedLocked(name) {
+		r.mu.RUnlock()
+		return nil, false
+	}
+	tool := entry.Tool
+	r.mu.RUnlock()
+
+	schema := toolshared.ToolToSchema(tool)
+	fn, ok := schema["function"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	params, ok := fn["parameters"].(map[string]any)
+	if !ok || len(params) == 0 {
+		return toolshared.EmptyObjectSchema(), true
+	}
+	return params, true
+}
+
+func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string]any) *toolshared.ToolResult {
 	return r.ExecuteWithContext(ctx, name, args, "", "", nil)
 }
 
@@ -329,8 +432,49 @@ func (r *ToolRegistry) ExecuteWithContext(
 	name string,
 	args map[string]any,
 	channel, chatID string,
-	asyncCallback AsyncCallback,
-) *ToolResult {
+	asyncCallback toolshared.AsyncCallback,
+) *toolshared.ToolResult {
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessDefault)
+}
+
+// ExecuteAuthorizedWithContext executes a tool after the caller has applied
+// turn-level policy and approval hooks. Unlike ExecuteWithContext, it permits
+// an exact-name call to a registered hidden tool that opts into exact-name
+// execution. It does not promote the tool or expose its schema.
+func (r *ToolRegistry) ExecuteAuthorizedWithContext(
+	ctx context.Context,
+	name string,
+	args map[string]any,
+	channel, chatID string,
+	asyncCallback toolshared.AsyncCallback,
+) *toolshared.ToolResult {
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessExactName)
+}
+
+// ExecuteDeferredWithContext executes a deferred (non-core) tool by exact name.
+// It is the execution path behind the stable tool_call bridge: the model has
+// already seen the tool's schema in a tool_search or tool_describe result, but
+// the schema was never added to the provider tool list. Authorization and
+// argument validation happen before this call, exactly as for a directly
+// listed tool.
+func (r *ToolRegistry) ExecuteDeferredWithContext(
+	ctx context.Context,
+	name string,
+	args map[string]any,
+	channel, chatID string,
+	asyncCallback toolshared.AsyncCallback,
+) *toolshared.ToolResult {
+	return r.executeWithContext(ctx, name, args, channel, chatID, asyncCallback, toolAccessDeferred)
+}
+
+func (r *ToolRegistry) executeWithContext(
+	ctx context.Context,
+	name string,
+	args map[string]any,
+	channel, chatID string,
+	asyncCallback toolshared.AsyncCallback,
+	access toolAccessMode,
+) *toolshared.ToolResult {
 	logger.InfoCF("tool", "Tool execution started",
 		map[string]any{
 			"tool":      name,
@@ -338,32 +482,40 @@ func (r *ToolRegistry) ExecuteWithContext(
 			"arg_count": len(args),
 		})
 
-	tool, ok := r.Get(name)
+	tool, ok := r.get(name, access)
 	if !ok {
 		logger.ErrorCF("tool", "Tool not found",
 			map[string]any{
 				"tool": name,
 			})
-		return ErrorResult(
+		return toolshared.ErrorResult(
 			fmt.Sprintf("tool %q not found", name),
 		).WithError(fmt.Errorf("tool not found"))
 	}
 
 	// Validate arguments against the tool's declared schema.
-	if err := validateToolArgs(tool.Parameters(), args); err != nil {
+	schema := tool.Parameters()
+	if err := validateToolArgs(schema, args); err != nil {
 		logger.WarnCF("tool", "Tool argument validation failed",
 			map[string]any{"tool": name, "error": err.Error()})
-		return ErrorResult(fmt.Sprintf("invalid arguments for tool %q: %s", name, err)).
+		msg := fmt.Sprintf("invalid arguments for tool %q: %s", name, err)
+		if accepted := acceptedArgNames(schema); len(accepted) > 0 {
+			msg += fmt.Sprintf(" (accepted: %s)", strings.Join(accepted, ", "))
+		}
+		if _, deferred := r.GetDeferred(name); deferred {
+			msg += fmt.Sprintf("; call %s to load the full parameter schema", ToolDescribeName)
+		}
+		return toolshared.ErrorResult(msg).
 			WithError(fmt.Errorf("argument validation failed: %w", err))
 	}
 
 	// Inject channel/chatID into ctx so tools read them via ToolChannel(ctx)/ToolChatID(ctx).
 	// Always inject — tools validate what they require.
-	ctx = WithToolContext(ctx, channel, chatID)
+	ctx = toolshared.WithToolContext(ctx, channel, chatID)
 
 	// If tool implements AsyncExecutor and callback is provided, use ExecuteAsync.
 	// The callback is a call parameter, not mutable state on the tool instance.
-	var result *ToolResult
+	var result *toolshared.ToolResult
 	start := time.Now()
 
 	// Use recover to catch any panics during tool execution
@@ -378,7 +530,7 @@ func (r *ToolRegistry) ExecuteWithContext(
 						"tool":  name,
 						"panic": fmt.Sprintf("%v", re),
 					})
-				result = &ToolResult{
+				result = &toolshared.ToolResult{
 					ForLLM:  errMsg,
 					ForUser: errMsg,
 					IsError: true,
@@ -387,10 +539,10 @@ func (r *ToolRegistry) ExecuteWithContext(
 			}
 		}()
 
-		if asyncExec, ok := tool.(AsyncExecutor); ok {
+		if asyncExec, ok := tool.(toolshared.AsyncExecutor); ok {
 			cb := asyncCallback
 			if cb == nil {
-				cb = func(context.Context, *ToolResult) {}
+				cb = func(context.Context, *toolshared.ToolResult) {}
 			}
 			logger.DebugCF("tool", "Executing async tool via ExecuteAsync",
 				map[string]any{
@@ -404,7 +556,7 @@ func (r *ToolRegistry) ExecuteWithContext(
 
 	// Handle nil result (should not happen, but defensive)
 	if result == nil {
-		result = &ToolResult{
+		result = &toolshared.ToolResult{
 			ForLLM:  fmt.Sprintf("Tool '%s' returned nil result unexpectedly", name),
 			ForUser: fmt.Sprintf("Tool '%s' returned nil result unexpectedly", name),
 			IsError: true,
@@ -420,7 +572,15 @@ func (r *ToolRegistry) ExecuteWithContext(
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
 	r.mu.RUnlock()
-	result = normalizeToolResult(result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes)
+	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
+		// The agent pipeline resolves the budget from the model serving this
+		// turn. It overrides the registry default so a fallback or the routing
+		// light model does not inherit the primary model's larger window.
+		maxInlineResultRunes = limit
+	}
+	result = normalizeToolResult(
+		result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes, r.artifactPaging(),
+	)
 
 	duration := time.Since(start)
 
@@ -461,24 +621,6 @@ func (r *ToolRegistry) sortedToolNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-func (r *ToolRegistry) GetDefinitions() []map[string]any {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	sorted := r.sortedToolNames()
-	definitions := make([]map[string]any, 0, len(sorted))
-	for _, name := range sorted {
-		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
-			continue
-		}
-
-		definitions = append(definitions, ToolToSchema(r.tools[name].Tool))
-	}
-	return definitions
 }
 
 // ToProviderDefs converts tool definitions to provider-compatible format.
@@ -526,11 +668,16 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 	for _, name := range sorted {
 		entry := r.tools[name]
 
-		if !entry.IsCore && entry.TTL <= 0 {
+		// Deferred tools never enter the provider tool list. They are discovered
+		// through tool_search/tool_describe and executed through tool_call (or by
+		// exact name when a provider supports undeclared calls). Keeping them out
+		// of this array makes the model-facing tools prefix stable across
+		// discovery.
+		if !entry.IsCore {
 			continue
 		}
 
-		schema := ToolToSchema(entry.Tool)
+		schema := toolshared.ToolToSchema(entry.Tool)
 
 		// Safely extract nested values with type checks
 		fn, ok := schema["function"].(map[string]any)
@@ -558,13 +705,13 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 	return definitions
 }
 
-func promptMetadataForTool(tool Tool) PromptMetadata {
-	metadata := PromptMetadata{
-		Layer:  ToolPromptLayerCapability,
-		Slot:   ToolPromptSlotTooling,
-		Source: ToolPromptSourceRegistry,
+func promptMetadataForTool(tool toolshared.Tool) toolshared.PromptMetadata {
+	metadata := toolshared.PromptMetadata{
+		Layer:  toolshared.ToolPromptLayerCapability,
+		Slot:   toolshared.ToolPromptSlotTooling,
+		Source: toolshared.ToolPromptSourceRegistry,
 	}
-	if provider, ok := tool.(PromptMetadataProvider); ok {
+	if provider, ok := tool.(toolshared.PromptMetadataProvider); ok {
 		provided := provider.PromptMetadata()
 		if provided.Layer != "" {
 			metadata.Layer = provided.Layer
@@ -630,27 +777,4 @@ func (r *ToolRegistry) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.tools)
-}
-
-// GetSummaries returns human-readable summaries of all registered tools.
-// Returns a slice of "name - description" strings.
-func (r *ToolRegistry) GetSummaries() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	sorted := r.sortedToolNames()
-	summaries := make([]string, 0, len(sorted))
-	for _, name := range sorted {
-		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
-			continue
-		}
-
-		summaries = append(
-			summaries,
-			fmt.Sprintf("- `%s` - %s", entry.Tool.Name(), entry.Tool.Description()),
-		)
-	}
-	return summaries
 }

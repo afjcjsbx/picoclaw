@@ -41,11 +41,11 @@ import { cn } from "@/lib/utils"
 function statusColor(status?: string) {
   switch (status) {
     case "ok":
-      return "bg-emerald-500"
+      return "bg-[#3aa475]"
     case "error":
       return "bg-destructive"
     case "skipped":
-      return "bg-amber-500"
+      return "bg-pc-yellow"
     default:
       return "bg-muted-foreground/40"
   }
@@ -93,12 +93,12 @@ function StatCard({
   return (
     <Card className="shadow-none">
       <CardContent className="flex items-center gap-3 py-4">
-        <div className="bg-muted/60 text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-xl">
+        <div className="border-border bg-surface text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-lg border">
           <Icon className="size-4.5" />
         </div>
         <div className="min-w-0">
           <p className="text-muted-foreground truncate text-[12px]">{label}</p>
-          <p className="text-foreground/90 text-lg font-semibold tracking-tight">
+          <p className="text-foreground/90 text-lg font-medium tracking-tight">
             {value}
           </p>
         </div>
@@ -192,12 +192,12 @@ function CronJobCard({
       <CardContent className="space-y-4 py-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex min-w-0 items-start gap-3">
-            <div className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-xl">
+            <div className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg">
               <IconClock className="size-5" />
             </div>
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-base font-semibold tracking-tight">
+                <h2 className="truncate text-base font-medium tracking-tight">
                   {job.name}
                 </h2>
                 <Badge variant={job.enabled ? "secondary" : "outline"}>
@@ -313,8 +313,8 @@ function CronJobCard({
             ) : null}
           </div>
 
-          <div className="border-border/60 rounded-xl border">
-            <div className="border-border/50 flex items-center justify-between border-b px-3 py-2">
+          <div className="border-border rounded-lg border">
+            <div className="border-border flex items-center justify-between border-b px-3 py-2">
               <h3 className="flex items-center gap-1.5 text-sm font-medium">
                 <IconHistory className="size-4" />
                 {t("pages.agent.cron.history")}
@@ -438,7 +438,7 @@ export function CronPage() {
       <div className="flex-1 overflow-auto px-6 py-6 pb-20">
         <div className="animate-in fade-in mx-auto w-full max-w-6xl space-y-8 pt-2 duration-300">
           <div className="max-w-2xl space-y-2">
-            <h1 className="text-foreground/90 text-2xl font-semibold tracking-tight">
+            <h1 className="font-display text-foreground text-2xl font-medium tracking-[-0.025em]">
               {t("pages.agent.cron.title")}
             </h1>
             <p className="text-muted-foreground/80 text-[14px] leading-relaxed">
@@ -490,7 +490,7 @@ export function CronPage() {
               {jobs.length === 0 ? (
                 <Card className="shadow-none">
                   <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
-                    <div className="bg-muted/60 text-muted-foreground flex size-12 items-center justify-center rounded-2xl">
+                    <div className="border-border bg-surface text-muted-foreground flex size-12 items-center justify-center rounded-lg border">
                       <IconClock className="size-6" />
                     </div>
                     <p className="font-medium">{t("pages.agent.cron.empty")}</p>

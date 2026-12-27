@@ -7,11 +7,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/media"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 type ToolResult = toolshared.ToolResult
+
+// jsonEscapingNote is the shared JSON escaping reminder for model-facing file tool prompts.
+const jsonEscapingNote = "JSON escaping: \\n newline, \\\\n literal backslash-n."
 
 // requirePath reads the mandatory "path" argument of a media tool.
 func requirePath(args map[string]any) (string, *ToolResult) {
@@ -111,9 +114,11 @@ func SilentResult(forLLM string) *ToolResult {
 }
 
 // DiffResult renders an edit diff and scrubs credentials from the context
-// lines the model sees. The user preview keeps the raw diff.
-func DiffResult(path string, before, after []byte) *ToolResult {
-	return toolshared.DiffResultWithContextRedactor(path, before, after, redactSecrets)
+// lines the model sees. The user preview keeps the raw diff. The model-facing
+// diff is cut to fit the per-result budget the call carries, when it has one.
+func DiffResult(ctx context.Context, path string, before, after []byte) *ToolResult {
+	budget, _ := toolshared.ToolResultBudgetFromContext(ctx)
+	return toolshared.DiffResultWithBudget(path, before, after, redactSecrets, budget)
 }
 
 func MediaResult(forLLM string, mediaRefs []string) *ToolResult {

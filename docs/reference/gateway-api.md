@@ -10,6 +10,16 @@ PicoClaw exposes two HTTP servers:
 
 There are no generic REST chat endpoints — chat traffic uses the Pico protocol described below.
 
+## Private local transport / 本机私有传输
+
+Run `picoclaw gateway --ipc` to serve the gateway over a local socket or pipe. Start the bundled launcher with the same OS account and PicoClaw home. It reads the PID record to discover the transport and keeps its normal browser URL. Keep the usual TCP mode for deployments that need inbound requests from other machines.
+
+On Linux the socket is placed in a per-user directory with mode 0700 and the socket has mode 0600. On Windows the endpoint is a local named pipe restricted to the current user. Clients check the owner of the connected pipe. Protected routes still require the gateway bearer token.
+
+启动 `picoclaw gateway --ipc` 后，网关使用本机套接字或命名管道。同一系统用户下的启动器根据同一数据目录内的 PID 记录发现网关，浏览器继续使用原来的面板地址。需要接收其他机器入站请求的部署可沿用默认 TCP 模式。
+
+Linux 使用权限为 0700 的用户目录，套接字权限为 0600。Windows 只向当前用户开放本机命名管道，客户端在已连接的句柄上核对所有者。管理接口继续校验网关令牌。
+
 ## Gateway Endpoints
 
 | Method | Path | Purpose | Auth |
@@ -34,6 +44,7 @@ Notes:
 `/pico/ws` is the JSON protocol used by the Web UI chat, the `pico` channel clients, and channel proxies. When the `pico` channel is enabled:
 
 - **Authentication**: `Authorization: Bearer <pico-token>`, or `Sec-WebSocket-Protocol: token.<token>` (echoed back on upgrade), or `?token=` only when `allow_token_query` is enabled.
+- **Browser origins**: browser WebSocket handshakes include an `Origin` header and are accepted only when it matches an entry in the `pico` channel's `allow_origins` setting (or when `allow_origins` contains `*`). With `allow_origins` empty, browser origins are denied; non-browser clients that omit `Origin` remain accepted when authenticated.
 - **Session**: pass `?session_id=<id>` on the URL to continue an existing session; otherwise the server generates one. The channel treats the conversation as `pico:<sessionID>`.
 - **All-session observer**: pass `?all_sessions=1` to open a read-only observer connection that receives lightweight `session.activity` events for every session. Observer connections do not receive message content and reject `message.send`/`media.send` frames.
 - **Limits**: the endpoint returns 503 when the channel is not running or the connection limit (`max_connections`, default 100) is exceeded.
@@ -53,9 +64,9 @@ Every frame is a JSON envelope:
 | Direction | `type` values |
 | --- | --- |
 | Client → server | `message.send`, `media.send`, `ping` |
-| Server → client | `message.create`, `message.update`, `message.delete`, `media.create`, `typing.start`, `typing.stop`, `session.activity`, `error`, `pong` |
+| Server → client | `message.create`, `message.update`, `message.delete`, `media.create`, `typing.start`, `typing.stop`, `session.compaction`, `context.usage`, `session.activity`, `error`, `pong` |
 
-Payload keys of interest: `content`, `message_id`, `kind` (`thought`, `tool_calls`, `tool_feedback`), `tool_calls`, `model_name`, `usage`, `final`, and the legacy `thought` boolean. `session.activity` events carry the originating `session_id` and an `event` payload equal to the underlying event type (for example, `typing.start` or `message.create`). The activity payload includes `final: true` when the underlying message is the turn's final response; observers use that flag to set unread state only after a completed answer, while non-final message activity and `typing.start` indicate a running turn. Observers never receive message content.
+Payload keys of interest: `content`, `message_id`, `kind` (`thought`, `tool_calls`, `tool_result`, `tool_feedback`, `approval`, `approval_notice`, `model_failover`), `tool_calls`, `tool_call_id`, `model_name`, `usage`, `final`, and the legacy `thought` boolean. `typing.start` events carry `started_at` (epoch milliseconds) so clients can render an accurate elapsed time. When a client connects while a turn is already running, the server replays the active `typing.start` state with `started_at`; all-session observers receive the equivalent `session.activity` snapshot. `session.compaction` carries `phase: "running"` while the agent is summarizing older context, `phase: "completed"` when a compaction changed the stored context, and `phase: "idle"` when a compaction attempt produced no summary; clients use it to render an in-conversation compaction indicator. `context.usage` is an ephemeral per-session snapshot, sent before each LLM call during a turn, whose `context_usage` payload has the same shape as the one attached to final messages (`used_tokens`, `total_tokens`, `history_tokens`, `compress_at_tokens`, `summarize_at_tokens`, `used_percent`); clients use it to refresh the composer context ring while the turn grows. It is delivered only to the session connection and does not emit `session.activity`. `session.activity` events carry the originating `session_id` and an `event` payload equal to the underlying event type (for example, `typing.start` or `message.create`). The activity payload includes `final: true` when the underlying message is the turn's final response; observers use that flag to set unread state only after a completed answer, while non-final message activity and `typing.start` indicate a running turn. Tool call and tool result card updates are delivered only to their session connection and do not emit `session.activity` events. While a foreground `exec` command is running, the server pushes repeated `tool_result` messages for the same `tool_call_id` (throttled to four per second and deduplicated); clients replace the call's output each time, and the final `tool_result` replaces it with the complete bounded result. Observers never receive message content.
 
 ## Launcher API
 

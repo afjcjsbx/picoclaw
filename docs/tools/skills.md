@@ -58,8 +58,6 @@ them through `PICOCLAW_SKILLS_REGISTRIES_CLAWHUB_AUTH_TOKEN` and
 | Config                    | Type | Default | Description                                |
 |---------------------------|------|---------|--------------------------------------------|
 | `max_concurrent_searches` | int  | 2       | Max concurrent skill search requests       |
-| `search_cache.max_size`   | int  | 50      | Max cached search results                  |
-| `search_cache.ttl_seconds`| int  | 300     | Cache TTL in seconds                       |
 
 ## Configuration Example
 
@@ -86,11 +84,7 @@ them through `PICOCLAW_SKILLS_REGISTRIES_CLAWHUB_AUTH_TOKEN` and
           "proxy": ""
         }
       },
-      "max_concurrent_searches": 2,
-      "search_cache": {
-        "max_size": 50,
-        "ttl_seconds": 300
-      }
+      "max_concurrent_searches": 2
     }
   }
 }

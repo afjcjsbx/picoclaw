@@ -74,11 +74,11 @@ export function DetailSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col gap-0 p-0 shadow-2xl data-[side=right]:!w-full data-[side=right]:sm:!w-[720px] data-[side=right]:sm:!max-w-[720px]"
+        className="flex w-full flex-col gap-0 p-0 data-[side=right]:!w-full data-[side=right]:sm:!w-[720px] data-[side=right]:sm:!max-w-[720px]"
       >
-        <SheetHeader className="bg-muted/10 border-b px-6 py-6">
+        <SheetHeader className="bg-surface border-border border-b px-6 py-6">
           <div className="flex items-center gap-3">
-            <div className="bg-primary/10 string-1 ring-primary/20 text-primary flex size-10 items-center justify-center rounded-xl">
+            <div className="bg-pc-orange/10 border-border text-brand flex size-10 items-center justify-center rounded-lg border">
               {activeSkillDetail?.origin_kind === "builtin" ? (
                 <IconSparkles className="size-5" />
               ) : activeSkillOrigin === "plugin" ? (
@@ -90,7 +90,7 @@ export function DetailSheet({
               )}
             </div>
             <div className="min-w-0 flex-1 space-y-1 text-left">
-              <SheetTitle className="truncate text-xl font-bold tracking-tight">
+              <SheetTitle className="truncate text-xl font-medium tracking-tight">
                 {activeSkillDetail?.name ||
                   t("pages.agent.skills.viewer_title")}
               </SheetTitle>
@@ -106,11 +106,11 @@ export function DetailSheet({
           {isLoading ? (
             <div className="space-y-6">
               <Skeleton className="h-6 w-48" />
-              <Skeleton className="h-24 w-full rounded-xl" />
-              <Skeleton className="h-[400px] w-full rounded-xl" />
+              <Skeleton className="h-24 w-full rounded-lg" />
+              <Skeleton className="h-[400px] w-full rounded-lg" />
             </div>
           ) : error ? (
-            <div className="text-destructive border-destructive/20 bg-destructive/5 flex h-40 flex-col items-center justify-center gap-3 rounded-xl border">
+            <div className="text-destructive border-destructive/20 bg-destructive/5 flex h-40 flex-col items-center justify-center gap-3 rounded-lg border">
               <IconX className="size-6 opacity-80" />
               <span className="text-sm font-medium">
                 {t("pages.agent.skills.load_detail_error")}
@@ -120,7 +120,7 @@ export function DetailSheet({
             <div className="space-y-6">
               {activeSkillOrigin === "third_party" ||
               activeSkillOrigin === "plugin" ? (
-                <div className="border-border/40 bg-card/40 space-y-4 rounded-xl border p-4 shadow-sm">
+                <div className="border-border bg-card/40 space-y-4 rounded-lg border p-4">
                   <div className="flex flex-wrap items-center gap-2 px-1">
                     <OriginBadge
                       origin={activeSkillOrigin}
@@ -155,7 +155,7 @@ export function DetailSheet({
                             href={selectedSkillDetail.registry_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="text-primary hover:text-primary/80 inline break-all underline-offset-4 hover:underline"
+                            className="text-brand hover:text-brand-hover inline break-all underline-offset-4 hover:underline"
                           >
                             {selectedSkillDetail.registry_url}
                           </a>
@@ -167,7 +167,7 @@ export function DetailSheet({
                 </div>
               ) : null}
 
-              <div className="border-border/70 bg-muted/20 inline-flex rounded-lg border p-1 shadow-sm">
+              <div className="border-border bg-surface inline-flex rounded-lg border p-1">
                 {DETAIL_VIEWS.map((view) => (
                   <button
                     key={view}
@@ -175,7 +175,7 @@ export function DetailSheet({
                     className={cn(
                       "rounded-md px-4 py-1.5 text-xs font-medium transition-all duration-200",
                       detailView === view
-                        ? "bg-background text-foreground ring-border/30 shadow-[0_1px_3px_rgba(0,0,0,0.1)] ring-1"
+                        ? "bg-accent text-foreground"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted/50",
                     )}
                     onClick={() => onDetailViewChange(view)}
@@ -186,7 +186,7 @@ export function DetailSheet({
               </div>
 
               {detailView === "preview" ? (
-                <div className="prose prose-zinc dark:prose-invert prose-sm sm:prose-base prose-pre:rounded-xl prose-pre:border prose-pre:border-border/40 prose-pre:bg-zinc-100 prose-pre:p-0 prose-pre:shadow-sm dark:prose-pre:bg-zinc-950/90 prose-headings:tracking-tight prose-a:text-primary prose-a:no-underline hover:prose-a:underline max-w-none">
+                <div className="prose dark:prose-invert prose-sm sm:prose-base prose-pre:rounded-lg prose-pre:border prose-pre:border-[#2a2a33] prose-pre:bg-[#101013] prose-pre:p-0 prose-headings:tracking-tight prose-a:text-brand prose-a:no-underline hover:prose-a:underline max-w-none">
                   <ReactMarkdown
                     remarkPlugins={[remarkGfm]}
                     rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeHighlight]}
@@ -258,8 +258,8 @@ function MetadataItem({
   mono?: boolean
 }) {
   return (
-    <div className="border-border/70 bg-muted/20 rounded-xl border px-4 py-3">
-      <div className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+    <div className="border-border bg-surface rounded-lg border px-4 py-3">
+      <div className="text-muted-foreground font-label text-[10px] font-medium tracking-[0.08em] uppercase">
         {label}
       </div>
       <div

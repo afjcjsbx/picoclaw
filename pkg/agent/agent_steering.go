@@ -4,9 +4,13 @@ package agent
 
 import (
 	"context"
+	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
 func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMessage) {
@@ -14,18 +18,34 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 		defer al.channelManager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
 
-	response, err := al.processMessage(ctx, msg)
+	response, outcome, err := al.processMessageWithOutcome(ctx, msg)
 	al.publishResponseOrError(ctx, &msg.Context, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
+	if err == nil && outcome.ranLLM {
+		al.afterGoalTurn(outcome, response)
+	}
 }
 
 func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage) {
+	if initialMsg.GoalContinuation && !al.goalContinuationValid(initialMsg) {
+		return
+	}
+	if initialMsg.Channel == "system" {
+		al.runSystemTurn(ctx, initialMsg)
+		return
+	}
+
 	// Process the initial message
-	response, err := al.processMessage(ctx, initialMsg)
+	response, outcome, err := al.processMessageWithOutcome(ctx, initialMsg)
 	if err != nil {
 		if !al.maybePublishError(ctx, initialMsg.Channel, initialMsg.ChatID, initialMsg.SessionKey, err) {
 			return // context canceled
 		}
 		response = ""
+	}
+	if outcome.ranLLM && al.goals != nil {
+		// A real LLM turn supersedes any older continuation deferred while the
+		// session was busy; this turn's own post-turn hook will decide.
+		al.goals.clearDeferred(outcome.sessionKey)
 	}
 	finalResponse := response
 
@@ -82,6 +102,44 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 			}, finalResponse)
 		}
 	}
+	if outcome.ranLLM {
+		// Run the goal judge after the terminal response has been handed to
+		// the bus so status notices never precede the visible answer.
+		al.afterGoalTurn(outcome, finalResponse)
+	}
+}
+
+// runSystemTurn runs the follow-up turn of a background completion. The turn
+// publishes its own reply, so only steering queued behind it is left to
+// answer; it would otherwise wait for the next inbound message.
+func (al *AgentLoop) runSystemTurn(ctx context.Context, msg bus.InboundMessage) {
+	al.processMessageSync(ctx, msg)
+
+	channel, chatID := systemOrigin(msg.ChatID)
+	if constants.IsInternalChannel(channel) {
+		return
+	}
+	target := &continuationTarget{
+		SessionKey: strings.TrimSpace(msg.SessionKey),
+		Channel:    channel,
+		ChatID:     chatID,
+	}
+	continued, err := al.drainQueuedSteeringContinuations(ctx, target)
+	if err != nil {
+		logger.WarnCF("agent", "Failed to continue queued steering",
+			map[string]any{"channel": channel, "chat_id": chatID, "error": err.Error()})
+		return
+	}
+	al.PublishResponseForInbound(ctx, nil, channel, chatID, target.SessionKey, continued)
+}
+
+// enqueueSystemSteering queues a system notice for the turn already running on
+// the session. Failures are logged by the queue.
+func (al *AgentLoop) enqueueSystemSteering(msg bus.InboundMessage, sessionKey, agentID string) {
+	_ = al.enqueueSteeringMessage(sessionKey, agentID, providers.Message{
+		Role:    "user",
+		Content: systemMessageText(msg),
+	})
 }
 
 func (al *AgentLoop) drainQueuedSteeringContinuations(
@@ -121,6 +179,12 @@ func (al *AgentLoop) drainQueuedSteeringContinuations(
 
 func (al *AgentLoop) resolveSteeringTarget(msg bus.InboundMessage) (string, string, bool) {
 	if msg.Channel == "system" {
+		// A notice tied to a conversation (a finished background command)
+		// joins that session like a user message. Producers without one
+		// (heartbeat, cron) run inline.
+		if key := strings.TrimSpace(msg.SessionKey); session.IsExplicitSessionKey(key) {
+			return key, msg.AgentID, true
+		}
 		return "", "", false
 	}
 

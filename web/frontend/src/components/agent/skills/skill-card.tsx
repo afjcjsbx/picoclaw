@@ -22,24 +22,24 @@ export function SkillCard({ skill, onView, onDelete }: SkillCardProps) {
 
   return (
     <Card
-      className="group border-border/40 bg-card/40 hover:bg-card hover:border-border/80 relative overflow-hidden transition-all hover:shadow-md"
+      className="group border-border bg-card hover:border-border-strong relative overflow-hidden transition-colors"
       size="sm"
     >
-      <div className="via-primary/10 absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-transparent to-transparent opacity-0 transition-opacity duration-500 group-hover:opacity-100" />
+      <div className="from-pc-orange/30 via-pc-orange to-pc-tangerine absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <CardTitle className="text-base font-semibold tracking-tight">
+              <CardTitle className="text-base font-medium tracking-[-0.015em]">
                 {skill.name}
               </CardTitle>
               {skill.registry_name ? (
-                <span className="bg-muted/60 text-muted-foreground ring-border/50 inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase ring-1 ring-inset">
+                <span className="border-border bg-surface text-muted-foreground font-label inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wider uppercase">
                   {skill.registry_name}
                 </span>
               ) : null}
               {skill.plugin_id ? (
-                <span className="inline-flex items-center rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-violet-700 uppercase ring-1 ring-violet-200 ring-inset">
+                <span className="border-border bg-surface text-brand font-label inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium tracking-wider uppercase">
                   {t("pages.agent.skills.plugin_badge", {
                     id: skill.plugin_id,
                   })}
@@ -80,7 +80,7 @@ export function SkillCard({ skill, onView, onDelete }: SkillCardProps) {
             href={skill.registry_url}
             target="_blank"
             rel="noreferrer"
-            className="text-primary/80 hover:text-primary inline-flex items-center text-xs transition-colors hover:underline hover:underline-offset-4"
+            className="text-brand hover:text-brand-hover inline-flex items-center text-xs transition-colors hover:underline hover:underline-offset-4"
           >
             {skill.registry_url}
           </a>

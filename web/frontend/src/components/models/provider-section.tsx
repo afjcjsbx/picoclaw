@@ -44,14 +44,14 @@ export function ProviderSection({
         className="mb-3 grid w-full grid-cols-[1fr_auto_1fr_auto] items-center gap-2 px-1 py-1.5 text-left"
         aria-expanded={open}
       >
-        <div className="border-border/40 border-t" />
-        <span className="text-foreground/80 text-center text-xs font-semibold tracking-wide uppercase">
+        <div className="border-border border-t" />
+        <span className="text-muted-foreground font-label text-center text-[10px] font-medium tracking-[0.08em] uppercase">
           <span className="bg-background inline-flex items-center gap-1.5 px-2">
             <ProviderIcon provider={provider} />
             {provider.label}
           </span>
         </span>
-        <div className="border-border/40 border-t" />
+        <div className="border-border border-t" />
         <span className="flex justify-end">
           <IconChevronDown
             className={[

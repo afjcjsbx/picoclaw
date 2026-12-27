@@ -502,11 +502,11 @@ Representative `kind` values by family:
 
 | Family | Example kinds |
 |--------|---------------|
-| `agent.*` | `agent.turn.start`, `agent.turn.end`, `agent.llm.request`, `agent.llm.response`, `agent.llm.delta`, `agent.llm.retry`, `agent.tool.exec_start`, `agent.tool.exec_end`, `agent.tool.exec_skipped`, `agent.steering.injected`, `agent.follow_up.queued`, `agent.interrupt.received`, `agent.context.compress`, `agent.session.summarize`, `agent.subturn.spawn`, `agent.subturn.end`, `agent.subturn.result_delivered`, `agent.subturn.orphan`, `agent.error` |
-| `channel.*` | `channel.lifecycle.started`, `channel.lifecycle.stopped`, `channel.message.outbound_sent`, `channel.message.outbound_failed`, `channel.rate_limited` |
+| `agent.*` | `agent.turn.start`, `agent.turn.end`, `agent.llm.request`, `agent.llm.response`, `agent.llm.delta`, `agent.llm.retry`, `agent.tool.exec_start`, `agent.tool.exec_end`, `agent.tool.exec_skipped`, `agent.steering.injected`, `agent.follow_up.queued`, `agent.interrupt.received`, `agent.context.compress`, `agent.session.summarize`, `agent.subturn.spawn`, `agent.subturn.end`, `agent.subturn.result_delivered`, `agent.subturn.orphan`, `agent.error`, `agent.token_budget_exceeded` |
+| `channel.*` | `channel.lifecycle.started`, `channel.lifecycle.stopped`, `channel.message.outbound_sent`, `channel.message.outbound_failed`, `channel.rate_limited`, `channel.inbound_rate_limited` |
 | `bus.*` | `bus.publish.failed`, `bus.message.dropped`, `bus.close.started`, `bus.close.completed` |
 | `gateway.*` | `gateway.start`, `gateway.ready`, `gateway.shutdown`, `gateway.reload.started`, `gateway.reload.completed`, `gateway.reload.failed` |
-| `mcp.*` | `mcp.server.connected`, `mcp.server.connecting`, `mcp.server.failed`, `mcp.tool.discovered`, `mcp.tool.call.start`, `mcp.tool.call.end` |
+| `mcp.*` | `mcp.server.connected`, `mcp.server.connecting`, `mcp.server.failed`, `mcp.server.idle`, `mcp.tool.discovered`, `mcp.tool.call.start`, `mcp.tool.call.end` |
 
 Setting `observe` to `["*"]` or `["all"]` (or the empty string `[""]`) subscribes to
 every runtime event kind. This is equivalent to listing every kind individually and

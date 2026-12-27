@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func TestMessageTool_Execute_Success(t *testing.T) {
@@ -29,14 +31,15 @@ func TestMessageTool_Execute_Success(t *testing.T) {
 		if len(mediaParts) != 0 {
 			t.Fatalf("expected no media parts, got %d", len(mediaParts))
 		}
-		if ToolAgentID(ctx) != "" || ToolSessionKey(ctx) != "" || ToolSessionScope(ctx) != nil {
+		if toolshared.ToolAgentID(ctx) != "" || toolshared.ToolSessionKey(ctx) != "" ||
+			toolshared.ToolSessionScope(ctx) != nil {
 			t.Fatalf("expected empty turn metadata in basic context, got agent=%q session=%q scope=%+v",
-				ToolAgentID(ctx), ToolSessionKey(ctx), ToolSessionScope(ctx))
+				toolshared.ToolAgentID(ctx), toolshared.ToolSessionKey(ctx), toolshared.ToolSessionScope(ctx))
 		}
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Hello, world!",
 	}
@@ -90,7 +93,7 @@ func TestMessageTool_Execute_WithCustomChannel(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "default-channel", "default-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "default-channel", "default-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 		"channel": "custom-channel",
@@ -127,7 +130,7 @@ func TestMessageTool_Execute_SendFailure(t *testing.T) {
 		return sendErr
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 	}
@@ -158,7 +161,7 @@ func TestMessageTool_Execute_SendFailure(t *testing.T) {
 func TestMessageTool_Execute_MissingContent(t *testing.T) {
 	tool := NewMessageTool()
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{} // content missing
 
 	result := tool.Execute(ctx, args)
@@ -204,7 +207,7 @@ func TestMessageTool_Execute_NotConfigured(t *testing.T) {
 	tool := NewMessageTool()
 	// No SetSendCallback called
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content": "Test message",
 	}
@@ -333,7 +336,7 @@ func TestMessageTool_Execute_WithMediaDisabled(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "telegram", "-1001")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "-1001")
 	result := tool.Execute(ctx, map[string]any{
 		"media": []any{
 			map[string]any{"path": "photo.jpg"},
@@ -360,7 +363,7 @@ func TestMessageTool_Execute_WithReplyToMessageID(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
 	args := map[string]any{
 		"content":             "Reply test",
 		"reply_to_message_id": "msg-123",
@@ -385,14 +388,14 @@ func TestMessageTool_Execute_PropagatesTurnSessionMetadata(t *testing.T) {
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
 	) error {
-		gotAgentID = ToolAgentID(ctx)
-		gotSessionKey = ToolSessionKey(ctx)
-		gotScope = ToolSessionScope(ctx)
+		gotAgentID = toolshared.ToolAgentID(ctx)
+		gotSessionKey = toolshared.ToolSessionKey(ctx)
+		gotScope = toolshared.ToolSessionScope(ctx)
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
-	ctx = WithToolSessionContext(ctx, "main", "sk_v1_tool", &session.SessionScope{
+	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_tool", &session.SessionScope{
 		Version:    session.ScopeVersionV1,
 		AgentID:    "main",
 		Channel:    "telegram",
@@ -440,7 +443,7 @@ func TestMessageTool_Execute_WithMedia(t *testing.T) {
 		return nil
 	})
 
-	ctx := WithToolContext(context.Background(), "telegram", "-1001")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "-1001")
 	result := tool.Execute(ctx, map[string]any{
 		"content": "Caption text",
 		"media": []any{
@@ -482,9 +485,254 @@ func TestMessageTool_Execute_RejectsProtectedMedia(t *testing.T) {
 		called = true
 		return nil
 	})
-	ctx := WithToolContext(context.Background(), "telegram", "chat")
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat")
 	result := tool.Execute(ctx, map[string]any{"media": []any{map[string]any{"path": ".env"}}})
 	if !result.IsError || !strings.Contains(result.ForLLM, "access denied") || called {
 		t.Fatalf("protected media was sent: %+v, callback called: %v", result, called)
+	}
+}
+
+func TestMessageTool_Execute_CrossChannelRequiresChatID(t *testing.T) {
+	tool := NewMessageTool()
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		t.Fatalf("send must not run without a chat_id, got %s:%s", channel, chatID)
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram"})
+
+	if !result.IsError {
+		t.Fatal("expected error for a cross-channel send without chat_id")
+	}
+	if !strings.Contains(result.ForLLM, `chat_id is required when targeting channel "telegram"`) {
+		t.Fatalf("unexpected error: %q", result.ForLLM)
+	}
+	if strings.Contains(result.ForLLM, "pico:session-1") {
+		t.Fatalf("error leaked the current chat ID: %q", result.ForLLM)
+	}
+}
+
+func TestMessageTool_Execute_SameChannelInheritsChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var gotChannel, gotChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		gotChannel, gotChatID = channel, chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram"})
+
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "chat-1" {
+		t.Fatalf("sent to %s:%s, want telegram:chat-1", gotChannel, gotChatID)
+	}
+}
+
+func TestMessageTool_Execute_CrossChannelWithChatID(t *testing.T) {
+	tool := NewMessageTool()
+	var gotChannel, gotChatID string
+	tool.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		gotChannel, gotChatID = channel, chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "channel": "telegram", "chat_id": "42"})
+
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "42" {
+		t.Fatalf("sent to %s:%s, want telegram:42", gotChannel, gotChatID)
+	}
+}
+
+func newTargetMessageTool(send SendCallbackWithContext) *MessageTool {
+	tool := NewMessageTool()
+	tool.SetTargets(map[string]config.MessageTarget{
+		"me": {Channel: "telegram", ChatID: "-1001234567890/8", From: []string{"pico"}},
+	})
+	tool.SetSendCallback(send)
+	return tool
+}
+
+func TestMessageTool_Execute_TargetResolvesAndHidesChatID(t *testing.T) {
+	var gotChannel, gotChatID string
+	tool := newTargetMessageTool(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		gotChannel, gotChatID = channel, chatID
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sess-1", nil)
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "target": "me"})
+
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if gotChannel != "telegram" || gotChatID != "-1001234567890/8" {
+		t.Fatalf("sent to %s:%s, want telegram:-1001234567890/8", gotChannel, gotChatID)
+	}
+	if result.ForLLM != `Message sent to target "me"` {
+		t.Fatalf("ForLLM = %q", result.ForLLM)
+	}
+	if !tool.HasSentTo("sess-1", "telegram", "-1001234567890/8") {
+		t.Fatal("the send must be tracked under the resolved destination")
+	}
+}
+
+func TestMessageTool_Execute_TargetErrorHidesChatID(t *testing.T) {
+	cause := errors.New("send to telegram:-1001234567890/8: parsing \"-1001234567890\": invalid")
+	tool := newTargetMessageTool(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		return cause
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	result := tool.Execute(ctx, map[string]any{"content": "hi", "target": "me"})
+
+	if !result.IsError {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(result.ForLLM, "1001234567890") || !strings.Contains(result.ForLLM, `target "me"`) {
+		t.Fatalf("ForLLM = %q, want the alias and no chat ID", result.ForLLM)
+	}
+	if !errors.Is(result.Err, cause) {
+		t.Fatalf("Err = %v, want the original cause kept for the gateway log", result.Err)
+	}
+}
+
+func TestMessageTool_Execute_TargetAuthorization(t *testing.T) {
+	tests := []struct {
+		name    string
+		channel string
+		chatID  string
+		allowed bool
+	}{
+		{"listed channel", "pico", "pico:s1", true},
+		{"internal channel", "cli", "direct", true},
+		{"destination chat itself", "telegram", "-1001234567890/8", true},
+		{"unlisted channel", "discord", "999", false},
+		{"other chat of the destination channel", "telegram", "555", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sent := false
+			tool := newTargetMessageTool(func(
+				ctx context.Context,
+				channel, chatID, content, replyToMessageID string,
+				mediaParts []bus.MediaPart,
+			) error {
+				sent = true
+				return nil
+			})
+
+			ctx := toolshared.WithToolContext(context.Background(), tt.channel, tt.chatID)
+			result := tool.Execute(ctx, map[string]any{"content": "hi", "target": "me"})
+
+			if tt.allowed {
+				if result.IsError || !sent {
+					t.Fatalf("want delivery, got error=%v sent=%v %q", result.IsError, sent, result.ForLLM)
+				}
+				return
+			}
+			if !result.IsError || sent {
+				t.Fatalf("want rejection, got error=%v sent=%v", result.IsError, sent)
+			}
+			if result.ForLLM != `unknown message target "me"` {
+				t.Fatalf("ForLLM = %q, want the same answer as for a missing target", result.ForLLM)
+			}
+		})
+	}
+}
+
+func TestMessageTool_Execute_UnknownTarget(t *testing.T) {
+	tool := newTargetMessageTool(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		t.Fatal("send must not run")
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	for _, name := range []string{"Me", "mee", "-1001234567890/8"} {
+		result := tool.Execute(ctx, map[string]any{"content": "hi", "target": name})
+		if !result.IsError || !strings.Contains(result.ForLLM, "unknown message target") {
+			t.Fatalf("target %q: want unknown target error, got %q", name, result.ForLLM)
+		}
+	}
+}
+
+func TestMessageTool_Execute_TargetCannotMixWithChannelOrChatID(t *testing.T) {
+	tool := newTargetMessageTool(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		t.Fatal("send must not run")
+		return nil
+	})
+
+	ctx := toolshared.WithToolContext(context.Background(), "pico", "pico:session-1")
+	for _, extra := range []map[string]any{{"channel": "telegram"}, {"chat_id": "42"}} {
+		args := map[string]any{"content": "hi", "target": "me"}
+		for k, v := range extra {
+			args[k] = v
+		}
+		result := tool.Execute(ctx, args)
+		if !result.IsError || !strings.Contains(result.ForLLM, "cannot be combined") {
+			t.Fatalf("args %v: got %q", args, result.ForLLM)
+		}
+	}
+}
+
+func TestMessageTool_Parameters_AdvertisesTargetOnlyWhenConfigured(t *testing.T) {
+	plain := NewMessageTool().Parameters()["properties"].(map[string]any)
+	if _, ok := plain["target"]; ok {
+		t.Fatal("target must not be advertised without configured targets")
+	}
+
+	tool := newTargetMessageTool(nil)
+	tool.SetTargets(map[string]config.MessageTarget{
+		"ops": {Channel: "slack", ChatID: "C0123456789"},
+		"me":  {Channel: "telegram", ChatID: "-1001234567890/8"},
+	})
+	target, ok := tool.Parameters()["properties"].(map[string]any)["target"].(map[string]any)
+	if !ok {
+		t.Fatal("target must be advertised when targets are configured")
+	}
+	description, _ := target["description"].(string)
+	if !strings.HasSuffix(description, "Available: me, ops") {
+		t.Fatalf("description = %q, want sorted alias names", description)
+	}
+	for _, secret := range []string{"C0123456789", "1001234567890"} {
+		if strings.Contains(description, secret) {
+			t.Fatalf("description leaked %q: %q", secret, description)
+		}
 	}
 }

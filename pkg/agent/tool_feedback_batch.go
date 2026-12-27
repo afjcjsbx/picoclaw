@@ -6,36 +6,33 @@ import (
 	"context"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // toolFeedbackBatch publishes the tool feedback for the tool calls of one LLM
-// response. On channels that cannot edit messages every feedback becomes a new
-// chat message, so the batch sends a single merged message per response and
-// leaves out an explanation that repeats the previous one.
+// response as a single chat message. The first call that reaches publish also
+// lists the calls after it with their arguments; later calls of the same
+// response publish nothing.
 type toolFeedbackBatch struct {
-	al      *AgentLoop
-	ts      *turnState
-	exec    *turnExecution
-	compact bool
-	sent    bool
+	al   *AgentLoop
+	ts   *turnState
+	exec *turnExecution
+	sent bool
 }
 
 func newToolFeedbackBatch(al *AgentLoop, ts *turnState, exec *turnExecution) *toolFeedbackBatch {
 	return &toolFeedbackBatch{
-		al:      al,
-		ts:      ts,
-		exec:    exec,
-		compact: al.channelCannotEditMessages(ts.channel),
+		al:   al,
+		ts:   ts,
+		exec: exec,
 	}
 }
 
 // publish sends the feedback for exec.normalizedToolCalls[index], which runs as
-// toolName with toolArgs after BeforeTool hooks. In compact mode the first call
-// that reaches this point also lists the calls after it, and later calls of the
-// same response publish nothing.
+// toolName with toolArgs after BeforeTool hooks. The first call that reaches
+// this point lists every call of the same LLM response, and later calls publish
+// nothing.
 func (b *toolFeedbackBatch) publish(
 	ctx context.Context,
 	index int,
@@ -47,36 +44,27 @@ func (b *toolFeedbackBatch) publish(
 	if !shouldPublishToolFeedback(b.al.cfg, b.ts) || b.ts.channel == "pico" {
 		return
 	}
-	if b.compact && b.sent {
+	if b.sent {
 		return
 	}
 
 	maxArgsLen := b.al.cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength()
 	explanation := toolFeedbackExplanationForToolCall(b.exec.response, toolCall, messages)
-	var content string
-	if b.compact {
-		if b.ts.repeatsToolFeedbackExplanation(explanation) {
-			explanation = ""
-		}
-		calls := []utils.ToolFeedbackCall{{
-			Name:        toolName,
-			ArgsPreview: toolFeedbackArgsPreview(toolArgs, maxArgsLen),
-		}}
-		for _, next := range b.exec.normalizedToolCalls[index+1:] {
-			calls = append(calls, utils.ToolFeedbackCall{
-				Name:        next.Name,
-				ArgsPreview: toolFeedbackArgsPreview(next.Arguments, maxArgsLen),
-			})
-		}
-		content = utils.FormatMergedToolFeedbackMessage(calls, explanation)
-		b.sent = true
-	} else {
-		content = utils.FormatToolFeedbackMessage(
-			toolName,
-			explanation,
-			toolFeedbackArgsPreview(toolArgs, maxArgsLen),
-		)
+	if b.ts.repeatsToolFeedbackExplanation(explanation) {
+		explanation = ""
 	}
+	calls := []utils.ToolFeedbackCall{{
+		Name:        toolName,
+		ArgsPreview: toolFeedbackArgsPreview(toolArgs, maxArgsLen),
+	}}
+	for _, next := range b.exec.normalizedToolCalls[index+1:] {
+		calls = append(calls, utils.ToolFeedbackCall{
+			Name:        next.Name,
+			ArgsPreview: toolFeedbackArgsPreview(next.Arguments, maxArgsLen),
+		})
+	}
+	content := utils.FormatMergedToolFeedbackMessage(calls, explanation)
+	b.sent = true
 
 	fbCtx, fbCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer fbCancel()
@@ -85,18 +73,4 @@ func (b *toolFeedbackBatch) publish(
 		content,
 		outboundTurnMessageOptions{kind: messageKindToolFeedback},
 	))
-}
-
-// channelCannotEditMessages reports whether channel is a known channel without
-// message editing, where every tool feedback shows up as a new chat message.
-func (al *AgentLoop) channelCannotEditMessages(channel string) bool {
-	if al.channelManager == nil || channel == "" {
-		return false
-	}
-	ch, ok := al.channelManager.GetChannel(channel)
-	if !ok || ch == nil {
-		return false
-	}
-	_, canEdit := ch.(channels.MessageEditor)
-	return !canEdit
 }

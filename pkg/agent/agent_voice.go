@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 func (al *AgentLoop) voiceMode(sessionKey string) string {
@@ -18,7 +18,22 @@ func (al *AgentLoop) voiceMode(sessionKey string) string {
 			return mode
 		}
 	}
-	return "off"
+	return al.defaultVoiceMode()
+}
+
+// defaultVoiceMode returns the configured default voice mode. The mode stays
+// off when no TTS provider is ready, so a stale config does not warn on every
+// reply.
+func (al *AgentLoop) defaultVoiceMode() string {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return "off"
+	}
+	mode := cfg.Voice.EffectiveMode()
+	if mode == "off" || al.currentTTSProvider() == nil {
+		return "off"
+	}
+	return mode
 }
 
 func (al *AgentLoop) currentTTSProvider() tts.TTSProvider {
@@ -59,6 +74,14 @@ func (al *AgentLoop) sendVoiceResponseIfEnabled(
 	}
 
 	channel, chatID := opts.Dispatch.Channel(), opts.Dispatch.ChatID()
+
+	// Keep the chat's activity indicator alive while TTS synthesis and the
+	// media upload run. The final text reply already stopped the indicator
+	// registered for the inbound message, so without this the chat looks idle
+	// until the voice note lands.
+	stopTyping := al.startVoiceTypingIndicator(ctx, channel, chatID)
+	defer stopTyping()
+
 	ref, err := tts.SynthesizeAndStore(ctx, provider, al.mediaStore, text, "", channel, chatID)
 	if err != nil {
 		logger.WarnCF("voice-tts", "Failed to synthesize response", map[string]any{"error": err.Error()})
@@ -95,18 +118,29 @@ func (al *AgentLoop) sendVoiceResponseIfEnabled(
 	}
 }
 
+// startVoiceTypingIndicator starts a best-effort typing indicator for the
+// channel/chat receiving a voice reply and returns an idempotent stop
+// function. Channels without typing support, missing channels, and internal
+// channels get a no-op stop function.
+func (al *AgentLoop) startVoiceTypingIndicator(ctx context.Context, channel, chatID string) func() {
+	if al.channelManager == nil || channel == "" || chatID == "" || constants.IsInternalChannel(channel) {
+		return func() {}
+	}
+	ch, ok := al.channelManager.GetChannel(channel)
+	if !ok || ch == nil {
+		return func() {}
+	}
+	typing, ok := ch.(channels.TypingCapable)
+	if !ok {
+		return func() {}
+	}
+	stop, err := typing.StartTyping(ctx, chatID)
+	if err != nil || stop == nil {
+		return func() {}
+	}
+	return stop
+}
+
 func (al *AgentLoop) hasAudioInput(msg bus.InboundMessage) bool {
-	if audioAnnotationRe.MatchString(msg.Content) {
-		return true
-	}
-	if al.mediaStore == nil {
-		return false
-	}
-	for _, ref := range msg.Media {
-		_, meta, err := al.mediaStore.ResolveWithMeta(ref)
-		if err == nil && utils.IsAudioFile(meta.Filename, meta.ContentType) {
-			return true
-		}
-	}
-	return false
+	return audioAnnotationRe.MatchString(msg.Content) || al.hasAudioMedia(msg)
 }

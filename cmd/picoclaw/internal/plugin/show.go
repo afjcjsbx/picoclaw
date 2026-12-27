@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugin
 
 import (
@@ -9,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/plugins"
+	"github.com/afjcjsbx/picoclaw/pkg/plugins"
 )
 
 func newShowCommand() *cobra.Command {

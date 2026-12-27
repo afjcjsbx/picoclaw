@@ -71,16 +71,6 @@ type bm25DocEntry struct {
 	tf map[string]uint32
 }
 
-// WithK1 overrides the term-frequency saturation constant (default 1.2).
-func WithK1(k1 float64) BM25Option {
-	return func(c *bm25Config) { c.k1 = k1 }
-}
-
-// WithB overrides the document-length normalization factor (default 0.75).
-func WithB(b float64) BM25Option {
-	return func(c *bm25Config) { c.b = b }
-}
-
 // WithStemming enables lightweight English inflection stemming for both the
 // corpus and the query. It is off by default so the engine stays language
 // agnostic unless the caller opts in.
@@ -101,7 +91,6 @@ func WithEnglishStopwords() BM25Option {
 //
 //   - corpus   : slice of documents of any type T.
 //   - textFunc : function that returns the searchable text for a document.
-//   - opts     : optional tuning (WithK1, WithB).
 //
 // The corpus slice is referenced, not copied. Callers must not mutate it
 // concurrently with Search().

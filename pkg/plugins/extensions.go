@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugins
 
 import (
@@ -15,6 +17,7 @@ type hookSpec struct {
 	Cwd       string            `json:"cwd,omitempty"`
 	Observe   []string          `json:"observe,omitempty"`
 	Intercept []string          `json:"intercept,omitempty"`
+	FailOpen  bool              `json:"fail_open,omitempty"`
 	MCP       *MCPHookAction    `json:"mcp,omitempty"`
 }
 
@@ -76,7 +79,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 		bad := false
 		for key := range fields {
 			switch key {
-			case "name", "command", "args", "env", "cwd", "observe", "intercept", "mcp":
+			case "name", "command", "args", "env", "cwd", "observe", "intercept", "fail_open", "mcp":
 			default:
 				report(fmt.Errorf("unknown hook field %q", key))
 				bad = true
@@ -154,6 +157,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 				Name:      pc.ID + ":" + spec.Name,
 				Observe:   spec.Observe,
 				Intercept: spec.Intercept,
+				FailOpen:  spec.FailOpen,
 				MCP:       spec.MCP,
 			})
 			continue
@@ -193,6 +197,7 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 				Env:       env,
 				Observe:   spec.Observe,
 				Intercept: spec.Intercept,
+				FailOpen:  spec.FailOpen,
 				Config:    pc.Config,
 			},
 		)

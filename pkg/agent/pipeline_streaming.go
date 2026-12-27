@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func (p *Pipeline) tryConfiguredStreamingLLM(
@@ -66,7 +66,13 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 
 	chunkCount := 0
 	firstChunkAt := time.Time{}
+	firstTokenAt := time.Time{}
 	lastChunkAt := time.Time{}
+	recordFirstToken := func(content string) {
+		if firstTokenAt.IsZero() && strings.TrimSpace(content) != "" {
+			firstTokenAt = time.Now()
+		}
+	}
 	recordChunk := func() {
 		now := time.Now()
 		chunkCount++
@@ -87,6 +93,8 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			exec.llmOpts,
 			func(chunk providers.StreamChunk) {
 				recordChunk()
+				recordFirstToken(chunk.ReasoningContent)
+				recordFirstToken(chunk.Content)
 				if !exec.suppressReasoning && strings.TrimSpace(chunk.ReasoningContent) != "" {
 					publisher.UpdateReasoning(ctx, chunk.ReasoningContent)
 				}
@@ -104,6 +112,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			exec.llmOpts,
 			func(accumulated string) {
 				recordChunk()
+				recordFirstToken(accumulated)
 				publisher.Update(ctx, accumulated)
 			},
 		)
@@ -164,6 +173,9 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 
 	if response != nil {
+		if !firstTokenAt.IsZero() {
+			ts.recordTTFT(firstTokenAt.Sub(streamStart))
+		}
 		exec.streamingPublisher = publisher
 	}
 
@@ -452,7 +464,7 @@ func (p *streamingChunkPublisher) Finalize(ctx context.Context, content string, 
 		setter.SetModelName(p.modelName)
 	}
 	if usage := p.ts.GetTurnUsage(); usage != nil {
-		if tokenUsage := tokenUsageFromProviders(usage); tokenUsage != nil {
+		if tokenUsage := usage.TokenUsage(); tokenUsage != nil {
 			if setter, ok := p.streamer.(interface{ SetTurnUsage(usage bus.TokenUsage) }); ok {
 				setter.SetTurnUsage(*tokenUsage)
 			}

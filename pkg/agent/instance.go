@@ -11,18 +11,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // AgentInstance represents a fully configured agent with its own workspace,
@@ -43,21 +43,40 @@ type AgentInstance struct {
 	ThinkingLevel           ThinkingLevel
 	ThinkingLevelConfigured bool
 	ContextWindow           int
-	SummarizeTokenPercent   int
-	LoopDetection           config.LoopDetectionConfig
-	Provider                providers.LLMProvider
-	Sessions                session.SessionStore
-	ContextBuilder          *ContextBuilder
-	Tools                   *tools.ToolRegistry
-	Definition              AgentContextDefinition
-	Subagents               *config.SubagentsConfig
-	SkillsFilter            []string
-	MCPServerAllowlist      map[string]struct{}
-	Candidates              []providers.FallbackCandidate
-	ImageCandidates         []providers.FallbackCandidate
+	ContextWindowKnown      bool
+	// MaxInlineResultRunes is the effective per-tool-result inline budget for
+	// this agent's context window. ToolTurnBudgetRunes is the aggregate budget
+	// for all tool results in one turn.
+	MaxInlineResultRunes  int
+	ToolTurnBudgetRunes   int
+	SummarizeTokenPercent int
+	LoopDetection         config.LoopDetectionConfig
+	Provider              providers.LLMProvider
+	Sessions              session.SessionStore
+	ContextBuilder        *ContextBuilder
+	Tools                 *tools.ToolRegistry
+	Definition            AgentContextDefinition
+	Subagents             *config.SubagentsConfig
+	SkillsFilter          []string
+	MCPServerAllowlist    map[string]struct{}
+	Candidates            []providers.FallbackCandidate
+	ImageCandidates       []providers.FallbackCandidate
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+	// GoalJudgeCandidates is the resolved auxiliary.goal_judge model; empty
+	// means the /goal judge runs on the agent's own model.
+	GoalJudgeCandidates []providers.FallbackCandidate
+	// SummarizerCandidates is the resolved context_manager_config.summarizer_model.
+	// When SummarizerOptions.SummarizerModel is set but this is empty, the
+	// configured name was invalid and summarization falls back to the agent's
+	// own model.
+	SummarizerCandidates []providers.FallbackCandidate
+	// SubagentCandidates is the resolved auxiliary.subagent model; empty means
+	// spawned SubTurns use the agent's own model.
+	SubagentCandidates []providers.FallbackCandidate
+	// SummarizerOptions holds the parsed context_manager_config summarizer knobs.
+	SummarizerOptions config.ContextManagerConfigValues
 
 	// Protection configures the legacy context manager's head/tail policy. It
 	// is resolved from agents.defaults at construction time.
@@ -124,6 +143,16 @@ func NewAgentInstance(
 	model := resolveAgentModel(agentCfg, defaults, definition)
 	fallbacks := resolveAgentFallbacks(agentCfg, defaults)
 
+	// The primary model's entry may override max_tokens, temperature and
+	// context_window; anything it leaves unset falls back to agents.defaults.
+	// Resolve it before the tools so read_file and exec can size their pages to
+	// the same model-aware tool-result budget.
+	var primaryCfg *config.ModelConfig
+	if mc, err := cfg.GetModelConfig(model); err == nil {
+		primaryCfg = mc
+	}
+	limits := resolveModelLimits(defaults, primaryCfg)
+
 	restrict := defaults.RestrictToWorkspace
 	readRestrict := restrict && !defaults.AllowReadOutsideWorkspace
 
@@ -136,36 +165,25 @@ func NewAgentInstance(
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
-	toolsRegistry.SetMaxInlineResultRunes(cfg.Tools.GetMaxInlineResultChars())
+	toolsRegistry.SetMaxInlineResultRunes(limits.inlineBudget)
 
 	if cfg.Tools.IsToolEnabled("todo") {
 		toolsRegistry.Register(tools.NewTodoTool())
 	}
 
 	if cfg.Tools.IsToolEnabled("read_file") {
-		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
-		switch cfg.Tools.ReadFile.EffectiveMode() {
-		case config.ReadFileModeLines:
-			readTool := fstools.NewReadFileLinesTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
-			toolsRegistry.Register(readTool)
-		case config.ReadFileModeBytes:
-			toolsRegistry.Register(fstools.NewReadFileTool(
-				workspace, readRestrict, maxReadFileSize, allowReadPaths,
-			))
-		default:
-			readTool := fstools.NewReadFileAutoTool(
-				workspace, readRestrict, maxReadFileSize,
-				cfg.Tools.ReadFile.GetMaxLines(), cfg.Tools.ReadFile.GetMaxLineLength(),
-				allowReadPaths,
-			)
-			readTool.SetMaxInlineResultChars(cfg.Tools.GetMaxInlineResultChars())
-			toolsRegistry.Register(readTool)
-		}
+		readTool := fstools.NewReadFileToolWithOptions(
+			workspace, readRestrict,
+			fstools.ReadFileOptions{
+				Mode:          readFileMode(cfg.Tools.ReadFile.EffectiveMode()),
+				MaxSize:       cfg.Tools.ReadFile.MaxReadFileSize,
+				MaxLines:      cfg.Tools.ReadFile.GetMaxLines(),
+				MaxLineLength: cfg.Tools.ReadFile.GetMaxLineLength(),
+			},
+			allowReadPaths,
+		)
+		readTool.SetMaxInlineResultChars(limits.inlineBudget)
+		toolsRegistry.Register(readTool)
 	}
 	// MEMORY.md and USER.md belong to the memory tool, which enforces their
 	// limits; the file tools must not be a way around it.
@@ -182,6 +200,11 @@ func NewAgentInstance(
 		appendTool := fstools.NewAppendFileTool(workspace, restrict, allowWritePaths)
 		appendTool.SetMemoryFiles(memoryFiles)
 		toolsRegistry.Register(appendTool)
+	}
+	if cfg.Tools.IsToolEnabled("delete_file") {
+		deleteTool := fstools.NewDeleteFileTool(workspace, restrict, allowWritePaths)
+		deleteTool.SetMemoryFiles(memoryFiles)
+		toolsRegistry.Register(deleteTool)
 	}
 	// Build write_file's copy from the registered editors so it steers the agent
 	// to edit_file/append_file only when those tools are actually available.
@@ -216,24 +239,28 @@ func NewAgentInstance(
 			logger.ErrorCF("agent", "Failed to initialize exec tool; continuing without exec",
 				map[string]any{"error": err.Error()})
 		} else {
+			execTool.SetMaxInlineResultChars(limits.inlineBudget)
 			toolsRegistry.Register(execTool)
 		}
 	}
 
-	sessionsDir := filepath.Join(workspace, "sessions")
-	sessions, err := initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
-	if err != nil {
-		logger.ErrorCF("agent", "Failed to initialize session store",
-			map[string]any{"dir": sessionsDir, "error": err.Error()})
-		panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+	var sessions session.SessionStore
+	if cfg.EphemeralSessions {
+		sessions = newEphemeralSession()
+	} else {
+		sessionsDir := filepath.Join(workspace, "sessions")
+		var err error
+		sessions, err = initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
+		if err != nil {
+			logger.ErrorCF("agent", "Failed to initialize session store",
+				map[string]any{"dir": sessionsDir, "error": err.Error()})
+			panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+		}
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
 	contextBuilder := NewContextBuilder(workspace).
-		WithToolDiscovery(
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseBM25,
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseRegex,
-		).
+		WithToolDiscovery(mcpDiscoveryActive).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithMemoryConfig(defaults.Memory).
 		WithBootstrapLimits(defaults.GetMaxBootstrapChars(), defaults.GetMaxBootstrapTotalChars()).
@@ -242,6 +269,16 @@ func NewAgentInstance(
 			defaults.RestrictToWorkspace,
 			defaults.AllowReadOutsideWorkspace,
 		)
+	spawnAllowedByDefinition := agentToolAllowlist == nil
+	for _, name := range agentToolAllowlist {
+		if strings.EqualFold(strings.TrimSpace(name), "spawn") {
+			spawnAllowedByDefinition = true
+			break
+		}
+	}
+	if cfg.Tools.IsToolEnabled("spawn") && cfg.Tools.IsToolEnabled("subagent") && spawnAllowedByDefinition {
+		contextBuilder = contextBuilder.WithSubagentGuidance()
+	}
 	if defaults.Memory.Enabled {
 		toolsRegistry.Register(tools.NewMemoryTool(
 			workspace, defaults.Memory.GetMemoryCharLimit(), defaults.Memory.GetUserCharLimit(),
@@ -272,29 +309,12 @@ func NewAgentInstance(
 	budgetWarnAt := budgetWarnIteration(maxIter, defaults.MaxToolBudgetWarningRatio)
 	runBudget, runBudgetWarnAfter := runBudgetDurations(defaults.RunBudgetSeconds, defaults.RunBudgetWarningThreshold)
 
-	// The primary model's entry may override max_tokens, temperature and
-	// context_window; anything it leaves unset falls back to agents.defaults.
-	var primaryCfg *config.ModelConfig
-	if mc, err := cfg.GetModelConfig(model); err == nil {
-		primaryCfg = mc
-	}
-	maxTokens := resolveMaxTokens(defaults, primaryCfg)
-	contextWindow := resolveContextWindow(defaults, primaryCfg, maxTokens)
-	temperature := resolveTemperature(defaults, primaryCfg)
-
-	var thinkingLevelStr string
-	if primaryCfg != nil {
-		thinkingLevelStr = primaryCfg.ThinkingLevel
-	}
-	thinkingLevel := parseThinkingLevel(thinkingLevelStr)
-	thinkingLevelConfigured := isConfiguredThinkingLevel(thinkingLevelStr)
-
 	summarizeTokenPercent := defaults.SummarizeTokenPercent
 	if summarizeTokenPercent == 0 {
 		summarizeTokenPercent = 75
 	}
 
-	protection := resolveContextProtection(defaults, contextWindow, maxTokens)
+	protection := resolveContextProtection(defaults, limits.contextWindow, limits.maxTokens)
 
 	// Resolve fallback candidates
 	candidates := resolveModelCandidates(cfg, defaults.Provider, model, fallbacks)
@@ -318,34 +338,34 @@ func NewAgentInstance(
 		defaults.ImageModelFallbacks,
 	)
 
-	candidateProviders := make(map[string]providers.LLMProvider)
-	if len(candidates) > 1 {
-		inheritPrimaryProviderForCandidates(
-			cfg,
-			workspace,
-			candidates[0],
-			candidates[1:],
-			provider,
-			candidateProviders,
-		)
-		populateCandidateProvidersFromCandidates(cfg, workspace, candidates[1:], candidateProviders)
-	}
+	runtimeBuilder := newModelRuntimeBuilder(cfg, defaults, workspace, nil)
+	runtime := runtimeBuilder.runtime(model, primaryCfg, provider, candidates)
 	if strings.TrimSpace(defaults.GetImageModel()) != "" {
-		if len(candidates) > 0 {
-			inheritPrimaryProviderForCandidates(
-				cfg,
-				workspace,
-				candidates[0],
-				imageCandidates,
-				provider,
-				candidateProviders,
-			)
-		}
-		populateCandidateProvidersFromCandidates(cfg, workspace, imageCandidates, candidateProviders)
+		runtimeBuilder.addCandidateProviders(runtime, imageCandidates)
 	}
+	candidateProviders := runtime.candidateProviders
 
 	compactionCandidates := resolveAuxiliaryCandidates(
 		cfg, defaults, "compaction", defaults.Auxiliary.Compaction, workspace,
+		candidates, provider, candidateProviders,
+	)
+	goalJudgeCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "goal_judge", defaults.Auxiliary.GoalJudge, workspace,
+		candidates, provider, candidateProviders,
+	)
+	summarizerOptions, summarizerErr := defaults.ParseContextManagerConfig()
+	if summarizerErr != nil {
+		logger.WarnCF("agent", "Invalid context_manager_config; ignoring summarizer settings",
+			map[string]any{"error": summarizerErr.Error()})
+		summarizerOptions = config.ContextManagerConfigValues{}
+	}
+	summarizerCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "context_manager_config.summarizer_model",
+		summarizerOptions.SummarizerModel, workspace,
+		candidates, provider, candidateProviders,
+	)
+	subagentCandidates := resolveAuxiliaryCandidates(
+		cfg, defaults, "subagent", defaults.Auxiliary.Subagent, workspace,
 		candidates, provider, candidateProviders,
 	)
 
@@ -391,59 +411,38 @@ func NewAgentInstance(
 		}
 	}
 
-	return &AgentInstance{
-		modelMu:                 &sync.RWMutex{},
-		ID:                      agentID,
-		Name:                    agentName,
-		Model:                   model,
-		Fallbacks:               fallbacks,
-		Workspace:               workspace,
-		MaxIterations:           maxIter,
-		BudgetWarnAt:            budgetWarnAt,
-		RunBudget:               runBudget,
-		RunBudgetWarnAfter:      runBudgetWarnAfter,
-		MaxTokens:               maxTokens,
-		Temperature:             temperature,
-		ThinkingLevel:           thinkingLevel,
-		ThinkingLevelConfigured: thinkingLevelConfigured,
-		ContextWindow:           contextWindow,
-		SummarizeTokenPercent:   summarizeTokenPercent,
-		Protection:              protection,
-		LoopDetection:           defaults.LoopDetection.Normalized(),
-		Provider:                provider,
-		Sessions:                sessions,
-		ContextBuilder:          contextBuilder,
-		Tools:                   toolsRegistry,
-		Definition:              definition,
-		Subagents:               subagents,
-		SkillsFilter:            skillsFilter,
-		MCPServerAllowlist:      agentMCPServerAllowlist,
-		Candidates:              candidates,
-		ImageCandidates:         imageCandidates,
-		CompactionCandidates:    compactionCandidates,
-		Router:                  router,
-		LightCandidates:         lightCandidates,
-		LightProvider:           lightProvider,
-		CandidateProviders:      candidateProviders,
+	agent := &AgentInstance{
+		modelMu:               &sync.RWMutex{},
+		ID:                    agentID,
+		Name:                  agentName,
+		Fallbacks:             fallbacks,
+		Workspace:             workspace,
+		MaxIterations:         maxIter,
+		BudgetWarnAt:          budgetWarnAt,
+		RunBudget:             runBudget,
+		RunBudgetWarnAfter:    runBudgetWarnAfter,
+		SummarizeTokenPercent: summarizeTokenPercent,
+		Protection:            protection,
+		LoopDetection:         defaults.LoopDetection.Normalized(),
+		Sessions:              sessions,
+		ContextBuilder:        contextBuilder,
+		Tools:                 toolsRegistry,
+		Definition:            definition,
+		Subagents:             subagents,
+		SkillsFilter:          skillsFilter,
+		MCPServerAllowlist:    agentMCPServerAllowlist,
+		ImageCandidates:       imageCandidates,
+		CompactionCandidates:  compactionCandidates,
+		GoalJudgeCandidates:   goalJudgeCandidates,
+		SummarizerCandidates:  summarizerCandidates,
+		SubagentCandidates:    subagentCandidates,
+		SummarizerOptions:     summarizerOptions,
+		Router:                router,
+		LightCandidates:       lightCandidates,
+		LightProvider:         lightProvider,
 	}
-}
-
-// populateCandidateProvidersFromNames resolves each model name (alias or
-// "provider/model") and creates a dedicated LLMProvider for it. Raw references
-// reuse endpoint and credential settings from another model of the same provider.
-func populateCandidateProvidersFromNames(
-	cfg *config.Config,
-	workspace string,
-	names []string,
-	out map[string]providers.LLMProvider,
-) {
-	if cfg == nil || len(names) == 0 {
-		return
-	}
-	for _, name := range names {
-		candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, name, nil)
-		populateCandidateProvidersFromCandidates(cfg, workspace, candidates, out)
-	}
+	runtime.setOn(agent)
+	return agent
 }
 
 func populateCandidateProvidersFromCandidates(
@@ -451,6 +450,16 @@ func populateCandidateProvidersFromCandidates(
 	workspace string,
 	candidates []providers.FallbackCandidate,
 	out map[string]providers.LLMProvider,
+) {
+	populateCandidateProviders(cfg, workspace, candidates, out, nil)
+}
+
+func populateCandidateProviders(
+	cfg *config.Config,
+	workspace string,
+	candidates []providers.FallbackCandidate,
+	out map[string]providers.LLMProvider,
+	factory providerFactory,
 ) {
 	if cfg == nil {
 		return
@@ -467,7 +476,7 @@ func populateCandidateProvidersFromCandidates(
 		if _, exists := out[key]; exists {
 			continue
 		}
-		p, _, err := providers.CreateProviderFromConfig(mc)
+		p, err := createProviderWithFactory(factory, mc)
 		if err != nil {
 			logger.WarnCF("agent", "fallback provider: failed to create provider",
 				map[string]any{"model": mc.Model, "error": err.Error()})
@@ -733,6 +742,17 @@ func compilePatterns(patterns []string) []*regexp.Regexp {
 	return compiled
 }
 
+func readFileMode(mode string) fstools.ReadMode {
+	switch mode {
+	case config.ReadFileModeLines:
+		return fstools.ReadModeLines
+	case config.ReadFileModeBytes:
+		return fstools.ReadModeBytes
+	default:
+		return fstools.ReadModeAuto
+	}
+}
+
 func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {
 	var configured []string
 	if cfg != nil {
@@ -795,19 +815,34 @@ func closeUniqueStatefulProviders(providerList ...providers.LLMProvider) {
 	}
 }
 
+// copyInitializedCandidateProviders fills destination with the provider
+// instances already created for candidates, without replacing providers the
+// new runtime has built for the same candidate.
 func copyInitializedCandidateProviders(
 	source map[string]providers.LLMProvider,
 	destination map[string]providers.LLMProvider,
 	candidates []providers.FallbackCandidate,
 ) {
 	for _, candidate := range candidates {
-		for _, key := range []string{
+		keys := []string{
 			candidateProviderKey(candidate),
 			providers.ModelKey(candidate.Provider, candidate.Model),
-		} {
+		}
+		if destination[keys[0]] != nil || destination[keys[1]] != nil {
+			continue
+		}
+		var initialized providers.LLMProvider
+		for _, key := range keys {
 			if provider := source[key]; provider != nil {
-				destination[key] = provider
+				initialized = provider
+				break
 			}
+		}
+		if initialized == nil {
+			continue
+		}
+		for _, key := range keys {
+			destination[key] = initialized
 		}
 	}
 }

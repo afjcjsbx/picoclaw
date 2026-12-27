@@ -49,7 +49,7 @@ func (s *workspaceState) checkPathFlagValue(value word) error {
 	if value.dynamic || value.homePath {
 		return nil
 	}
-	if !isWorkspaceURL(value.text) && hasParentComponent(value.text) {
+	if !s.policy.ProtectedOnly && !isWorkspaceURL(value.text) && hasParentComponent(value.text) {
 		return newWorkspaceError("path traversal detected")
 	}
 	return s.checkPath(value.text)
@@ -72,7 +72,7 @@ func (s *workspaceState) checkSymlinkSource(args []word) error {
 		if strings.HasPrefix(text, "-") && text != "-" {
 			continue
 		}
-		if !isWorkspaceURL(args[i].text) && hasParentComponent(args[i].text) {
+		if !s.policy.ProtectedOnly && !isWorkspaceURL(args[i].text) && hasParentComponent(args[i].text) {
 			return newWorkspaceError("path traversal detected")
 		}
 		if args[i].dynamic {
@@ -128,6 +128,9 @@ func (s *workspaceState) checkCD(args []word, track bool) error {
 	if !ok {
 		home := s.policy.Home
 		if home == "" {
+			if s.policy.ProtectedOnly {
+				return nil
+			}
 			return newWorkspaceError("directory change cannot be validated under workspace restriction")
 		}
 		if err := s.checkPath(home); err != nil {
@@ -166,12 +169,15 @@ func cdTarget(args []word) (word, bool) {
 
 func (s *workspaceState) checkDirTarget(target word, track bool) error {
 	if target.dynamic || target.text == "" || target.text == "-" {
+		if s.policy.ProtectedOnly {
+			return nil
+		}
 		return newWorkspaceError("directory change cannot be validated under workspace restriction")
 	}
-	if !isWorkspaceURL(target.text) && hasParentComponent(target.text) {
+	if !s.policy.ProtectedOnly && !isWorkspaceURL(target.text) && hasParentComponent(target.text) {
 		return newWorkspaceError("path traversal detected")
 	}
-	if s.policy.CDPath && !filepath.IsAbs(target.text) &&
+	if !s.policy.ProtectedOnly && s.policy.CDPath && !filepath.IsAbs(target.text) &&
 		!strings.HasPrefix(target.text, "./") &&
 		!strings.HasPrefix(target.text, "../") && target.text != "." {
 		return newWorkspaceError("directory change cannot be validated under workspace restriction")

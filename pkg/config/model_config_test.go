@@ -453,7 +453,7 @@ func TestAuxiliaryModels_ConfigShape(t *testing.T) {
 		t.Errorf("unset auxiliary must not be serialized: %s", data)
 	}
 
-	if err = json.Unmarshal([]byte(`{"auxiliary":{"vision":"v","compaction":"c"}}`), &d); err != nil {
+	if err = json.Unmarshal([]byte(`{"auxiliary":{"vision":"v","compaction":"c","subagent":"s"}}`), &d); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
 	if got := d.GetImageModel(); got != "v" {
@@ -461,6 +461,23 @@ func TestAuxiliaryModels_ConfigShape(t *testing.T) {
 	}
 	if d.Auxiliary.Compaction != "c" {
 		t.Errorf("auxiliary.compaction = %q, want c", d.Auxiliary.Compaction)
+	}
+	if d.Auxiliary.Subagent != "s" {
+		t.Errorf("auxiliary.subagent = %q, want s", d.Auxiliary.Subagent)
+	}
+}
+
+func TestAuxiliaryModels_SubagentRoundTrip(t *testing.T) {
+	var d AgentDefaults
+	if err := json.Unmarshal([]byte(`{"auxiliary":{"subagent":"s"}}`), &d); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	data, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if !strings.Contains(string(data), `"auxiliary":{"subagent":"s"}`) {
+		t.Errorf("serialized auxiliary.subagent missing: %s", data)
 	}
 }
 

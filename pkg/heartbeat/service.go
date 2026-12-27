@@ -15,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/state"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -32,7 +32,7 @@ const (
 // HeartbeatHandler is the function type for handling heartbeat.
 // It returns a ToolResult that can indicate async operations.
 // channel and chatID are derived from the last active user channel.
-type HeartbeatHandler func(prompt, channel, chatID string) *tools.ToolResult
+type HeartbeatHandler func(prompt, channel, chatID string) *toolshared.ToolResult
 
 // HeartbeatService manages periodic heartbeat checks
 type HeartbeatService struct {
@@ -133,13 +133,6 @@ func (hs *HeartbeatService) Stop() {
 		hs.firstRun.Stop()
 		hs.firstRun = nil
 	}
-}
-
-// IsRunning returns whether the service is running
-func (hs *HeartbeatService) IsRunning() bool {
-	hs.mu.RLock()
-	defer hs.mu.RUnlock()
-	return hs.stopChan != nil
 }
 
 // runLoop runs the heartbeat ticker

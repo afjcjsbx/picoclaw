@@ -18,7 +18,7 @@ RUN pnpm build:backend
 # ============================================================
 # Stage 2: Build Go binaries (picoclaw + picoclaw-launcher)
 # ============================================================
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 RUN apk add --no-cache git make
 
@@ -39,7 +39,7 @@ RUN make build
 
 # Build picoclaw-launcher binary (frontend already built in stage 1)
 # Mirror ldflags from web/Makefile to inject version metadata
-RUN CONFIG_PKG=github.com/sipeed/picoclaw/pkg/config && \
+RUN CONFIG_PKG=github.com/afjcjsbx/picoclaw/pkg/config && \
     VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) && \
     GIT_COMMIT=$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev) && \
     BUILD_TIME=$(date +%FT%T%z) && \
@@ -51,7 +51,7 @@ RUN CONFIG_PKG=github.com/sipeed/picoclaw/pkg/config && \
 # ============================================================
 # Stage 3: Minimal runtime image
 # ============================================================
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tzdata curl
 

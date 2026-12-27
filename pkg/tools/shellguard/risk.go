@@ -14,6 +14,7 @@ package shellguard
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -64,6 +65,64 @@ func ParseRiskLevel(s string) (RiskLevel, error) {
 			"unknown risk level %q, must be one of: low, medium, high, critical", s,
 		)
 	}
+}
+
+// OverrideAction is what an operator-defined override does to a matched command.
+type OverrideAction int
+
+const (
+	// OverrideLevel sets the command's risk level. A command absent from the
+	// built-in table becomes known at that level; a known command is replaced by
+	// it, so the override can raise or lower the built-in rating.
+	OverrideLevel OverrideAction = iota
+	// OverrideAllow always approves the command: it is treated as known and low
+	// risk, so neither the risk threshold nor the unknown-command approval gate
+	// applies. Hardline rules, custom deny patterns and the workspace boundary
+	// still apply.
+	OverrideAllow
+	// OverrideBlock always rejects the command, regardless of the threshold.
+	OverrideBlock
+)
+
+// RiskOverride extends the built-in command risk table from configuration.
+// Patterns are matched against the whole normalized command, so a bare "gh" does
+// not match "gh api ...".
+type RiskOverride struct {
+	Pattern string
+	Level   RiskLevel
+	Action  OverrideAction
+}
+
+// compiledRiskOverride is a validated override with an anchored pattern.
+type compiledRiskOverride struct {
+	re     *regexp.Regexp
+	level  RiskLevel
+	action OverrideAction
+}
+
+// compileRiskOverrides anchors each pattern the same way custom allow patterns
+// are anchored, so an override must match the entire command.
+func compileRiskOverrides(overrides []RiskOverride) ([]compiledRiskOverride, error) {
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	compiled := make([]compiledRiskOverride, 0, len(overrides))
+	for _, override := range overrides {
+		pattern := strings.TrimSpace(override.Pattern)
+		if pattern == "" {
+			return nil, fmt.Errorf("risk override pattern must not be empty")
+		}
+		re, err := regexp.Compile(`^(?:` + pattern + `)$`)
+		if err != nil {
+			return nil, fmt.Errorf("invalid risk override pattern %q: %w", override.Pattern, err)
+		}
+		compiled = append(compiled, compiledRiskOverride{
+			re:     re,
+			level:  override.Level,
+			action: override.Action,
+		})
+	}
+	return compiled, nil
 }
 
 // argModifier elevates a command's risk level when all its tokens are present.

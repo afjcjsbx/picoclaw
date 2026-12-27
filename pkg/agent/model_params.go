@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/sipeed/picoclaw/pkg/config"
+import "github.com/afjcjsbx/picoclaw/pkg/config"
 
 const (
 	defaultMaxTokens   = 8192
@@ -46,6 +46,16 @@ func resolveContextWindow(defaults *config.AgentDefaults, mc *config.ModelConfig
 		return defaults.ContextWindow
 	}
 	return maxTokens * 4
+}
+
+// resolveContextWindowKnown reports whether resolveContextWindow returned a
+// declared window instead of the maxTokens*4 fallback. The fallback is a guess,
+// so budgets that must not overflow a small model treat it as unknown.
+func resolveContextWindowKnown(defaults *config.AgentDefaults, mc *config.ModelConfig) bool {
+	if mc != nil && mc.ContextWindow > 0 {
+		return true
+	}
+	return defaults != nil && defaults.ContextWindow > 0
 }
 
 // llmSampling returns the max_tokens and temperature for a request to the model

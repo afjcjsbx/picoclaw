@@ -1,5 +1,21 @@
 {
   "version": 3,
+  "isolation": {
+    "_comment": "Opt-in child-process isolation. backend: auto (native), bubblewrap, seatbelt, windows or docker. Docker needs isolation.docker.image and a reachable daemon; mcp_image (or a per-server tools.mcp.servers.<name>.isolation_image) can override the image for MCP stdio servers; set host for a remote daemon and remote_root when the instance root has a different path on a shared filesystem.",
+    "enabled": false,
+    "backend": "auto",
+    "expose_paths": [],
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "",
+      "host": "",
+      "remote_root": "",
+      "network": "",
+      "user": "",
+      "pull": "missing",
+      "extra_args": []
+    }
+  },
   "plugins": {
     "enabled": false,
     "concurrency": 4,
@@ -16,14 +32,14 @@
       "max_tokens": 8192,
       "context_window": 131072,
       "temperature": 0.7,
-      "max_tool_iterations": 20,
+      "max_tool_iterations": 250,
       "max_tool_budget_warning_ratio": 0.75,
       "max_parallel_turns": 5,
       "max_parallel_tool_calls": 4,
       "max_bootstrap_chars": 20000,
       "max_bootstrap_total_chars": 24000,
       "subturn": {
-        "max_depth": 3,
+        "max_depth": 1,
         "max_concurrent": 3
       },
       "memory": {
@@ -52,10 +68,15 @@
         "separate_messages": false
       },
       "loop_detection": {
-        "enabled": false,
+        "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8,
+        "max_web_searches": 50,
+        "max_subagents": 50,
+        "exempt_tools": []
       }
     }
   },
@@ -77,7 +98,15 @@
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   },
   "model_list": [
     {
@@ -166,6 +195,7 @@
       "enabled": false,
       "type": "telegram",
       "allow_from": ["YOUR_USER_ID"],
+      "commands_enabled": true,
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_TELEGRAM_BOT_TOKEN",
@@ -181,13 +211,16 @@
       "enabled": false,
       "type": "discord",
       "allow_from": [],
+      "commands_enabled": true,
       "group_trigger": {
         "mention_only": false
       },
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_DISCORD_BOT_TOKEN",
-        "proxy": ""
+        "proxy": "",
+        "allow_dm": true,
+        "channel_ids": []
       }
     },
     "qq": {
@@ -416,20 +449,19 @@
         "max_results": 5
       },
       "keenable": {
-        "enabled": false,
+        "enabled": true,
         "api_keys": [],
         "base_url": "https://api.keenable.ai",
         "max_results": 5
       },
-      "provider": "auto",
-      "sogou": {
+      "firecrawl": {
         "enabled": true,
+        "api_keys": [],
+        "base_url": "https://api.firecrawl.dev",
         "max_results": 5
       },
-      "duckduckgo": {
-        "enabled": false,
-        "max_results": 5
-      },
+      "provider": "auto",
+      "multi_concurrency": 3,
       "gemini": {
         "enabled": false,
         "api_key": "",
@@ -467,64 +499,47 @@
       "enabled": true,
       "exec_timeout_minutes": 5,
       "allow_command": true,
-      "command_allowed_remotes": []
+      "command_allowed_remotes": [],
+      "max_concurrent": 5
     },
     "mcp": {
       "enabled": false,
       "discovery": {
         "enabled": false,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
-        "context7": {
+        "playwright": {
           "enabled": false,
-          "type": "http",
-          "url": "https://mcp.context7.com/mcp",
-          "headers": {
-            "CONTEXT7_API_KEY": "ctx7sk-xx"
-          }
-        },
-        "filesystem": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
-        },
-        "github": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-github"],
-          "env": {
-            "GITHUB_PERSONAL_ACCESS_TOKEN": "YOUR_GITHUB_TOKEN"
-          }
-        },
-        "brave-search": {
-          "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-brave-search"],
-          "env": {
-            "BRAVE_API_KEY": "YOUR_BRAVE_API_KEY"
-          }
-        },
-        "postgres": {
-          "enabled": false,
+          "deferred": true,
           "command": "npx",
           "args": [
             "-y",
-            "@modelcontextprotocol/server-postgres",
-            "postgresql://user:password@localhost/dbname"
-          ]
+            "@playwright/mcp@latest",
+            "--cdp-endpoint",
+            "http://127.0.0.1:9222",
+            "--headless",
+            "--isolated",
+            "--user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+            "--timeout-navigation",
+            "120000",
+            "--idle-timeout",
+            "300000",
+            "--output-dir",
+            "/root/.picoclaw/workspace/browser"
+          ],
+          "lazy": true,
+          "idle_timeout_seconds": 300,
+          "type": "stdio"
         },
-        "slack": {
+        "deepwiki": {
           "enabled": false,
-          "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-slack"],
-          "env": {
-            "SLACK_BOT_TOKEN": "YOUR_SLACK_BOT_TOKEN",
-            "SLACK_TEAM_ID": "YOUR_SLACK_TEAM_ID"
-          }
+          "deferred": true,
+          "command": "",
+          "type": "http",
+          "url": "https://mcp.deepwiki.com/mcp"
         }
       }
     },
@@ -537,6 +552,10 @@
       "allow_remote": false,
       "custom_deny_patterns": null,
       "custom_allow_patterns": null
+    },
+    "self": {
+      "enabled": false,
+      "write": false
     },
     "skills": {
       "enabled": true,
@@ -564,11 +583,7 @@
         "proxy": "http://127.0.0.1:7891",
         "token": ""
       },
-      "max_concurrent_searches": 2,
-      "search_cache": {
-        "max_size": 50,
-        "ttl_seconds": 300
-      }
+      "max_concurrent_searches": 2
     },
     "media_cleanup": {
       "enabled": true,
@@ -579,7 +594,16 @@
       "enabled": false,
       "model_name": ""
     },
+    "load_video": {
+      "enabled": false,
+      "model_name": "",
+      "timeout_seconds": 180,
+      "temperature": 0.1
+    },
     "append_file": {
+      "enabled": true
+    },
+    "delete_file": {
       "enabled": true
     },
     "edit_file": {
@@ -616,6 +640,10 @@
     "send_tts": {
       "enabled": false
     },
+    "session_search": {
+      "enabled": true,
+      "visibility": "chat"
+    },
     "todo": {
       "enabled": false
     },
@@ -649,6 +677,7 @@
     "monitor_usb": true
   },
   "voice": {
+    "mode": "off",
     "model_name": "",
     "echo_transcription": false
   },

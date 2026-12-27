@@ -7,7 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 func newBlockBreakerTestTool(t *testing.T) *ExecTool {
@@ -23,10 +24,10 @@ func newBlockBreakerTestTool(t *testing.T) *ExecTool {
 }
 
 func blockBreakerContext(session string) context.Context {
-	return WithToolSessionContext(context.Background(), "agent-1", session, nil)
+	return toolshared.WithToolSessionContext(context.Background(), "agent-1", session, nil)
 }
 
-func runBlockedCommand(t *testing.T, tool *ExecTool, ctx context.Context, command string) *ToolResult {
+func runBlockedCommand(t *testing.T, tool *ExecTool, ctx context.Context, command string) *toolshared.ToolResult {
 	t.Helper()
 	return tool.Execute(ctx, map[string]any{"action": "run", "command": command})
 }

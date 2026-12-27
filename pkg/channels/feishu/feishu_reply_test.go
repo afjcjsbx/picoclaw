@@ -1,19 +1,15 @@
-//go:build amd64 || arm64 || riscv64 || mips64 || ppc64
-
 package feishu
 
 import (
 	"strings"
 	"testing"
-
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
 func TestBuildInboundMetadata(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
 
 	t.Run("includes basic and reply fields", func(t *testing.T) {
-		message := &larkim.EventMessage{
+		message := &EventMessage{
 			MessageId:   strPtr("om_msg_1"),
 			MessageType: strPtr("text"),
 			ChatType:    strPtr("group"),
@@ -21,7 +17,7 @@ func TestBuildInboundMetadata(t *testing.T) {
 			RootId:      strPtr("om_root_1"),
 			ThreadId:    strPtr("omt_thread_1"),
 		}
-		sender := &larkim.EventSender{TenantKey: strPtr("tenant_x")}
+		sender := &EventSender{TenantKey: strPtr("tenant_x")}
 
 		got := buildInboundMetadata(message, sender)
 
@@ -52,7 +48,7 @@ func TestBuildInboundMetadata(t *testing.T) {
 	})
 
 	t.Run("falls back reply_to_message_id to root_id", func(t *testing.T) {
-		message := &larkim.EventMessage{
+		message := &EventMessage{
 			MessageId: strPtr("om_msg_3"),
 			RootId:    strPtr("om_root_3"),
 		}
@@ -68,7 +64,7 @@ func TestBuildInboundMetadata(t *testing.T) {
 	})
 
 	t.Run("omits empty values", func(t *testing.T) {
-		message := &larkim.EventMessage{
+		message := &EventMessage{
 			MessageId: strPtr("om_msg_2"),
 		}
 
@@ -162,21 +158,21 @@ func TestReplyTargetID(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
 
 	t.Run("prefer parent_id", func(t *testing.T) {
-		msg := &larkim.EventMessage{ParentId: strPtr("om_parent"), RootId: strPtr("om_root")}
+		msg := &EventMessage{ParentId: strPtr("om_parent"), RootId: strPtr("om_root")}
 		if got := replyTargetID(msg); got != "om_parent" {
 			t.Fatalf("replyTargetID() = %q, want %q", got, "om_parent")
 		}
 	})
 
 	t.Run("fallback to root_id", func(t *testing.T) {
-		msg := &larkim.EventMessage{RootId: strPtr("om_root")}
+		msg := &EventMessage{RootId: strPtr("om_root")}
 		if got := replyTargetID(msg); got != "om_root" {
 			t.Fatalf("replyTargetID() = %q, want %q", got, "om_root")
 		}
 	})
 
 	t.Run("empty when no fields", func(t *testing.T) {
-		if got := replyTargetID(&larkim.EventMessage{}); got != "" {
+		if got := replyTargetID(&EventMessage{}); got != "" {
 			t.Fatalf("replyTargetID() = %q, want empty", got)
 		}
 	})

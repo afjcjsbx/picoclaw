@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package plugins
 
 import (
@@ -5,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 const validMCP = `{"$schema":"` + MCPSchema + `","mcpServers":{"api":{"type":"streamable-http","url":"https://example.org/mcp"}}}`

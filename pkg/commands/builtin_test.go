@@ -26,14 +26,17 @@ func TestBuiltinDefinitions_ReadOnlyClassification(t *testing.T) {
 		"check":     true,
 		"context":   true,
 		"usage":     true,
+		"export":    true,
 		"subagents": true,
 		"stop":      false,
 		"clear":     false,
 		"compact":   false,
+		"learn":     false,
 		"switch":    false,
 		"reload":    false,
 		"use":       false,
 		"voice":     false,
+		"goal":      false,
 	}
 
 	defs := BuiltinDefinitions()

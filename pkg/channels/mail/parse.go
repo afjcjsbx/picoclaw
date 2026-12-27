@@ -11,7 +11,7 @@ import (
 	_ "github.com/emersion/go-message/charset" // decode non-UTF-8 bodies and headers
 	gomail "github.com/emersion/go-message/mail"
 
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 // reservedSubjectPrefix marks subjects that picoclaw reserves for internally

@@ -40,21 +40,21 @@ export function FilterBar({
   const { t } = useTranslation()
 
   return (
-    <div className="border-border/40 bg-muted/20 flex flex-wrap items-center gap-3 rounded-xl border p-2 shadow-sm">
+    <div className="border-border bg-surface flex flex-wrap items-center gap-3 rounded-lg border p-2">
       <div className="relative min-w-[200px] flex-1">
         <IconSearch className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
         <Input
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.target.value)}
           placeholder={t("pages.agent.skills.search_placeholder")}
-          className="hover:bg-background/50 focus-visible:bg-background h-9 border-transparent bg-transparent pl-9 shadow-none focus-visible:ring-1"
+          className="focus-visible:bg-background h-9 border-transparent bg-transparent pl-9 shadow-none focus-visible:ring-1"
         />
       </div>
 
       <div className="bg-border/60 hidden h-6 w-px sm:block" />
 
       <Select value={sourceFilter} onValueChange={onSourceFilterChange}>
-        <SelectTrigger className="hover:bg-background/50 focus:bg-background h-9 w-[140px] border-transparent bg-transparent shadow-none hover:ring-1 focus:ring-1">
+        <SelectTrigger className="h-9 w-[140px] border-transparent bg-transparent shadow-none">
           <SelectValue placeholder={t("pages.agent.skills.source_label")} />
         </SelectTrigger>
         <SelectContent align="end">
@@ -75,9 +75,9 @@ export function FilterBar({
         value={sortOrder}
         onValueChange={(value) => onSortOrderChange(value as SkillSortOption)}
       >
-        <SelectTrigger className="hover:bg-background/50 focus:bg-background h-9 w-[160px] border-transparent bg-transparent shadow-none hover:ring-1 focus:ring-1">
+        <SelectTrigger className="h-9 w-[160px] border-transparent bg-transparent shadow-none">
           <div className="flex items-center gap-2">
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground font-label text-[10px] tracking-wide uppercase">
               {t("pages.agent.skills.sort_label", {
                 defaultValue: "Sort by",
               })}
@@ -101,13 +101,13 @@ export function FilterBar({
 
       <div className="bg-border/60 hidden h-6 w-px sm:block" />
 
-      <div className="bg-background/50 ring-border/20 inline-flex items-center rounded-lg p-0.5 shadow-sm ring-1">
+      <div className="border-border bg-background inline-flex items-center rounded-lg border p-0.5">
         <button
           type="button"
           className={cn(
             "rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
             layoutMode === "grouped"
-              ? "bg-background text-foreground ring-border/30 shadow-sm ring-1"
+              ? "bg-accent text-foreground"
               : "text-muted-foreground hover:text-foreground",
           )}
           onClick={() => onLayoutModeChange("grouped")}
@@ -119,7 +119,7 @@ export function FilterBar({
           className={cn(
             "rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
             layoutMode === "grid"
-              ? "bg-background text-foreground ring-border/30 shadow-sm ring-1"
+              ? "bg-accent text-foreground"
               : "text-muted-foreground hover:text-foreground",
           )}
           onClick={() => onLayoutModeChange("grid")}

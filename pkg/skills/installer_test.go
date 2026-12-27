@@ -646,102 +646,6 @@ func TestSkillInstaller_DownloadRaw(t *testing.T) {
 	}
 }
 
-func TestSkillInstaller_Uninstall(t *testing.T) {
-	tmpDir := t.TempDir()
-	skillsDir := filepath.Join(tmpDir, "skills")
-	os.MkdirAll(skillsDir, 0o755)
-
-	installer, err := NewSkillInstaller(tmpDir, "", "")
-	if err != nil {
-		t.Fatalf("NewSkillInstaller() error = %v", err)
-	}
-
-	t.Run("uninstall existing skill", func(t *testing.T) {
-		skillName := "test-skill"
-		skillDir := filepath.Join(skillsDir, skillName)
-
-		// Create skill directory with a file
-		os.MkdirAll(skillDir, 0o755)
-		os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644)
-
-		if err := installer.Uninstall(skillName); err != nil {
-			t.Errorf("Uninstall() error = %v", err)
-		}
-
-		// Verify directory was removed
-		if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
-			t.Error("skill directory still exists after uninstall")
-		}
-	})
-
-	t.Run("uninstall non-existent skill", func(t *testing.T) {
-		if err := installer.Uninstall("non-existent-skill"); err == nil {
-			t.Error("Uninstall() expected error for non-existent skill, got nil")
-		} else if !strings.Contains(err.Error(), "not found") {
-			t.Errorf("error message = %q, want 'not found'", err.Error())
-		}
-	})
-
-	t.Run("uninstall with path separator", func(t *testing.T) {
-		skillName := "owner/repo/skill-name"
-		skillDir := filepath.Join(skillsDir, "skill-name")
-
-		// Create skill directory
-		os.MkdirAll(skillDir, 0o755)
-		os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644)
-
-		if err := installer.Uninstall(skillName); err != nil {
-			t.Errorf("Uninstall() error = %v", err)
-		}
-
-		if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
-			t.Error("skill directory still exists after uninstall")
-		}
-	})
-
-	t.Run("uninstall with trailing slash", func(t *testing.T) {
-		skillName := "skill-name/"
-		skillDir := filepath.Join(skillsDir, "skill-name")
-
-		// Create skill directory
-		os.MkdirAll(skillDir, 0o755)
-		os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644)
-
-		if err := installer.Uninstall(skillName); err != nil {
-			t.Errorf("Uninstall() error = %v", err)
-		}
-
-		if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
-			t.Error("skill directory still exists after uninstall")
-		}
-	})
-}
-
-func TestSkillInstaller_InstallFromGitHub_SkillAlreadyExists(t *testing.T) {
-	tmpDir := t.TempDir()
-	skillsDir := filepath.Join(tmpDir, "skills")
-	os.MkdirAll(skillsDir, 0o755)
-
-	installer, err := NewSkillInstaller(tmpDir, "", "")
-	if err != nil {
-		t.Fatalf("NewSkillInstaller() error = %v", err)
-	}
-
-	// Create an existing skill directory
-	existingSkill := filepath.Join(skillsDir, "picoclaw")
-	os.MkdirAll(existingSkill, 0o755)
-	os.WriteFile(filepath.Join(existingSkill, "SKILL.md"), []byte("existing"), 0o644)
-
-	// Try to install the same skill - should fail
-	err = installer.InstallFromGitHub(context.Background(), "sipeed/picoclaw")
-	if err == nil {
-		t.Error("InstallFromGitHub() expected error for existing skill, got nil")
-	}
-	if !strings.Contains(err.Error(), "already exists") {
-		t.Errorf("error message = %q, want 'already exists'", err.Error())
-	}
-}
-
 func TestGitHubContent_Struct(t *testing.T) {
 	// Test that GitHubContent struct can be properly unmarshaled
 	jsonData := `{
@@ -882,7 +786,7 @@ func TestSkillInstaller_GetGithubDirAllFiles(t *testing.T) {
 	})
 }
 
-func TestSkillInstaller_InstallFromGitHub_WithToken(t *testing.T) {
+func TestSkillInstaller_InstallFromGitHubToDir_WithToken(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	var (
@@ -913,7 +817,7 @@ func TestSkillInstaller_InstallFromGitHub_WithToken(t *testing.T) {
 
 	// The fake API returns 404, so the install is expected to fail, but every
 	// GitHub API request must carry the configured token.
-	_ = installer.InstallFromGitHub(ctx, "owner/repo")
+	_, _ = installer.InstallFromGitHubToDir(ctx, "owner/repo", "", filepath.Join(tmpDir, "skills", "repo"))
 
 	mu.Lock()
 	defer mu.Unlock()

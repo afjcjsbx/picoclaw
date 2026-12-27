@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -5,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestValidateEditedConfig(t *testing.T) {
@@ -20,12 +22,12 @@ func TestValidateEditedConfig(t *testing.T) {
 		t.Fatalf("validateEditedConfig(valid) = %v, want nil", err)
 	}
 
-	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"command":"npx","bogus":1}}}}}`
+	invalid := `{"tools":{"mcp":{"enabled":true,"servers":{"x":{"enabled":true,"type":"websocket","command":"npx"}}}}}`
 	if err := os.WriteFile(path, []byte(invalid), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := validateEditedConfig(); err == nil {
-		t.Fatal("validateEditedConfig(invalid) = nil, want schema error")
+		t.Fatal("validateEditedConfig(invalid) = nil, want validation error")
 	}
 
 	if err := os.Remove(path); err != nil {

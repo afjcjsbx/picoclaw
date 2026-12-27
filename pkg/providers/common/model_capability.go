@@ -38,9 +38,36 @@ func ModelDeprecatesTemperature(model string) bool {
 	if model == "" {
 		return false
 	}
-	model = strings.ReplaceAll(model, ".", "-")
 
 	for _, marker := range temperatureDeprecatedModelMarkers {
+		if strings.Contains(model, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// audioInputModelMarkers lists model-name fragments known to accept audio
+// input natively. This is only a convenience fallback for configs that do not
+// declare input_modalities; providers still constrain whether audio can be
+// serialized on the wire.
+var audioInputModelMarkers = []string{
+	"audio",
+	"omni",
+	"voxtral",
+	"gemini",
+}
+
+// ModelSupportsAudioInput reports whether the model identifier belongs to a
+// known audio-capable family. Matching is case-insensitive and substring-based
+// so provider-prefixed IDs such as "openai/gpt-4o-audio-preview" and
+// "google/gemini-2.5-flash" are recognized.
+func ModelSupportsAudioInput(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return false
+	}
+	for _, marker := range audioInputModelMarkers {
 		if strings.Contains(model, marker) {
 			return true
 		}

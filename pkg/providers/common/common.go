@@ -20,7 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 )
 
 // Re-export protocol types used across providers.
@@ -28,6 +29,7 @@ type (
 	ToolCall               = protocoltypes.ToolCall
 	FunctionCall           = protocoltypes.FunctionCall
 	LLMResponse            = protocoltypes.LLMResponse
+	StreamChunk            = protocoltypes.StreamChunk
 	UsageInfo              = protocoltypes.UsageInfo
 	Message                = protocoltypes.Message
 	ToolDefinition         = protocoltypes.ToolDefinition
@@ -322,6 +324,18 @@ func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToo
 	return out
 }
 
+// HasInlineAudio reports whether any message carries an inline audio part.
+func HasInlineAudio(messages []Message) bool {
+	for _, m := range messages {
+		for _, mediaURL := range m.Media {
+			if strings.HasPrefix(mediaURL, "data:audio/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ParseDataAudioURL extracts the format and base64 data from a data:audio/... URL.
 func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	if !strings.HasPrefix(mediaURL, "data:audio/") {
@@ -335,7 +349,7 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	}
 
 	format, _, _ = strings.Cut(meta, ";")
-	format = strings.TrimSpace(format)
+	format = normalizeAudioFormat(format)
 	data = strings.TrimSpace(data)
 	if format == "" || data == "" {
 		return "", "", false
@@ -343,19 +357,40 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	return format, data, true
 }
 
+// normalizeAudioFormat maps MIME subtypes to the short format names expected
+// by OpenAI-compatible input_audio parts.
+func normalizeAudioFormat(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "mpeg", "mp3":
+		return "mp3"
+	case "x-wav", "wave", "x-pcm-wav", "vnd.wave":
+		return "wav"
+	case "x-m4a":
+		return "m4a"
+	default:
+		return format
+	}
+}
+
 // --- Response parsing ---
 
 // WireUsage is an OpenAI-compatible usage object, including the prompt-cache
-// breakdown that OpenAI and OpenRouter report under prompt_tokens_details.
+// breakdown that OpenAI and OpenRouter report under prompt_tokens_details and
+// the reasoning split reported under completion_tokens_details.
 type WireUsage struct {
 	UsageInfo
 	PromptTokensDetails *struct {
 		CachedTokens     int `json:"cached_tokens"`
 		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 }
 
-// Info converts u to a UsageInfo with the cache breakdown filled in. Nil-safe.
+// Info converts u to a UsageInfo with the cache and reasoning breakdown filled
+// in. Nil-safe.
 func (u *WireUsage) Info() *UsageInfo {
 	if u == nil {
 		return nil
@@ -364,6 +399,9 @@ func (u *WireUsage) Info() *UsageInfo {
 	if d := u.PromptTokensDetails; d != nil {
 		info.CacheReadTokens = d.CachedTokens
 		info.CacheCreationTokens = d.CacheWriteTokens
+	}
+	if d := u.CompletionTokensDetails; d != nil {
+		info.ReasoningTokens = d.ReasoningTokens
 	}
 	return &info
 }
@@ -610,16 +648,19 @@ func WrapHTMLResponseError(statusCode int, body []byte, contentType, apiBase str
 	}
 }
 
-// ResponsePreview returns a truncated preview of response body for error messages.
+// ResponsePreview returns a truncated preview of a response body for error
+// messages. Provider bodies are untrusted and sometimes echo request
+// credentials, so they are masked before truncation: previewing first would
+// leave a partial secret at the cut.
 func ResponsePreview(body []byte, maxLen int) string {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
+	trimmed := redact.Text(string(bytes.TrimSpace(body)))
+	if trimmed == "" {
 		return "<empty>"
 	}
 	if len(trimmed) <= maxLen {
-		return string(trimmed)
+		return trimmed
 	}
-	return string(trimmed[:maxLen]) + "..."
+	return trimmed[:maxLen] + "..."
 }
 
 func leadingTrimmedPrefix(body []byte, maxLen int) []byte {

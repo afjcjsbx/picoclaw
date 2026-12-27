@@ -58,24 +58,26 @@ Sessions last about 31 days but are invalidated when the launcher restarts, so a
 | `/credentials` | Manage provider credentials (OpenAI, Anthropic, Google Antigravity) |
 | `/channels` | Configure any supported channel from a shared catalog; QR-based binding for WeChat and WeCom |
 | `/agent/hub`, `/agent/skills`, `/agent/tools` | Browse and import skills; view and toggle agent tools |
-| `/agent/subagents` | Review the agent roster, configure spawn/delegate permissions and subagent model overrides, tune global sub-turn limits, and watch active subagent tasks live |
+| `/agent/subagents` | Review the agent roster, configure spawn permissions and subagent model overrides, tune global sub-turn limits, and watch active subagent tasks live |
 | `/agent/cron` | View scheduled jobs with their last-run status and stats; trigger a job immediately, enable/disable, or remove it |
 | `/agent/mcp` | View MCP server connection status and tool lists; add, edit, enable/disable, and remove MCP servers |
-| `/config` | Edit agent defaults, self-evolution, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision) |
+| `/config` | Edit agent defaults, self-evolution, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision, subagent) |
 | `/config/raw` | Edit `config.json` as raw JSON in a text area; useful for settings the form UI does not expose |
 | `/logs` | Follow the in-memory Gateway log buffer and clear it |
 
 ### Voice messages
 
-The chat composer has a microphone button to the left of the send button. Press it to record a voice message; press the stop button (or wait for the 5-minute limit) to send it immediately, so no extra send step is needed. The recording is uploaded to the Gateway and, when a voice transcription model is configured, transcribed before the agent replies. Audio never leaves your machine except for the transcription request to the configured provider. Browsers without `MediaRecorder` hide the button or show an error. The microphone API is only available in a secure context, so when the dashboard is opened over plain HTTP on a LAN address the button explains that HTTPS or localhost is required; use `http://localhost:18800` on the launcher machine or terminate TLS in front of it.
+The chat composer has a microphone button to the left of the send button. Press it to record a voice message; press the stop button (or wait for the 5-minute limit) to send it immediately, so no extra send step is needed. The recording is uploaded to the Gateway. If the active model accepts audio input natively, the clip is sent directly to that model; otherwise, when a voice transcription model is configured, it is transcribed before the agent replies. Audio never leaves your machine except for the model request or the transcription request to the configured provider. Browsers without `MediaRecorder` hide the button or show an error. The microphone API is only available in a secure context, so when the dashboard is opened over plain HTTP on a LAN address the button explains that HTTPS or localhost is required; use `http://localhost:18800` on the launcher machine or terminate TLS in front of it.
 
 ### Stopping a reply
 
-While the agent is generating a response, the send button becomes a stop button. Clicking it sends the existing `/stop` command to cancel the active turn; the composer text and pending attachments are kept.
+While the agent is generating a response, the send button becomes a stop button. Clicking it sends the existing `/stop` command to cancel the active turn; the composer text and pending attachments are kept. Foreground commands that steering moved to a background session for this conversation are stopped too; explicit background jobs keep running.
 
 ### Token usage
 
 Assistant replies show input, output, and total token counts when the provider reports usage. Hover the usage badge for the full breakdown. Usage is aggregated across all model calls in a turn, including tool-call iterations. When pricing is available, the badge also shows a per-turn cost: a leading `~` marks an estimate derived from public list prices, while a cost reported by the backend is shown as-is. The badge also shows output tokens per second, derived from the total LLM call time (`duration_ms`) recorded by the backend for the turn. Usage is stored with session history, so the badge remains visible after reloading the page or reopening the conversation.
+
+The context ring next to the composer shows how much of the model context window the conversation is using. Hover it (or tap it on touch devices) to see the context window percentage and token count, the cumulative input and output tokens of the session, the cache hit rate of the last reply, and the cumulative cost.
 
 The **Gateway** runs as a subprocess managed through the launcher (`picoclaw gateway -E`, with `-d` when debug logging is on). The top bar lets you start, stop, and restart it, and shows its state. Auto-start only happens when a usable default model is configured; otherwise use **Start Gateway** after adding credentials in `/models` or `/credentials`.
 
@@ -94,7 +96,8 @@ Remote-facing deployments are controlled by the launcher config (also editable f
 | --- | --- |
 | `allowed_cidrs` | IP allowlist for non-local clients |
 | `allow_localhost_bypass` | Allow localhost without restriction (default `true`) |
-| `trusted_proxy_cidrs` | CIDRs whose forwarding headers are trusted (for reverse proxies) |
+| `trusted_proxy_cidrs` | CIDRs whose forwarding headers are trusted (for reverse proxies), including `X-Forwarded-Proto`/`X-Forwarded-Host` for Pico WebSocket origin checks |
+| `allowed_origins` | Extra browser origins allowed to open the launcher-proxied Pico WebSocket (`/pico/ws`). The launcher origin is always allowed; missing or foreign `Origin` headers are rejected. Use `["*"]` to explicitly allow all origins |
 
 > [!WARNING]
 > Never expose the launcher directly to the public internet. The dashboard is protected by its password and the IP allowlist; if you need public access, put it behind a reverse proxy with TLS. The session cookie is only marked `Secure` when TLS is terminated in front of the launcher (or `X-Forwarded-Proto: https` is trusted).

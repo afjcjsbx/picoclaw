@@ -8,12 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/responses"
-
-	"github.com/sipeed/picoclaw/pkg/providers/common"
-	orc "github.com/sipeed/picoclaw/pkg/providers/openai_responses_common"
-	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	orc "github.com/afjcjsbx/picoclaw/pkg/providers/openai_responses_common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 type (
@@ -47,13 +44,6 @@ func WithRequestTimeout(timeout time.Duration) Option {
 		if timeout > 0 {
 			p.httpClient.Timeout = timeout
 		}
-	}
-}
-
-// WithUserAgent sets the User-Agent header for requests.
-func WithUserAgent(userAgent string) Option {
-	return func(p *Provider) {
-		p.userAgent = userAgent
 	}
 }
 
@@ -135,36 +125,32 @@ func (p *Provider) Chat(
 
 	input, instructions := orc.TranslateMessages(messages)
 
-	requestBody := responses.ResponseNewParams{
+	requestBody := orc.Request{
 		Model: model,
-		Input: responses.ResponseNewParamsInputUnion{
-			OfInputItemList: input,
-		},
-		Store: openai.Opt(false),
+		Input: input,
+		Store: false,
 	}
 
 	if instructions != "" {
-		requestBody.Instructions = openai.Opt(instructions)
+		requestBody.Instructions = instructions
 	}
 
 	if len(tools) > 0 {
 		enableWebSearch, _ := options["native_search"].(bool)
 		requestBody.Tools = orc.TranslateTools(tools, enableWebSearch)
-		requestBody.ToolChoice = responses.ResponseNewParamsToolChoiceUnion{
-			OfToolChoiceMode: openai.Opt(responses.ToolChoiceOptionsAuto),
-		}
+		requestBody.ToolChoice = "auto"
 	}
 
 	if maxTokens, ok := common.AsInt(options["max_tokens"]); ok {
-		requestBody.MaxOutputTokens = openai.Opt(int64(maxTokens))
+		requestBody.MaxOutputTokens = &maxTokens
 	}
 
 	if temperature, ok := common.AsFloat(options["temperature"]); ok {
-		requestBody.Temperature = openai.Opt(temperature)
+		requestBody.Temperature = &temperature
 	}
 
 	if cacheKey, ok := options["prompt_cache_key"].(string); ok && cacheKey != "" {
-		requestBody.PromptCacheKey = openai.Opt(cacheKey)
+		requestBody.PromptCacheKey = cacheKey
 	}
 
 	req, err := common.NewJSONRequest(ctx, "POST", requestURL, requestBody)

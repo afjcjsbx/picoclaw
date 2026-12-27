@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,10 +12,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 // Session search is designed to stay cheap even with many long conversations:
@@ -72,7 +72,6 @@ type sessionSearchCandidate struct {
 	id      string
 	key     string
 	path    string
-	legacy  bool
 	skip    int
 	updated time.Time
 }
@@ -90,9 +89,10 @@ type sessionSearchScanner struct {
 }
 
 func newSessionSearchScanner(query string, maxArgs, perSessionLimit int) *sessionSearchScanner {
+	query, lower := textutil.FoldQuery(query)
 	return &sessionSearchScanner{
 		query:           query,
-		queryLowerRunes: []rune(strings.ToLower(query)),
+		queryLowerRunes: lower,
 		maxArgs:         maxArgs,
 		perSessionLimit: perSessionLimit,
 		hits:            make([]sessionSearchHit, 0, perSessionLimit),
@@ -124,11 +124,11 @@ func (s *sessionSearchScanner) feed(msg providers.Message) {
 		if entry.Kind != "" && entry.Kind != "normal" {
 			continue
 		}
-		content := entry.Content
+		content := textutil.Normalize(entry.Content)
 		if content == "" {
 			continue
 		}
-		idx := indexFold(content, s.query, s.queryLowerRunes)
+		idx := textutil.IndexFold(content, s.query, s.queryLowerRunes)
 		if idx < 0 {
 			continue
 		}
@@ -261,12 +261,7 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 				candidate := chunk[i]
 				scanner := newSessionSearchScanner(query, maxArgs, maxSessionSearchPerSession)
 
-				var scanErr error
-				if candidate.legacy {
-					scanErr = h.scanSessionFileLegacy(ctx, candidate.path, scanner)
-				} else {
-					scanErr = h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
-				}
+				scanErr := h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
 				if scanErr != nil {
 					return
 				}
@@ -321,47 +316,18 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
 	candidates := make([]sessionSearchCandidate, 0)
-	seen := make(map[string]struct{})
 
 	if refs, err := h.findPicoJSONLSessions(dir); err == nil {
 		for _, ref := range refs {
-			base := filepath.Join(dir, sanitizeSessionKey(ref.Key))
-			path := base + ".jsonl"
-			meta, _ := h.readSessionMeta(base+".meta.json", ref.Key)
+			path := filepath.Join(dir, memory.SessionFileBase(ref.Key)) + ".jsonl"
+			meta, _, _ := memory.ReadSessionMeta(dir, ref.Key)
 
-			updated := meta.UpdatedAt
-			if updated.IsZero() {
-				if info, statErr := os.Stat(path); statErr == nil {
-					updated = info.ModTime()
-				}
-			}
-
-			seen[ref.ID] = struct{}{}
 			candidates = append(candidates, sessionSearchCandidate{
 				id:      ref.ID,
 				key:     ref.Key,
 				path:    path,
 				skip:    meta.Skip,
-				updated: updated,
-			})
-		}
-	}
-
-	if legacyRefs, err := h.findLegacyPicoSessions(dir); err == nil {
-		for _, ref := range legacyRefs {
-			if _, exists := seen[ref.ID]; exists {
-				continue
-			}
-			updated := time.Time{}
-			if info, statErr := os.Stat(ref.Path); statErr == nil {
-				updated = info.ModTime()
-			}
-			seen[ref.ID] = struct{}{}
-			candidates = append(candidates, sessionSearchCandidate{
-				id:      ref.ID,
-				path:    ref.Path,
-				legacy:  true,
-				updated: updated,
+				updated: meta.UpdatedAt,
 			})
 		}
 	}
@@ -383,97 +349,23 @@ func (h *Handler) scanSessionFileJSONL(
 	skip int,
 	scanner *sessionSearchScanner,
 ) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	lineScanner := bufio.NewScanner(file)
-	lineScanner.Buffer(make([]byte, 0, 64*1024), maxSessionJSONLLineSize)
-
-	seen := 0
-	processed := 0
-	for lineScanner.Scan() {
-		line := lineScanner.Bytes()
-		if len(line) == 0 {
-			continue
+	var ctxErr error
+	_, err := memory.EachSessionLine(path, skip, func(i int, line []byte) bool {
+		if (i+1)%sessionSearchCancelCheck == 0 && ctx.Err() != nil {
+			ctxErr = ctx.Err()
+			return false
 		}
-		seen++
-		if seen <= skip {
-			continue
-		}
-		processed++
-		if processed%sessionSearchCancelCheck == 0 && ctx.Err() != nil {
-			return ctx.Err()
-		}
-
 		var msg providers.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
+			return true
 		}
 		scanner.feed(msg)
-		if scanner.full() {
-			return nil
-		}
-	}
-	return lineScanner.Err()
-}
-
-func (h *Handler) scanSessionFileLegacy(
-	ctx context.Context,
-	path string,
-	scanner *sessionSearchScanner,
-) error {
-	sess, err := h.readLegacySession(path)
+		return !scanner.full()
+	})
 	if err != nil {
 		return err
 	}
-	for _, msg := range sess.Messages {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		scanner.feed(msg)
-		if scanner.full() {
-			return nil
-		}
-	}
-	return nil
-}
-
-// indexFold finds query inside content case-insensitively, returning the byte
-// offset in content. It avoids allocating a lowercased copy of the content,
-// which matters because conversations can be large.
-func indexFold(content, query string, queryLowerRunes []rune) int {
-	if len(queryLowerRunes) == 0 {
-		return -1
-	}
-	if idx := strings.Index(content, query); idx >= 0 {
-		return idx
-	}
-
-	for start := 0; start < len(content); {
-		matched := true
-		i := start
-		for k := 0; k < len(queryLowerRunes); k++ {
-			if i >= len(content) {
-				matched = false
-				break
-			}
-			r, size := utf8.DecodeRuneInString(content[i:])
-			if unicode.ToLower(r) != queryLowerRunes[k] {
-				matched = false
-				break
-			}
-			i += size
-		}
-		if matched {
-			return start
-		}
-		_, size := utf8.DecodeRuneInString(content[start:])
-		start += size
-	}
-	return -1
+	return ctxErr
 }
 
 // buildSessionSearchSnippet returns a context window around the match plus the

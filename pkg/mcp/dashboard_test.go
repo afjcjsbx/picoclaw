@@ -1,3 +1,5 @@
+//go:build !no_mcp
+
 package mcp
 
 import (
@@ -7,7 +9,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestBuildDashboardResponseRedactsSecrets(t *testing.T) {
@@ -92,6 +94,23 @@ func TestBuildDashboardResponseKeepsConfiguredEnabledWhenIntegrationDisabled(t *
 	}
 	if !server.ConfiguredEnabled {
 		t.Fatal("configured enabled state = false, want true")
+	}
+}
+
+func TestBuildDashboardResponseReportsIdleLazyServerWithCachedTools(t *testing.T) {
+	response := BuildDashboardResponse(true, false, false, map[string]ServerStatus{
+		"lazy": {
+			Name:   "lazy",
+			Config: config.MCPServerConfig{Enabled: true, Command: "npx", Lazy: true},
+			State:  ConnectionIdle,
+			Tools:  []*sdkmcp.Tool{{Name: "echo"}},
+		},
+	})
+	if len(response.Servers) != 1 {
+		t.Fatalf("servers = %#v", response.Servers)
+	}
+	if server := response.Servers[0]; server.Status != "idle" || server.ToolCount != 1 {
+		t.Fatalf("server = status %q, tools %d; want idle, 1", server.Status, server.ToolCount)
 	}
 }
 

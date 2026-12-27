@@ -6,8 +6,8 @@
 package agent
 
 import (
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 const (
@@ -35,6 +35,12 @@ type ContextProtection struct {
 	ProtectLastN        int
 	MinTailUserMessages int
 	TailTokenBudget     int
+	// SummarizeThreshold is the prompt size at which the model this policy was
+	// resolved for starts summarizing. Only a per-request override carries it:
+	// summarizing the active turn's middle is gated on a share of it, so a
+	// smaller serving model than the agent's primary does not wait for a middle
+	// the primary's threshold would call big enough. Zero means the agent's own.
+	SummarizeThreshold int
 }
 
 // historyProtection describes where the protected head and tail start in a
@@ -101,20 +107,14 @@ func resolveContextProtection(
 	return protection
 }
 
-// computeHistoryProtection resolves the protected head and tail for
-// history[:compactableEnd]. compactableEnd is the end of the region eligible
-// for compaction: it excludes the active turn so compaction never folds it
-// into a summary.
-//
-// The head is a fixed message count, aligned forward so an assistant tool call
-// is never split from its tool results. The tail is the union of the
-// protect_last_n message floor, a backward token-budget walk, and the
-// min_tail_user_messages guarantee; it starts at a turn boundary so tool-call
-// sequences are not torn apart. agent must be non-nil.
-func computeHistoryProtection(
+// computeHistoryProtectionWith resolves the protected head and tail for
+// history[:compactableEnd] and applies an optional active-model protection
+// override. A nil override keeps the agent's resolved primary-model policy.
+func computeHistoryProtectionWith(
 	history []providers.Message,
 	compactableEnd int,
 	agent *AgentInstance,
+	override *ContextProtection,
 ) historyProtection {
 	if compactableEnd < 0 {
 		compactableEnd = 0
@@ -123,6 +123,9 @@ func computeHistoryProtection(
 		compactableEnd = len(history)
 	}
 	cfg := agent.Protection
+	if override != nil {
+		cfg = *override
+	}
 	headEnd := alignHeadEnd(history, min(cfg.ProtectFirstN, compactableEnd), compactableEnd)
 
 	// Resolve the tail against the full history. The active turn
@@ -170,6 +173,22 @@ func pruneProtectedHistory(
 	protection historyProtection,
 	agent *AgentInstance,
 ) bool {
+	workspace := ""
+	if agent != nil {
+		workspace = agent.Workspace
+	}
+	return pruneProtectedHistoryWithWorkspace(history, protection, agent, workspace)
+}
+
+// pruneProtectedHistoryWithWorkspace is pruneProtectedHistory with an explicit
+// archive workspace. An empty workspace disables disk archives while keeping
+// in-memory pruning.
+func pruneProtectedHistoryWithWorkspace(
+	history []providers.Message,
+	protection historyProtection,
+	agent *AgentInstance,
+	workspace string,
+) bool {
 	// Prefer the snapped tail when it is a real protected boundary (a backward
 	// snap). When there is no safe Turn boundary, the unsnapped target still
 	// separates old outputs from the floors; pruning does not need a Turn cut
@@ -184,14 +203,14 @@ func pruneProtectedHistory(
 		history,
 		protection.headEnd,
 		tailStart,
-		agent.Workspace,
+		workspace,
 	)
 	if pruneToolResultsToBudget(
 		history,
 		tailStart,
 		protection.compactableEnd,
 		len(history),
-		agent.Workspace,
+		workspace,
 		agent.Provider,
 		protection.tailTokenBudget,
 	) {

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func modelConfigIdentityKey(mc *config.ModelConfig) string {
@@ -51,6 +51,7 @@ func modelConfigResolutionKey(defaultProvider string, mc *config.ModelConfig) st
 		Streaming           config.ModelStreamingConfig `json:"streaming"`
 		ExtraBody           map[string]any              `json:"extra_body"`
 		CustomHeaders       map[string]string           `json:"custom_headers"`
+		InputModalities     []string                    `json:"input_modalities"`
 	}{
 		ModelName: mc.ModelName, Provider: provider, Model: modelID,
 		APIBase: mc.APIBase, Proxy: mc.Proxy, AuthMethod: mc.AuthMethod,
@@ -60,6 +61,7 @@ func modelConfigResolutionKey(defaultProvider string, mc *config.ModelConfig) st
 		ProviderSort:  mc.ProviderSort,
 		ThinkingLevel: mc.ThinkingLevel, ToolSchemaTransform: mc.ToolSchemaTransform,
 		Streaming: mc.Streaming, ExtraBody: mc.ExtraBody, CustomHeaders: mc.CustomHeaders,
+		InputModalities: mc.InputModalities,
 	})
 	if err != nil {
 		return ""

@@ -53,32 +53,32 @@ export function getOriginLabel(origin: string, t: TFunction) {
 
 export function getOriginAccentClasses(origin: string) {
   if (origin === "manual") {
-    return "bg-emerald-100 text-emerald-700"
+    return "bg-pc-red/10 text-foreground ring-1 ring-border"
   }
   if (origin === "third_party") {
-    return "bg-sky-100 text-sky-700"
+    return "bg-pc-orange/10 text-foreground ring-1 ring-border"
   }
   if (origin === "plugin") {
-    return "bg-violet-100 text-violet-700"
+    return "bg-pc-tangerine/10 text-foreground ring-1 ring-border"
   }
   if (origin === "builtin") {
-    return "bg-amber-100 text-amber-700"
+    return "bg-pc-yellow/10 text-foreground ring-1 ring-border"
   }
   return "bg-muted text-muted-foreground"
 }
 
 export function getOriginBadgeClasses(origin: string) {
   if (origin === "manual") {
-    return "bg-emerald-100 text-emerald-700"
+    return "bg-pc-red/10 text-foreground ring-1 ring-border"
   }
   if (origin === "third_party") {
-    return "bg-sky-100 text-sky-700"
+    return "bg-pc-orange/10 text-foreground ring-1 ring-border"
   }
   if (origin === "plugin") {
-    return "bg-violet-100 text-violet-700"
+    return "bg-pc-tangerine/10 text-foreground ring-1 ring-border"
   }
   if (origin === "builtin") {
-    return "bg-amber-100 text-amber-700"
+    return "bg-pc-yellow/10 text-foreground ring-1 ring-border"
   }
   return "bg-muted text-muted-foreground"
 }
