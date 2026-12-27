@@ -54,9 +54,14 @@ func TestExternalContentDefense(t *testing.T) {
 		w == WrapExternalContent("payload", WrapOptions{Source: SourceWebFetch, IncludeWarning: true}) {
 		t.Fatal("warning missing or nonce reused")
 	}
-	if strings.Contains(WrapSanitizedWebContent("x", SourceWebSearch), externalContentWarning) ||
-		!strings.Contains(WrapSanitizedWebContent("x", SourceWebFetch), externalContentWarning) {
-		t.Fatal("web warning policy mismatch")
+	if strings.Contains(
+		WrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebSearch}),
+		externalContentWarning,
+	) || !strings.Contains(
+		WrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebFetch, IncludeWarning: true}),
+		externalContentWarning,
+	) {
+		t.Fatal("warning policy mismatch")
 	}
 	sanitized := TruncateSanitizedExternalContent("text <|im_start|>", 100)
 	wrappedSanitized := WrapSanitizedExternalContent(sanitized, WrapOptions{Source: SourceAPI})

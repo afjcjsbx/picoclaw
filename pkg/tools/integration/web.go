@@ -1555,18 +1555,19 @@ type WebSearchTool struct {
 }
 
 func wrapWebContent(content string, cfg config.PromptInjectionConfig, source security.ExternalContentSource) string {
-	if !cfg.Enabled || !cfg.WrapWeb {
-		return content
+	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+		Enabled:          cfg.Enabled && cfg.WrapWeb,
+		Source:           source,
+		IncludeWarning:   source == security.SourceWebFetch,
+		MaxChars:         cfg.MaxWrappedChars,
+		DetectSuspicious: cfg.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in web content", map[string]any{
+			"source": source, "patterns": hits,
+		})
 	}
-	content = security.TruncateSanitizedExternalContent(content, cfg.MaxWrappedChars)
-	if cfg.LogSuspicious {
-		if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
-			logger.WarnCF("security", "suspicious pattern in web content", map[string]any{
-				"source": source, "patterns": hits,
-			})
-		}
-	}
-	return security.WrapSanitizedWebContent(content, source)
+	return wrapped
 }
 
 func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {

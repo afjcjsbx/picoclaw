@@ -322,22 +322,26 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 
 func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
 	pi := al.GetConfig().Tools.PromptInjection
-	if pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(al.GetConfig(), msg) {
-		content := security.TruncateSanitizedExternalContent(msg.Content, pi.MaxWrappedChars)
-		if pi.LogSuspicious {
-			if hits := security.DetectSuspiciousPatterns(content); len(hits) > 0 {
-				logger.WarnCF(
-					"security",
-					"suspicious pattern in inbound channel message",
-					map[string]any{"source": msg.Channel, "patterns": hits},
-				)
-			}
-		}
-		return security.WrapSanitizedExternalContent(content, security.WrapOptions{
-			Source: security.SourceChannelMessage, Sender: msg.SenderID, IncludeWarning: true,
-		}), true
+	enabled := pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(al.GetConfig(), msg)
+	if !enabled {
+		return msg.Content, false
 	}
-	return msg.Content, false
+	content, hits := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
+		Enabled:          true,
+		Source:           security.SourceChannelMessage,
+		Sender:           msg.SenderID,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF(
+			"security",
+			"suspicious pattern in inbound channel message",
+			map[string]any{"source": msg.Channel, "patterns": hits},
+		)
+	}
+	return content, true
 }
 
 // isTrustedDirectSender mirrors the channel allow-list policy for direct messages.

@@ -346,12 +346,33 @@ func WrapSanitizedExternalContent(content string, opts WrapOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// WrapSanitizedWebContent wraps already-sanitized web content.
-func WrapSanitizedWebContent(content string, source ExternalContentSource) string {
-	if source != SourceWebFetch {
-		source = SourceWebSearch
+type WrapPolicy struct {
+	Enabled          bool
+	Source           ExternalContentSource
+	Sender           string
+	TaskName         string
+	IncludeWarning   bool
+	MaxChars         int
+	DetectSuspicious bool
+}
+
+// WrapConfiguredExternalContent runs the shared sanitize, truncate, advisory
+// suspicious-pattern detection, and boundary wrapping pipeline.
+func WrapConfiguredExternalContent(content string, policy WrapPolicy) (string, []string) {
+	if !policy.Enabled {
+		return content, nil
 	}
-	return WrapSanitizedExternalContent(content, WrapOptions{Source: source, IncludeWarning: source == SourceWebFetch})
+	content = TruncateSanitizedExternalContent(content, policy.MaxChars)
+	var hits []string
+	if policy.DetectSuspicious {
+		hits = DetectSuspiciousPatterns(content)
+	}
+	return WrapSanitizedExternalContent(content, WrapOptions{
+		Source:         policy.Source,
+		Sender:         policy.Sender,
+		TaskName:       policy.TaskName,
+		IncludeWarning: policy.IncludeWarning,
+	}), hits
 }
 
 type suspiciousPattern struct {
