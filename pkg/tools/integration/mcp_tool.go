@@ -461,9 +461,10 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 	)
 	storedText := persistedText
 	if t.promptInjection.Enabled && t.promptInjection.WrapMCPResults {
-		storedText = security.ExternalArtifactMarker + security.WrapExternalContent(
-			persistedText, security.WrapOptions{Source: security.SourceAPI, IncludeWarning: true},
-		)
+		// Store the raw payload with a provenance marker; read_file wraps
+		// every page once at the model boundary instead of wrapping at both
+		// persist and read time.
+		storedText = security.ExternalArtifactMarker + persistedText
 	}
 	path, err := toolshared.PersistTextArtifact(dir, pattern, storedText)
 	if err != nil {

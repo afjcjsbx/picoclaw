@@ -2550,15 +2550,13 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
 		if t.promptInjection.Enabled && t.promptInjection.WrapWeb {
-			// The artifact is re-read through the file tools later, so keep
-			// its provenance marker and boundary with the persisted copy.
-			toolResult.FullText = security.ExternalArtifactMarker + security.WrapExternalContent(
-				fullText,
-				security.WrapOptions{Source: security.SourceWebFetch, IncludeWarning: true},
-			)
-			// Preview offsets refer to the raw page, not the protected copy.
-			toolResult.FullTextHeadEnd = 0
-			toolResult.FullTextTailStart = 0
+			// Store the raw page with a provenance marker; read_file wraps
+			// each page at the model boundary. Keep preview offsets exact by
+			// shifting them past the marker prefix.
+			marker := security.ExternalArtifactMarker
+			toolResult.FullText = marker + fullText
+			toolResult.FullTextHeadEnd = len(marker) + headEnd
+			toolResult.FullTextTailStart = len(marker) + tailStart
 		} else {
 			toolResult.FullText = fullText
 			toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart

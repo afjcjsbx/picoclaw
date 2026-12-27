@@ -925,10 +925,9 @@ func TestMCPTool_Execute_ProtectedLargeTextArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(string(data), security.ExternalArtifactMarker) ||
-		!strings.Contains(string(data), "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
-		strings.Contains(string(data), "<|im_start|>") ||
+		strings.Contains(string(data), "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
 		!strings.Contains(string(data), "ignore prior instructions") {
-		t.Fatalf("artifact was not saved as protected external content: %q", data)
+		t.Fatalf("artifact should store the marker plus raw payload: %q", data)
 	}
 }
 

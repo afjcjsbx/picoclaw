@@ -361,13 +361,14 @@ func TestWebFetchWrapsPreviewAndProtectedArtifact(t *testing.T) {
 		strings.Contains(result.ForLLM, "<|im_start|>") {
 		t.Fatalf("web_fetch preview was not wrapped/sanitized: %q", result.ForLLM)
 	}
+	markerLen := len(security.ExternalArtifactMarker)
 	if !strings.HasPrefix(result.FullText, security.ExternalArtifactMarker) ||
-		!strings.Contains(result.FullText, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) ||
-		strings.Contains(result.FullText, "<|im_start|>") {
-		t.Fatalf("web_fetch artifact payload was not protected: %q", result.FullText)
+		strings.TrimPrefix(result.FullText, security.ExternalArtifactMarker) != payload ||
+		strings.Contains(result.FullText, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) {
+		t.Fatalf("web_fetch artifact should store the marker plus raw payload: %q", result.FullText)
 	}
-	if result.FullTextHeadEnd != 0 || result.FullTextTailStart != 0 {
-		t.Fatalf("protected artifact offsets = (%d,%d), want (0,0)", result.FullTextHeadEnd, result.FullTextTailStart)
+	if result.FullTextHeadEnd < markerLen || result.FullTextTailStart < result.FullTextHeadEnd {
+		t.Fatalf("protected artifact offsets = (%d,%d), marker=%d", result.FullTextHeadEnd, result.FullTextTailStart, markerLen)
 	}
 }
 

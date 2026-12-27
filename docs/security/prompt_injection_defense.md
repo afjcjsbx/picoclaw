@@ -18,8 +18,9 @@ fullwidth characters, angle-bracket homoglyphs, and zero-width characters.
 Suspicious phrases are logged for monitoring; they never block a result. This is
 defense in depth, not a guarantee that every model will follow the boundary.
 
-Persisted untrusted artifacts carry a provenance marker and are wrapped again on
-every `read_file` page, so reading an artifact later cannot bypass the boundary.
+Persisted untrusted artifacts carry a provenance marker with the raw payload;
+every `read_file` page is wrapped once at read time, so reading an artifact
+later cannot bypass the boundary and artifacts are not double-wrapped.
 
 ## Trust policy
 
