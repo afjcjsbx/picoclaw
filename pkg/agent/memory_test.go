@@ -82,6 +82,9 @@ func TestMemorySnapshotWrapsStoredContent(t *testing.T) {
 	if strings.Contains(got, "<|im_start|>") {
 		t.Fatalf("snapshot kept raw special token: %s", got)
 	}
+	if strings.Count(got, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`) != 1 {
+		t.Fatalf("snapshot should use one boundary for the combined memory block: %s", got)
+	}
 }
 
 func TestMemorySnapshotRespectsConfig(t *testing.T) {

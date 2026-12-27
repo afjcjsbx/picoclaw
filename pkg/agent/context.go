@@ -100,7 +100,7 @@ func (cb *ContextBuilder) WithPromptInjectionConfig(cfg config.PromptInjectionCo
 	return cb
 }
 
-func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string {
+func (cb *ContextBuilder) wrapSummary(summary string) string {
 	if strings.TrimSpace(summary) == "" {
 		return summary
 	}
@@ -112,7 +112,7 @@ func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string
 		MaxChars:         pi.MaxWrappedChars,
 		DetectSuspicious: pi.LogSuspicious,
 	})
-	if logSuspicious && len(hits) > 0 {
+	if len(hits) > 0 {
 		logger.WarnCF("security", "suspicious pattern in context summary", map[string]any{
 			"source": "summary", "patterns": hits,
 		})
@@ -705,7 +705,7 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	const dynamicContextChars = 300
 
 	totalChars := utf8.RuneCountInString(staticPrompt) + dynamicContextChars
-	totalChars += utf8.RuneCountInString(cb.memory.Snapshot())
+	totalChars += utf8.RuneCountInString(cb.memory.rawSnapshot())
 
 	if skillsText := cb.buildActiveSkillsContext(activeSkills); skillsText != "" {
 		totalChars += utf8.RuneCountInString(skillsText)
@@ -726,7 +726,6 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	}
 
 	if summary != "" {
-		summary = cb.wrapSummary(summary, false)
 		// Matches the CONTEXT_SUMMARY: prefix added in BuildMessages
 		const summaryPrefix = "CONTEXT_SUMMARY: The following is an approximate summary of prior conversation " +
 			"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n"
@@ -1189,7 +1188,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		contentBlocks = append(contentBlocks, promptContentBlock(runtimePart, nil))
 
 		if req.Summary != "" {
-			summary := cb.wrapSummary(req.Summary, true)
+			summary := cb.wrapSummary(req.Summary)
 			summaryPart := PromptPart{
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,

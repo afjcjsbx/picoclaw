@@ -87,24 +87,7 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 		rel = path
 	}
 	label := filepath.ToSlash(rel)
-	text := fitMemory(string(data), limit, label, path)
-	if text == "" {
-		return ""
-	}
-	pi := ms.promptInjection
-	wrapped, hits := security.WrapConfiguredExternalContent(text, security.WrapPolicy{
-		Enabled:          pi.Enabled && pi.WrapRecall,
-		Source:           security.SourceMemory,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
-	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in memory content", map[string]any{
-			"source": "memory", "path": label, "patterns": hits,
-		})
-	}
-	return wrapped
+	return fitMemory(string(data), limit, label, path)
 }
 
 // recentDailyNotes returns the daily notes of the last N days, newest first,
@@ -120,10 +103,9 @@ func (ms *MemoryStore) recentDailyNotes(days, limit int) string {
 	return strings.Join(notes, "\n\n---\n\n")
 }
 
-// Snapshot renders the memory block of the system prompt: long-term memory,
-// the user profile and recent daily notes, each within its configured limit.
-// It returns "" when there is nothing to show.
-func (ms *MemoryStore) Snapshot() string {
+// rawSnapshot renders the memory block without wrapping. Each section is
+// bounded by its configured limit.
+func (ms *MemoryStore) rawSnapshot() string {
 	var sections []string
 	add := func(title, text string) {
 		if text != "" {
@@ -143,6 +125,32 @@ func (ms *MemoryStore) Snapshot() string {
 		)
 	}
 	return strings.Join(sections, "\n\n---\n\n")
+}
+
+// Snapshot renders the memory block of the system prompt: long-term memory,
+// the user profile and recent daily notes, each within its configured limit.
+// The combined block is wrapped once so stored memory cannot inject
+// instructions without repeating the boundary around every file. It returns ""
+// when there is nothing to show.
+func (ms *MemoryStore) Snapshot() string {
+	raw := ms.rawSnapshot()
+	if raw == "" {
+		return ""
+	}
+	pi := ms.promptInjection
+	wrapped, hits := security.WrapConfiguredExternalContent(raw, security.WrapPolicy{
+		Enabled:          pi.Enabled && pi.WrapRecall,
+		Source:           security.SourceMemory,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in memory content", map[string]any{
+			"source": "memory", "patterns": hits,
+		})
+	}
+	return wrapped
 }
 
 // fitMemory bounds text to limit characters without touching the file it came
