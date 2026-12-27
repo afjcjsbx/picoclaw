@@ -305,8 +305,10 @@ func sourceLabel(source ExternalContentSource) string {
 	return "External"
 }
 
+var metadataReplacer = strings.NewReplacer("\r", " ", "\n", " ")
+
 func metadataLine(name, value string) string {
-	value = strings.NewReplacer("\r", " ", "\n", " ").Replace(sanitizeExternalContentText(value))
+	value = metadataReplacer.Replace(sanitizeExternalContentText(value))
 	if value == "" {
 		return ""
 	}
@@ -318,7 +320,7 @@ func WrapExternalContent(content string, opts WrapOptions) string {
 }
 
 // WrapSanitizedExternalContent wraps content that has already passed through
-// SanitizeExternalContentText (or TruncateSanitizedExternalContent).
+// TruncateSanitizedExternalContent (or the sanitizer pipeline).
 func WrapSanitizedExternalContent(content string, opts WrapOptions) string {
 	var nonce [8]byte
 	if _, err := rand.Read(
@@ -327,23 +329,28 @@ func WrapSanitizedExternalContent(content string, opts WrapOptions) string {
 		return "[[EXTERNAL_CONTENT_UNAVAILABLE]]"
 	}
 	id := hex.EncodeToString(nonce[:])
-	lines := []string{}
+	var out strings.Builder
 	if opts.IncludeWarning {
-		lines = append(lines, externalContentWarning, "")
+		out.WriteString(externalContentWarning)
+		out.WriteString("\n\n")
 	}
-	lines = append(lines, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\""+id+"\">>>", "Source: "+sourceLabel(opts.Source))
+	out.WriteString("<<<EXTERNAL_UNTRUSTED_CONTENT id=\"")
+	out.WriteString(id)
+	out.WriteString("\">>>\nSource: ")
+	out.WriteString(sourceLabel(opts.Source))
+	out.WriteByte('\n')
 	for _, line := range []string{metadataLine("Task: ", opts.TaskName), metadataLine("From: ", opts.Sender)} {
 		if line != "" {
-			lines = append(lines, line)
+			out.WriteString(line)
+			out.WriteByte('\n')
 		}
 	}
-	lines = append(
-		lines,
-		"---",
-		content,
-		"<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\""+id+"\">>>",
-	)
-	return strings.Join(lines, "\n")
+	out.WriteString("---\n")
+	out.WriteString(content)
+	out.WriteString("\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"")
+	out.WriteString(id)
+	out.WriteString("\">>>")
+	return out.String()
 }
 
 type WrapPolicy struct {
