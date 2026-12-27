@@ -336,9 +336,12 @@ func (m *legacyContextManager) Assemble(ctx context.Context, req *AssembleReques
 	}, nil
 }
 
-func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest) error {
+func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest) (retErr error) {
+	if req == nil {
+		return nil
+	}
 	completed := false
-	if m != nil && m.al != nil && req != nil && req.Reason != ContextCompressReasonManual {
+	if m != nil && m.al != nil && req.Reason != ContextCompressReasonManual {
 		m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, channels.CompactionStateRunning)
 		defer func() {
 			state := channels.CompactionStateIdle
@@ -348,6 +351,11 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, state)
 		}()
 	}
+	if req.Reason == ContextCompressReasonSummarize {
+		// Legacy compacts synchronously right before an LLM call
+		// (ContextCompressReasonThreshold), never after the turn.
+		return nil
+	}
 	agent := m.al.agentForSession(req.SessionKey)
 	if req.Reason == ContextCompressReasonThreshold {
 		// A new turn changes what compaction can summarize; drop the previous
@@ -356,6 +364,19 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 		if blocked, reason := m.thresholdCompactionBlocked(agent, req.SessionKey); blocked {
 			return fmt.Errorf("%w: %s", ErrCompactionThrottled, reason)
 		}
+	}
+	var hookRun *compactionHookRun
+	if m != nil && m.al != nil {
+		var hookErr error
+		req, hookRun, hookErr = m.al.beginCompactionHooks(ctx, req)
+		if hookErr != nil {
+			return hookErr
+		}
+		defer func() {
+			if retErr == nil && completed {
+				m.al.finishCompactionHooks(ctx, req, hookRun)
+			}
+		}()
 	}
 	switch req.Reason {
 	case ContextCompressReasonProactive, ContextCompressReasonRetry:
@@ -393,8 +414,7 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			}
 		}
 	case ContextCompressReasonSummarize:
-		// Legacy compacts synchronously right before an LLM call
-		// (ContextCompressReasonThreshold), never after the turn.
+		// Handled by the early return above.
 	case ContextCompressReasonThreshold:
 		// Same agent as Assemble, so the rebuilt prompt reads what was compacted.
 		err := m.compactSession(ctx, agent, req)

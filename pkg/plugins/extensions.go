@@ -99,7 +99,8 @@ func discoverHooks(manifest PluginManifest, pc PluginContext) ([]Hook, []Diagnos
 		seen[spec.Name] = true
 		for _, stage := range spec.Intercept {
 			switch stage {
-			case "before_llm", "after_llm", "before_tool", "after_tool", "approve_tool":
+			case "before_llm", "after_llm", "before_tool", "after_tool", "approve_tool",
+				"session_start", "session_end", "before_compact", "after_compact":
 			default:
 				report(fmt.Errorf("unsupported interception %q", stage))
 				bad = true

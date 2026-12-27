@@ -496,9 +496,17 @@ func (m *seahorseContextManager) manualCompactNoopReason(
 }
 
 // Compact compresses conversation history via seahorse summarization.
-func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactRequest) error {
+func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactRequest) (retErr error) {
 	if req == nil {
 		return nil
+	}
+	var hookRun *compactionHookRun
+	if m != nil && m.al != nil {
+		var hookErr error
+		req, hookRun, hookErr = m.al.beginCompactionHooks(ctx, req)
+		if hookErr != nil {
+			return hookErr
+		}
 	}
 	completed := false
 	if m != nil && m.al != nil && req.Reason != ContextCompressReasonManual {
@@ -509,6 +517,13 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 				state = channels.CompactionStateCompleted
 			}
 			m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, state)
+		}()
+	}
+	if m != nil && m.al != nil {
+		defer func() {
+			if retErr == nil && completed {
+				m.al.finishCompactionHooks(ctx, req, hookRun)
+			}
 		}()
 	}
 	budget := m.compactBudget(req.SessionKey, req.Budget)

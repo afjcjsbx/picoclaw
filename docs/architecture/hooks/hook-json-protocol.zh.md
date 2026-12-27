@@ -53,7 +53,7 @@ description: "所有 hook 使用 JSON-RPC 2.0 格式，每行一个 JSON 消息�
 |------|------|
 | `name` | hook 名称（来自配置） |
 | `version` | 协议版本，当前为 `1` |
-| `modes` | hook 支持的能力模式 |
+| `modes` | hook 支持的能力模式（`observe`, `llm`, `tool`, `approve`, `session`, `compact`） |
 
 ### 响应
 
@@ -441,6 +441,41 @@ description: "所有 hook 使用 JSON-RPC 2.0 格式，每行一个 JSON 消息�
 
 ---
 
+## 会话生命周期与压缩 hook
+
+这些同步阶段使用与上面相同的 request/response JSON-RPC，响应仍是
+`{ "action": "continue" }` 这类 decision，并可以返回 `abort_turn` 或
+`hard_abort`。在这些阶段上 `hard_abort` 与 `abort_turn` 效果相同：阻止
+压缩或在 turn 运行前中止，不会强制停止整个 agent loop。
+
+### `hook.session_start`
+
+在当前 runtime 首次激活会话时发送。`reason` 为空会话的 `new`，或已有
+历史/摘要的 `resume`。返回 `abort_turn` / `hard_abort` 会中止新 turn。
+
+### `hook.session_end`
+
+在已激活会话被 `/clear` / `/new` 清空（`reason: "clear"`）或 agent loop
+关闭（`reason: "shutdown"`）时发送。`/clear` 时 hook 先于历史清理执行，
+仍可读取会话；未在当前 runtime 激活的会话不会触发。
+
+### `hook.before_compact`
+
+在每次压缩尝试前发送。`modify` 响应可返回只包含待更新字段的 `request`
+（`instructions`, `budget`, `active_turn_messages`, `force`,
+`protection`），省略的字段保持原值。`abort_turn` / `hard_abort` 阻止本次
+压缩（`ErrCompactionAborted`）。其他失败按 fail-closed 处理，除非配置
+`fail_open`。
+
+### `hook.after_compact`
+
+在压缩成功完成后发送。请求包含 `reason` 和 context manager 填写的
+`outcome`（例如手动 `/compact`，含 token 数）。响应可包含 `outcome` 对象；
+存在时会替换用于 `agent.compact.after` 事件 payload 的 outcome，其他响应
+字段忽略。
+
+---
+
 ## 7. `hook.runtime_event`（notification）
 
 runtime 观察型事件，仅广播，无需响应。`id` 为 `0` 或不存在。
@@ -473,12 +508,16 @@ runtime 观察型事件，仅广播，无需响应。`id` 为 `0` 或不存在�
 常见 `Kind` 值：
 - `agent.turn.start` / `agent.turn.end`
 - `agent.llm.request` / `agent.llm.response`
+- `agent.session.start` / `agent.session.end`
+- `agent.compact.before` / `agent.compact.after`
 - `agent.tool.exec_start` / `agent.tool.exec_end` / `agent.tool.exec_skipped`
 - `agent.steering.injected`
 - `agent.interrupt.received`
 - `agent.error`
 
-旧 observe 配置名如 `turn_end`、`tool_exec_start` 仍然可用，并会归一化为 runtime event 名称。新的 process hook 通知使用 `hook.runtime_event`。
+旧 observe 配置名如 `turn_end`、`tool_exec_start` 仍然可用，并会归一化为 runtime event 名称。
+`session_start`、`session_end`、`before_compact`、`after_compact` 也可直接作为
+observe 别名。新的 process hook 通知使用 `hook.runtime_event`。
 
 ---
 
@@ -487,11 +526,11 @@ runtime 观察型事件，仅广播，无需响应。`id` 为 `0` 或不存在�
 | action | 适用 hook | 效果 |
 |--------|----------|------|
 | `continue` | 所有拦截型 | 放行，不做修改 |
-| `modify` | `before_llm`, `before_tool`, `after_llm`, `after_tool` | 改写请求/响应后放行 |
+| `modify` | `before_llm`, `before_tool`, `after_llm`, `after_tool`, `before_compact`, `after_compact` | 改写请求/响应后放行 |
 | `respond` | `before_tool` | 直接返回工具结果，跳过实际执行 |
 | `deny_tool` | `before_tool` | 拒绝执行该工具 |
-| `abort_turn` | 所有拦截型 | 中止当前 turn，返回错误 |
-| `hard_abort` | 所有拦截型 | 强制终止整个 agent loop |
+| `abort_turn` | 所有拦截型 | 中止当前 turn，返回错误；`before_compact` 时阻止本次压缩 |
+| `hard_abort` | 所有拦截型 | 强制终止整个 agent loop；`before_compact` / `session_start` 时与 `abort_turn` 效果相同 |
 
 ---
 

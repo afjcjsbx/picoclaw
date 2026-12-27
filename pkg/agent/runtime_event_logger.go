@@ -272,6 +272,22 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 		fields["reason"] = payload.Reason
 		fields["error"] = payload.Error
 		fields["backoff_ms"] = payload.Backoff.Milliseconds()
+	case SessionStartPayload:
+		fields["reason"] = payload.Reason
+	case SessionEndPayload:
+		fields["reason"] = payload.Reason
+	case CompactBeforePayload:
+		fields["reason"] = payload.Reason
+		fields["budget"] = payload.Budget
+		fields["active_turn_messages"] = payload.ActiveTurnMessages
+		fields["instructions"] = payload.Instructions
+	case CompactAfterPayload:
+		fields["reason"] = payload.Reason
+		fields["compacted"] = payload.Compacted
+		fields["tokens_before"] = payload.TokensBefore
+		fields["tokens_after"] = payload.TokensAfter
+		fields["leaf_summaries"] = payload.LeafSummaries
+		fields["condensed_summaries"] = payload.CondensedSummaries
 	case ContextCompressPayload:
 		fields["reason"] = payload.Reason
 		fields["dropped_messages"] = payload.DroppedMessages

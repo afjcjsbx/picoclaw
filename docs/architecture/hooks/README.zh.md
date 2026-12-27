@@ -21,6 +21,8 @@ description: "当前仓库已经实现的 hook 系统说明：两类挂载方式
 | LLM 拦截型 | `LLMInterceptor` | `before_llm` / `after_llm` | 是 |
 | Tool 拦截型 | `ToolInterceptor` | `before_tool` / `after_tool` | 是 |
 | Tool 审批型 | `ToolApprover` | `approve_tool` | 否，返回批准/拒绝 |
+| 会话生命周期拦截型 | `SessionInterceptor` | `session_start` / `session_end` | 否，仅 `session_start` 返回 decision |
+| 压缩拦截型 | `CompactInterceptor` | `before_compact` / `after_compact` | `before_compact` 可改请求字段 |
 
 当前公开的同步点位只有：
 
@@ -29,8 +31,36 @@ description: "当前仓库已经实现的 hook 系统说明：两类挂载方式
 - `before_tool`
 - `after_tool`
 - `approve_tool`
+- `session_start`
+- `session_end`
+- `before_compact`
+- `after_compact`
 
 其余 lifecycle 通过事件形式只读暴露。
+
+### 会话与压缩 hook 生命周期
+
+- `session_start` 在当前 runtime 首次激活一个会话时运行一次。空会话的
+  `reason` 为 `new`，已有历史或摘要时为 `resume`。只有拦截器允许启动后
+  才会发出 `agent.session.start` 事件。
+- `session_end` 在已激活会话被 `/clear`、`/new` 清空（`reason: "clear"`）
+  以及 agent loop 关闭时（`reason: "shutdown"`）运行。`/clear` 时它先于
+  历史清理执行，hook 仍能读取会话内容；关闭时的 hook 在同一个有界超时内
+  顺序执行，超过截止时间后剩余的 hook 会被跳过。未在当前 runtime 激活的
+  会话不会发出 `session_end`。
+- `before_compact` 在每次压缩尝试前运行（`proactive_budget`, `llm_retry`,
+  `threshold`, `manual`），接收压缩请求（`reason`, `budget`,
+  `active_turn_messages`, `instructions`, `force`, `protection`）。
+  `modify` 可更新这些字段，返回请求中省略的字段保持原值；返回
+  `abort_turn` 或 `hard_abort` 会阻止本次压缩并返回
+  `ErrCompactionAborted`。在 `before_compact` 和 `session_start` 上，
+  `hard_abort` 与 `abort_turn` 效果相同，不会强制停止整个 agent loop。
+- `after_compact` 在压缩成功完成后运行，接收压缩响应（手动 `/compact`
+  时会带 `outcome` 和 token 数）。hook 可以返回替换用的 `outcome`；只有该
+  outcome 会用于事件 payload。
+- `session_start`、`session_end`、`before_compact`、`after_compact` 也可
+  通过同名的 `observe` 别名观察（规范事件名：`agent.session.start`、
+  `agent.session.end`、`agent.compact.before`、`agent.compact.after`）。
 
 ## Hook Actions
 
@@ -39,11 +69,11 @@ Hook 可以返回不同的 action 来控制流程：
 | Action | 适用阶段 | 效果 |
 | --- | --- | --- |
 | `continue` | 所有拦截型 | 放行，不做修改 |
-| `modify` | `before_llm`, `after_llm`, `before_tool`, `after_tool` | 改写请求/响应后放行 |
+| `modify` | `before_llm`, `after_llm`, `before_tool`, `after_tool`, `before_compact`, `after_compact` | 改写请求/响应后放行 |
 | `respond` | `before_tool` | 直接返回工具结果，跳过实际工具执行 |
 | `deny_tool` | `before_tool` | 拒绝工具执行，返回错误信息 |
-| `abort_turn` | 所有拦截型 | 中止当前 turn |
-| `hard_abort` | 所有拦截型 | 强制终止整个 agent loop |
+| `abort_turn` | 所有拦截型 | 中止当前 turn；`before_compact` 时阻止本次压缩；`session_start` 时在 turn 运行前中止 |
+| `hard_abort` | 所有拦截型 | 强制终止整个 agent loop；`before_compact` 和 `session_start` 时与 `abort_turn` 效果相同 |
 
 ### `respond` Action
 
@@ -631,7 +661,7 @@ if __name__ == "__main__":
 - PicoClaw 启动外部进程
 - 请求和响应都按“一行一个 JSON 消息”传输
 - `hook.runtime_event` 是 notification，不需要响应
-- `hook.before_llm` / `hook.after_llm` / `hook.before_tool` / `hook.after_tool` / `hook.approve_tool` 是 request/response
+- `hook.before_llm` / `hook.after_llm` / `hook.before_tool` / `hook.after_tool` / `hook.approve_tool` / `hook.session_start` / `hook.session_end` / `hook.before_compact` / `hook.after_compact` 是 request/response
 
 当前宿主不会接受 process hook 主动发起的新 RPC。也就是说，外部 hook 现在只能“响应 PicoClaw 的调用”，不能反向调用宿主去发送 channel 消息。
 
@@ -648,6 +678,12 @@ if __name__ == "__main__":
 - `env`
 - `observe`
 - `intercept`
+  同步阶段：`before_llm`, `after_llm`, `before_tool`, `after_tool`,
+  `approve_tool`, `session_start`, `session_end`, `before_compact`,
+  `after_compact`
+- `fail_open`
+  默认 `false`：`before_tool`、`before_llm`、`before_compact` 出错或超时时
+  采取 fail-closed（拒绝工具、中止 turn 或阻止压缩）；设为 `true` 时继续。
 
 ## 排查建议
 

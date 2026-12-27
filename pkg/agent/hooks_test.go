@@ -144,8 +144,9 @@ func TestHookManager_NonMatchingHooksReturnInputWithoutCloning(t *testing.T) {
 }
 
 type llmHookTestProvider struct {
-	mu        sync.Mutex
-	lastModel string
+	mu           sync.Mutex
+	lastModel    string
+	lastMessages []providers.Message
 }
 
 func (p *llmHookTestProvider) Chat(
@@ -157,11 +158,18 @@ func (p *llmHookTestProvider) Chat(
 ) (*providers.LLMResponse, error) {
 	p.mu.Lock()
 	p.lastModel = model
+	p.lastMessages = append([]providers.Message(nil), messages...)
 	p.mu.Unlock()
 
 	return &providers.LLMResponse{
 		Content: "provider content",
 	}, nil
+}
+
+func (p *llmHookTestProvider) lastMessagesSnapshot() []providers.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]providers.Message(nil), p.lastMessages...)
 }
 
 func (p *llmHookTestProvider) GetDefaultModel() string {

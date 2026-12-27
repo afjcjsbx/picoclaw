@@ -110,6 +110,48 @@ func TestProcessHookObserveKindsFromConfigAcceptsRuntimeNames(t *testing.T) {
 	}
 }
 
+func TestProcessHookOptionsFromConfigAcceptsLifecycleStages(t *testing.T) {
+	opts, err := processHookOptionsFromConfig(config.ProcessHookConfig{
+		Enabled: true,
+		Command: []string{"echo"},
+		Intercept: []string{
+			"session_start",
+			"session_end",
+			"before_compact",
+			"after_compact",
+		},
+	})
+	if err != nil {
+		t.Fatalf("processHookOptionsFromConfig failed: %v", err)
+	}
+	wantStages := []string{"session_start", "session_end", "before_compact", "after_compact"}
+	if !slices.Equal(opts.InterceptStages, wantStages) {
+		t.Fatalf("lifecycle stages = %v, want %v", opts.InterceptStages, wantStages)
+	}
+
+	kinds, enabled, err := processHookObserveKindsFromConfig([]string{
+		"session_start",
+		"session_end",
+		"before_compact",
+		"after_compact",
+	})
+	if err != nil {
+		t.Fatalf("processHookObserveKindsFromConfig failed: %v", err)
+	}
+	if !enabled {
+		t.Fatal("expected lifecycle observe enabled")
+	}
+	want := []string{
+		"agent.session.start",
+		"agent.session.end",
+		"agent.compact.before",
+		"agent.compact.after",
+	}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("observe kinds = %v, want %v", kinds, want)
+	}
+}
+
 func TestProcessHookOptionsFromConfigMarksCompletedOnly(t *testing.T) {
 	opts, err := processHookOptionsFromConfig(config.ProcessHookConfig{
 		Enabled: true,

@@ -136,6 +136,34 @@ func (b *EventBus) Close() error {
 	return nil
 }
 
+// HasMatchingSubscribers reports whether any active subscription not named in
+// ignoreNames matches evt.
+func (b *EventBus) HasMatchingSubscribers(evt Event, ignoreNames ...string) bool {
+	if b == nil {
+		return false
+	}
+	subs, closed := b.snapshotSubscribers()
+	if closed {
+		return false
+	}
+	for _, sub := range subs {
+		ignored := false
+		for _, name := range ignoreNames {
+			if sub.name == name {
+				ignored = true
+				break
+			}
+		}
+		if ignored {
+			continue
+		}
+		if matchesFilters(sub.filters, evt) {
+			return true
+		}
+	}
+	return false
+}
+
 // Stats returns a snapshot of bus and subscription counters.
 func (b *EventBus) Stats() Stats {
 	if b == nil {

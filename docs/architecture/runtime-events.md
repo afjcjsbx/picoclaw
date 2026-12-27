@@ -95,6 +95,10 @@ The table below lists the current runtime event kinds, when they are emitted, an
 | `agent.llm.delta` | Reserved for streaming LLM deltas; the kind is defined, but the current implementation has no natural emit site. | `content_delta_len`, `reasoning_delta_len` |
 | `agent.llm.response` | After the LLM provider returns a complete response. | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | Before retrying an LLM request after context, rate-limit, transient provider, or fallback handling. | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
+| `agent.session.start` | A session is first activated in the runtime. | `reason` (`new`/`resume`); scope includes `agent_id`, `session_key` |
+| `agent.session.end` | A session ends via `/clear`/`/new` or when the agent loop closes. | `reason` (`clear`/`shutdown`); scope includes `agent_id`, `session_key` |
+| `agent.compact.before` | Before a context compaction attempt. | `reason`, `budget`, `active_turn_messages`, `instructions` |
+| `agent.compact.after` | After a context compaction completes successfully. | `reason`, `compacted`, `tokens_before`, `tokens_after`, `leaf_summaries`, `condensed_summaries` |
 | `agent.context.compress` | Agent context history is compressed, for example during proactive budget checks or LLM retry handling. | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | Session history summarization completes, either asynchronously after a turn or on a manual `/compact` (legacy context manager). | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | Before the agent executes a tool call. | `tool`, `args_count`; full arguments are not logged by default |
@@ -201,6 +205,10 @@ Agent events add safe payload summaries:
 | `agent.llm.delta` | `content_delta_len`, `reasoning_delta_len` |
 | `agent.llm.response` | `content_len`, `tool_calls`, `has_reasoning`, `input_tokens`, `output_tokens`, `total_tokens` |
 | `agent.llm.retry` | `attempt`, `max_retries`, `reason`, `error`, `backoff_ms` |
+| `agent.session.start` | `reason` (`new`/`resume`) |
+| `agent.session.end` | `reason` (`clear`/`shutdown`) |
+| `agent.compact.before` | `reason`, `budget`, `active_turn_messages`, `instructions` |
+| `agent.compact.after` | `reason`, `compacted`, `tokens_before`, `tokens_after`, `leaf_summaries`, `condensed_summaries` |
 | `agent.context.compress` | `reason`, `dropped_messages`, `summarized_messages`, `remaining_messages`, `attempts`, `fallback`, `archived_path` |
 | `agent.session.summarize` | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | `tool`, `args_count` |

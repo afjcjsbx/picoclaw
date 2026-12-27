@@ -171,6 +171,10 @@ V1 不需要把所有 runtime event kind 都变成可拦截点。
 - `before_tool`
 - `after_tool`
 - `approve_tool`
+- `session_start`
+- `session_end`
+- `before_compact`
+- `after_compact`
 
 其余节点继续作为只读事件暴露：
 
@@ -184,6 +188,10 @@ V1 不需要把所有 runtime event kind 都变成可拦截点。
 - `agent.steering.injected`
 - `agent.follow_up.queued`
 - `agent.interrupt.received`
+- `agent.session.start`
+- `agent.session.end`
+- `agent.compact.before`
+- `agent.compact.after`
 - `agent.context.compress`
 - `agent.session.summarize`
 - `agent.error`
