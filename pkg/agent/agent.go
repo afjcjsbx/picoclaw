@@ -287,7 +287,6 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				msg = al.prepareInboundMessageForAgent(ctx, msg)
-				content, _ := al.secureInboundContent(msg)
 
 				// Slash commands must not be injected as plain steering text.
 				if al.tryHandleActiveTurnCommand(ctx, msg, sessionKey, agentID) {
@@ -327,6 +326,8 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 						continue
 					}
 				}
+
+				content, _ := al.secureInboundContent(msg)
 
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
