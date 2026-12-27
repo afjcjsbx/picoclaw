@@ -2,6 +2,7 @@
 
 package builtin
 
+// VK is deprecated and intentionally opt-in: include channel_vk in a custom_channels build.
 import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/a2a"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/deltachat"
@@ -19,7 +20,6 @@ import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/slack_webhook"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/teams_webhook"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/telegram"
-	_ "github.com/afjcjsbx/picoclaw/pkg/channels/vk"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/wecom"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/weixin"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/whatsapp"
