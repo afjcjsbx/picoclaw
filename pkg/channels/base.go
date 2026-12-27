@@ -228,17 +228,7 @@ func (c *BaseChannel) IsAllowed(senderID string) bool {
 // It delegates to identity.MatchAllowed for each entry, providing unified matching
 // across all legacy formats and the new canonical "platform:id" format.
 func (c *BaseChannel) IsAllowedSender(sender bus.SenderInfo) bool {
-	if len(c.allowList) == 0 {
-		return true
-	}
-
-	for _, allowed := range c.allowList {
-		if allowed == "*" || identity.MatchAllowed(sender, allowed) {
-			return true
-		}
-	}
-
-	return false
+	return identity.MatchAllowList(sender, c.allowList)
 }
 
 // HandleInboundContext publishes a normalized inbound message using only the

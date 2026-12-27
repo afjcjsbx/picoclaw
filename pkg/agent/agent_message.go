@@ -385,12 +385,7 @@ func isTrustedDirectSender(cfg *config.Config, msg bus.InboundMessage) bool {
 			sender.PlatformID = id
 		}
 	}
-	for _, allowed := range channel.AllowFrom {
-		if allowed == "*" || identity.MatchAllowed(sender, allowed) {
-			return true
-		}
-	}
-	return false
+	return identity.MatchAllowList(sender, channel.AllowFrom)
 }
 
 func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {
