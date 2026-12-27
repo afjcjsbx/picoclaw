@@ -246,6 +246,9 @@ func isStaticNoise(n *html.Node) bool {
 	if hasAttr(n, "hidden") || strings.EqualFold(normalizeAttr(getAttr(n, "aria-hidden")), "true") {
 		return true
 	}
+	if style := normalizeAttr(getAttr(n, "style")); style != "" && IsHiddenStyle(style) {
+		return true
+	}
 
 	// Semantic content containers win over layout class names.
 	if n.Data == "main" || n.Data == "article" {
