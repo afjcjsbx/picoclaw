@@ -52,6 +52,10 @@ func projectExternalMessage(
 	if ext == nil {
 		return msg
 	}
+	if security.IsWrappedExternalContent(msg.Content, sessionKey) {
+		msg.ExternalContent = nil
+		return msg
+	}
 	if !externalContentWrapEnabled(pi, ext.Source) {
 		msg.ExternalContent = nil
 		return msg

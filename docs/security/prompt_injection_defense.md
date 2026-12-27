@@ -7,7 +7,9 @@ reaches the model:
 - MCP text and error results, large MCP artifacts, and plugin MCP tool results;
 - inbound messages from groups/channels and unrecognized direct senders;
 - plugin MCP hook context appended to a prompt, hook-respond tool results, and
-  tool results replaced by an `after_tool` hook;
+  tool results replaced by an `after_tool` hook (hook wrapping is idempotent on
+  an existing authentic envelope, and raw hook results carry provenance for a
+  single envelope at provider projection);
 - A2A tool results and inbound A2A channel messages (always untrusted);
 - session recall results (`session_search` and `session_history`);
 - seahorse retrieval results (`short_grep`, `short_expand`), stored memory
