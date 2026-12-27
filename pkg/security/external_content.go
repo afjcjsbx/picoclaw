@@ -25,6 +25,9 @@ const (
 	SourceHook           ExternalContentSource = "hook"
 	SourceA2A            ExternalContentSource = "a2a"
 	SourceRecall         ExternalContentSource = "recall"
+	SourceMemory         ExternalContentSource = "memory"
+	SourceSummary        ExternalContentSource = "summary"
+	SourceSeahorse       ExternalContentSource = "seahorse"
 )
 
 var specialTokenRE = regexp.MustCompile(`(?:` + func() string {
@@ -305,6 +308,12 @@ func sourceLabel(source ExternalContentSource) string {
 		return "A2A"
 	case SourceRecall:
 		return "Recall"
+	case SourceMemory:
+		return "Memory"
+	case SourceSummary:
+		return "Context Summary"
+	case SourceSeahorse:
+		return "Seahorse"
 	}
 	return "External"
 }

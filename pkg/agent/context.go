@@ -19,17 +19,19 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/skills"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ContextBuilder struct {
-	workspace      string
-	skillsLoader   *skills.SkillsLoader
-	memory         *MemoryStore
-	splitOnMarker  bool
-	promptRegistry *PromptRegistry
+	workspace       string
+	skillsLoader    *skills.SkillsLoader
+	memory          *MemoryStore
+	promptInjection config.PromptInjectionConfig
+	splitOnMarker   bool
+	promptRegistry  *PromptRegistry
 
 	isolationBoundary         *isolation.Boundary
 	restrictToWorkspace       bool
@@ -86,6 +88,36 @@ func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
 func (cb *ContextBuilder) WithMemoryConfig(cfg config.MemoryConfig) *ContextBuilder {
 	cb.memory.cfg = cfg
 	return cb
+}
+
+// WithPromptInjectionConfig configures wrapping of stored memory and context
+// summaries injected into the system prompt.
+func (cb *ContextBuilder) WithPromptInjectionConfig(cfg config.PromptInjectionConfig) *ContextBuilder {
+	cb.promptInjection = cfg
+	if cb.memory != nil {
+		cb.memory.SetPromptInjectionConfig(cfg)
+	}
+	return cb
+}
+
+func (cb *ContextBuilder) wrapSummary(summary string, logSuspicious bool) string {
+	if strings.TrimSpace(summary) == "" {
+		return summary
+	}
+	pi := cb.promptInjection
+	wrapped, hits := security.WrapConfiguredExternalContent(summary, security.WrapPolicy{
+		Enabled:          pi.Enabled && pi.WrapRecall,
+		Source:           security.SourceSummary,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if logSuspicious && len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in context summary", map[string]any{
+			"source": "summary", "patterns": hits,
+		})
+	}
+	return wrapped
 }
 
 // WithBootstrapLimits overrides the per-file and total character caps applied
@@ -694,6 +726,7 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	}
 
 	if summary != "" {
+		summary = cb.wrapSummary(summary, false)
 		// Matches the CONTEXT_SUMMARY: prefix added in BuildMessages
 		const summaryPrefix = "CONTEXT_SUMMARY: The following is an approximate summary of prior conversation " +
 			"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n"
@@ -1151,6 +1184,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		contentBlocks = append(contentBlocks, promptContentBlock(runtimePart, nil))
 
 		if req.Summary != "" {
+			summary := cb.wrapSummary(req.Summary, true)
 			summaryPart := PromptPart{
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,
@@ -1159,7 +1193,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 				Content: fmt.Sprintf(
 					"CONTEXT_SUMMARY: The following is an approximate summary of prior conversation "+
 						"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n%s",
-					req.Summary,
+					summary,
 				),
 				Cache: PromptCacheNone,
 			}

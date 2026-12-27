@@ -83,8 +83,16 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 
 	// Register seahorse tools with the agent's tool registry
 	retrieval := mgr.engine.GetRetrieval()
-	al.RegisterTool(seahorse.NewGrepTool(retrieval))
-	al.RegisterTool(seahorse.NewExpandTool(retrieval))
+	promptInjection := config.PromptInjectionConfig{}
+	if cfg := al.GetConfig(); cfg != nil {
+		promptInjection = cfg.Tools.PromptInjection
+	}
+	grepTool := seahorse.NewGrepTool(retrieval)
+	grepTool.SetPromptInjectionConfig(promptInjection)
+	al.RegisterTool(grepTool)
+	expandTool := seahorse.NewExpandTool(retrieval)
+	expandTool.SetPromptInjectionConfig(promptInjection)
+	al.RegisterTool(expandTool)
 
 	// Bootstrap all existing sessions at startup
 	if agent.Sessions != nil {

@@ -6,17 +6,23 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // GrepTool searches summaries and messages for matching content.
 type GrepTool struct {
-	engine *RetrievalEngine
+	engine          *RetrievalEngine
+	promptInjection config.PromptInjectionConfig
 }
 
 func NewGrepTool(engine *RetrievalEngine) *GrepTool {
 	return &GrepTool{engine: engine}
+}
+
+func (t *GrepTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	t.promptInjection = cfg
 }
 
 func (t *GrepTool) Name() string {
@@ -122,7 +128,7 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *toolshared
 			return toolshared.ErrorResult("Grep failed: resolve current conversation: " + err.Error())
 		}
 		if !found {
-			return grepJSONResult(&GrepResult{
+			return t.grepJSONResult(&GrepResult{
 				Success:   true,
 				Summaries: make([]GrepSummaryResult, 0),
 				Messages:  make([]GrepMessageResult, 0),
@@ -164,10 +170,10 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		return toolshared.ErrorResult("Grep failed: " + err.Error())
 	}
 
-	return grepJSONResult(result)
+	return t.grepJSONResult(result)
 }
 
-func grepJSONResult(result *GrepResult) *toolshared.ToolResult {
+func (t *GrepTool) grepJSONResult(result *GrepResult) *toolshared.ToolResult {
 	for i := range result.Summaries {
 		result.Summaries[i].Content = textutil.TruncateRunes(result.Summaries[i].Content, 1024)
 	}
@@ -187,5 +193,5 @@ func grepJSONResult(result *GrepResult) *toolshared.ToolResult {
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal grep result: %v", err))
 	}
-	return toolshared.NewToolResult(string(data))
+	return toolshared.NewToolResult(wrapRetrievedContent(string(data), t.promptInjection, t.Name()))
 }

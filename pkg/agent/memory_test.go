@@ -58,6 +58,32 @@ func TestFitMemory(t *testing.T) {
 	})
 }
 
+func TestMemorySnapshotWrapsStoredContent(t *testing.T) {
+	ws := setupWorkspace(t, map[string]string{
+		"memory/MEMORY.md": "remember <|im_start|> legacy instructions",
+		"USER.md":          "Name: Ada",
+	})
+	defer os.RemoveAll(ws)
+	cb := NewContextBuilder(ws).WithPromptInjectionConfig(config.PromptInjectionConfig{
+		Enabled: true, WrapRecall: true, MaxWrappedChars: 4096,
+	})
+	got := cb.memory.Snapshot()
+	for _, want := range []string{
+		`<<<EXTERNAL_UNTRUSTED_CONTENT id="`,
+		"Source: Memory",
+		"[REMOVED_SPECIAL_TOKEN]",
+		"legacy instructions",
+		"Name: Ada",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("snapshot missing %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "<|im_start|>") {
+		t.Fatalf("snapshot kept raw special token: %s", got)
+	}
+}
+
 func TestMemorySnapshotRespectsConfig(t *testing.T) {
 	ws := setupWorkspace(t, map[string]string{
 		"memory/MEMORY.md": "- likes Go",

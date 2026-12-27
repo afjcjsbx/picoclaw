@@ -5,16 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // ExpandTool recovers full message content by ID.
 type ExpandTool struct {
-	engine *RetrievalEngine
+	engine          *RetrievalEngine
+	promptInjection config.PromptInjectionConfig
 }
 
 func NewExpandTool(engine *RetrievalEngine) *ExpandTool {
 	return &ExpandTool{engine: engine}
+}
+
+func (t *ExpandTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	t.promptInjection = cfg
 }
 
 func (t *ExpandTool) Name() string {
@@ -138,5 +144,5 @@ func (t *ExpandTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("failed to marshal expand result: %v", err))
 	}
-	return toolshared.NewToolResult(string(data))
+	return toolshared.NewToolResult(wrapRetrievedContent(string(data), t.promptInjection, t.Name()))
 }

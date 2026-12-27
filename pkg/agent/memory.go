@@ -16,6 +16,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 )
 
 // MemoryStore renders the agent's persistent memory for the system prompt.
@@ -27,11 +28,18 @@ import (
 // tools (daily notes), so the store only reads. What it returns is always
 // bounded by the configured limits; the files themselves are never modified.
 type MemoryStore struct {
-	workspace  string
-	memoryDir  string
-	memoryFile string
-	userFile   string
-	cfg        config.MemoryConfig
+	workspace       string
+	memoryDir       string
+	memoryFile      string
+	userFile        string
+	cfg             config.MemoryConfig
+	promptInjection config.PromptInjectionConfig
+}
+
+// SetPromptInjectionConfig configures wrapping of memory content injected into
+// the system prompt.
+func (ms *MemoryStore) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	ms.promptInjection = cfg
 }
 
 // NewMemoryStore creates a new MemoryStore with the given workspace path.
@@ -78,7 +86,25 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 	if err != nil {
 		rel = path
 	}
-	return fitMemory(string(data), limit, filepath.ToSlash(rel), path)
+	label := filepath.ToSlash(rel)
+	text := fitMemory(string(data), limit, label, path)
+	if text == "" {
+		return ""
+	}
+	pi := ms.promptInjection
+	wrapped, hits := security.WrapConfiguredExternalContent(text, security.WrapPolicy{
+		Enabled:          pi.Enabled && pi.WrapRecall,
+		Source:           security.SourceMemory,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in memory content", map[string]any{
+			"source": "memory", "path": label, "patterns": hits,
+		})
+	}
+	return wrapped
 }
 
 // recentDailyNotes returns the daily notes of the last N days, newest first,

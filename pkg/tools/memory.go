@@ -10,7 +10,10 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
@@ -32,8 +35,9 @@ type memoryFile struct {
 // Files change on disk at once, but the system prompt carries a snapshot taken
 // at session start, so a write is visible to the model from the next session.
 type MemoryTool struct {
-	mu    sync.Mutex
-	files map[string]memoryFile
+	mu              sync.Mutex
+	files           map[string]memoryFile
+	promptInjection config.PromptInjectionConfig
 }
 
 func NewMemoryTool(workspace string, memoryLimit, userLimit int) *MemoryTool {
@@ -42,6 +46,33 @@ func NewMemoryTool(workspace string, memoryLimit, userLimit int) *MemoryTool {
 		MemoryTargetMemory: {memoryPath, memoryLimit},
 		MemoryTargetUser:   {userPath, userLimit},
 	}}
+}
+
+// SetPromptInjectionConfig configures wrapping of stored entries echoed back
+// by a failed over-limit write.
+func (t *MemoryTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	t.promptInjection = cfg
+}
+
+func (t *MemoryTool) wrapStoredResult(result *toolshared.ToolResult) *toolshared.ToolResult {
+	if result == nil {
+		return result
+	}
+	pi := t.promptInjection
+	wrapped, hits := security.WrapConfiguredExternalContent(result.ForLLM, security.WrapPolicy{
+		Enabled:          pi.Enabled && pi.WrapRecall,
+		Source:           security.SourceMemory,
+		IncludeWarning:   true,
+		MaxChars:         pi.MaxWrappedChars,
+		DetectSuspicious: pi.LogSuspicious,
+	})
+	if len(hits) > 0 {
+		logger.WarnCF("security", "suspicious pattern in memory tool content", map[string]any{
+			"source": "memory", "patterns": hits,
+		})
+	}
+	result.ForLLM = wrapped
+	return result
 }
 
 func memoryFilePaths(workspace string) (memoryPath, userPath string) {
@@ -159,7 +190,7 @@ func (t *MemoryTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	// Growth past the limit is refused; a shrinking edit is always allowed so an
 	// oversized legacy file can be cut down step by step.
 	if used, curUsed := utf8.RuneCountInString(next), utf8.RuneCountInString(cur); used > file.limit && used > curUsed {
-		return memoryOverLimit(target, cur, used, file.limit)
+		return t.wrapStoredResult(memoryOverLimit(target, cur, used, file.limit))
 	}
 	if next != "" {
 		next += "\n"
