@@ -640,6 +640,7 @@
       "feishu": "飞书",
       "dingtalk": "钉钉",
       "line": "LINE",
+      "sms": "SMS (Twilio)",
       "qq": "QQ",
       "onebot": "OneBot",
       "wecom": "企业微信",

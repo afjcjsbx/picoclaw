@@ -590,6 +590,15 @@ func defaultChannels() ChannelsConfig {
 				"webhook_path": "/webhook/line",
 			},
 		},
+		"sms": map[string]any{
+			"settings": map[string]any{
+				"account_sid":           "",
+				"phone_number":          "",
+				"webhook_url":           "",
+				"webhook_path":          "/webhook/sms",
+				"insecure_no_signature": false,
+			},
+		},
 		"onebot": map[string]any{
 			"settings": map[string]any{
 				"ws_url":             "ws://127.0.0.1:3001",

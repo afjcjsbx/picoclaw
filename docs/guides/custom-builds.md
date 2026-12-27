@@ -74,6 +74,7 @@ Available channel tags:
 | `channel_qq` | QQ |
 | `channel_slack` | Slack |
 | `channel_slack_webhook` | Slack Webhook |
+| `channel_sms` | SMS (Twilio) |
 | `channel_teams_webhook` | Teams Webhook |
 | `channel_telegram` | Telegram |
 | `channel_vk` | VK |

@@ -344,6 +344,20 @@
         "webhook_path": "/webhook/line"
       }
     },
+    "sms": {
+      "enabled": false,
+      "type": "sms",
+      "allow_from": [],
+      "reasoning_channel_id": "",
+      "settings": {
+        "account_sid": "YOUR_TWILIO_ACCOUNT_SID",
+        "auth_token": "YOUR_TWILIO_AUTH_TOKEN",
+        "phone_number": "+15551234567",
+        "webhook_url": "https://example.com/webhook/sms",
+        "webhook_path": "/webhook/sms",
+        "insecure_no_signature": false
+      }
+    },
     "onebot": {
       "enabled": false,
       "type": "onebot",

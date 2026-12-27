@@ -17,6 +17,7 @@ import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/qq"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/slack"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/slack_webhook"
+	_ "github.com/afjcjsbx/picoclaw/pkg/channels/sms"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/teams_webhook"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/telegram"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/vk"

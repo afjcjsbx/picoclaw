@@ -86,6 +86,7 @@ var channelRateConfig = map[string]float64{
 	"line":     10,
 	"qq":       5,
 	"irc":      2,
+	"sms":      1,
 }
 
 // channelDrainTimeout bounds how long a removed or replaced channel's

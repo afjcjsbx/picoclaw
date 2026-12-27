@@ -205,6 +205,13 @@ function isConfigured(
       return hasValue("client_id") && hasValue("client_secret")
     case "line":
       return hasValue("channel_secret") && hasValue("channel_access_token")
+    case "sms":
+      return (
+        hasValue("account_sid") &&
+        hasValue("auth_token") &&
+        hasValue("phone_number") &&
+        (asBool(config.insecure_no_signature) || hasValue("webhook_url"))
+      )
     case "qq":
       return hasValue("app_id") && hasValue("app_secret")
     case "onebot":
@@ -252,6 +259,8 @@ function getRequiredFieldKeys(channelName: string): string[] {
       return ["client_id", "client_secret"]
     case "line":
       return ["channel_secret", "channel_access_token"]
+    case "sms":
+      return ["account_sid", "auth_token", "phone_number"]
     case "qq":
       return ["app_id", "app_secret"]
     case "onebot":

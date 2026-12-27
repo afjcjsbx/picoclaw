@@ -26,6 +26,7 @@ PicoClaw 支持多种聊天平台，使您的 Agent 能够连接到任何地方�
 | **QQ**               | ⭐⭐ 中等   | 官方机器人 API，适合国内社群              | [查看文档](../channels/qq/README.zh.md)                                                                       |
 | **钉钉 (DingTalk)**  | ⭐⭐ 中等   | Stream 模式无需公网，企业办公首选         | [查看文档](../channels/dingtalk/README.zh.md)                                                                 |
 | **LINE**             | ⭐⭐⭐ 较难 | 需要 HTTPS Webhook                        | [查看文档](../channels/line/README.zh.md)                                                                     |
+| **SMS (Twilio)**     | ⭐⭐⭐ 较难 | 签名校验的 HTTPS Webhook + Twilio REST API，仅文本 | [查看文档](../channels/sms/README.zh.md)                                                                      |
 | **企业微信 (WeCom)** | ⭐⭐⭐ 较难 | 官方 AI Bot WebSocket 接入，支持流式回复和媒体消息 | [查看文档](../channels/wecom/README.zh.md) |
 | **飞书 (Feishu)**    | ⭐⭐⭐ 较难 | 企业级协作，功能丰富                      | [查看文档](../channels/feishu/README.zh.md)                                                                   |
 | **IRC**              | ⭐⭐ 中等   | 服务器 + TLS 配置                         | [查看文档](#irc) |
@@ -533,6 +534,56 @@ picoclaw gateway
 ```
 
 > 在群聊中，Bot 仅在被 @提及时回复。回复会引用原始消息。
+
+</details>
+
+<a id="sms"></a>
+<details>
+<summary><b>SMS (Twilio)</b></summary>
+
+**1. 准备 Twilio 号码**
+
+- 在 [Twilio Console](https://console.twilio.com/) 选择带短信功能的号码
+- 复制 **Account SID**、**Auth Token** 和 E.164 格式号码（例如 `+15550001111`）
+
+**2. 配置**
+
+```json
+{
+  "channel_list": {
+    "sms": {
+      "enabled": true,
+      "type": "sms",
+      "allow_from": ["+15551234567"],
+      "settings": {
+        "account_sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "auth_token": "YOUR_TWILIO_AUTH_TOKEN",
+        "phone_number": "+15550001111",
+        "webhook_url": "https://your-domain.com/webhook/sms",
+        "webhook_path": "/webhook/sms"
+      }
+    }
+  }
+}
+```
+
+> 请将 `auth_token` 放在 `.security.yml` 中而不是 `config.json`。SMS 使用共享 Gateway HTTP 服务器（`gateway.host`:`gateway.port`，默认 `127.0.0.1:18790`）。
+
+**3. 设置 Twilio Webhook**
+
+通过 HTTPS 暴露 Gateway，并将 Twilio 的 **A message comes in** webhook 指向与 `webhook_url` 相同的公网 URL（`https://your-domain/webhook/sms`，HTTP `POST`）。Twilio 请求会通过 `X-Twilio-Signature` 校验，缺失或无效签名返回 `403`。
+
+```bash
+ngrok http 18790
+```
+
+**4. 运行**
+
+```bash
+picoclaw gateway
+```
+
+> 字段说明、环境变量和安全注意事项见 [SMS 渠道文档](../channels/sms/README.zh.md)。
 
 </details>
 

@@ -23,6 +23,7 @@ Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk,
 | **QQ**               | ⭐⭐ Medium        | Official bot API, Chinese community                   | [Docs](../channels/qq/)                                                                                |
 | **DingTalk**         | ⭐⭐ Medium        | Stream mode (no public IP needed), enterprise         | [Docs](../channels/dingtalk/)                                                                          |
 | **LINE**             | ⭐⭐⭐ Advanced    | HTTPS Webhook required                                | [Docs](../channels/line/)                                                                              |
+| **SMS (Twilio)**     | ⭐⭐⭐ Advanced    | Signed HTTPS webhook + Twilio REST API, text only     | [Docs](../channels/sms/)                                                                               |
 | **WeCom (企业微信)** | ⭐⭐⭐ Advanced    | Official AI Bot over WebSocket, streaming + media     | [Docs](../channels/wecom/) |
 | **Feishu (飞书)**    | ⭐⭐⭐ Advanced    | Enterprise collaboration, feature-rich                | [Docs](../channels/feishu/)                                                                            |
 | **IRC**              | ⭐⭐ Medium        | Server + TLS configuration                            | [Docs](#irc)                                                                                                     |
@@ -468,6 +469,56 @@ picoclaw gateway
 ```
 
 > In group chats, the bot responds only when @mentioned. Replies quote the original message.
+
+</details>
+
+<a id="sms"></a>
+<details>
+<summary><b>SMS (Twilio)</b></summary>
+
+**1. Prepare a Twilio number**
+
+- In the [Twilio Console](https://console.twilio.com/), select a number with SMS capability
+- Copy the **Account SID**, **Auth Token**, and the E.164 number (for example `+15550001111`)
+
+**2. Configure**
+
+```json
+{
+  "channel_list": {
+    "sms": {
+      "enabled": true,
+      "type": "sms",
+      "allow_from": ["+15551234567"],
+      "settings": {
+        "account_sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "auth_token": "YOUR_TWILIO_AUTH_TOKEN",
+        "phone_number": "+15550001111",
+        "webhook_url": "https://your-domain.com/webhook/sms",
+        "webhook_path": "/webhook/sms"
+      }
+    }
+  }
+}
+```
+
+> Put `auth_token` in `.security.yml` instead of `config.json`. SMS uses the shared Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`).
+
+**3. Set up the Twilio webhook**
+
+Expose the Gateway with HTTPS and point Twilio's **A message comes in** webhook to the same public URL configured in `webhook_url` (`https://your-domain/webhook/sms`, HTTP `POST`). Twilio requests are verified with `X-Twilio-Signature`; missing or invalid signatures are rejected with `403`.
+
+```bash
+ngrok http 18790
+```
+
+**4. Run**
+
+```bash
+picoclaw gateway
+```
+
+> See the [SMS channel guide](../channels/sms/README.md) for fields, environment variables, and security notes.
 
 </details>
 

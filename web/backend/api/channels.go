@@ -22,6 +22,7 @@ var channelCatalog = []channelCatalogItem{
 	{Name: "feishu", ConfigKey: "feishu"},
 	{Name: "dingtalk", ConfigKey: "dingtalk"},
 	{Name: "line", ConfigKey: "line"},
+	{Name: "sms", ConfigKey: "sms"},
 	{Name: "qq", ConfigKey: "qq"},
 	{Name: "onebot", ConfigKey: "onebot"},
 	{Name: "wecom", ConfigKey: "wecom"},

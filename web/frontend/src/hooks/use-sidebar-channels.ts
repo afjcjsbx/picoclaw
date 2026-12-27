@@ -32,6 +32,7 @@ const DEFAULT_VISIBLE_CHANNELS = 4
 const CHANNEL_IMPORTANCE_TAIL = [
   "slack",
   "line",
+  "sms",
   "wecom",
   "dingtalk",
   "qq",
@@ -75,6 +76,7 @@ const CHANNEL_ICON_MAP: Record<
   feishu: IconLark,
   dingtalk: IconBrandDingtalk,
   line: IconBrandLine,
+  sms: IconMessages,
   qq: IconBrandQq,
   weixin: IconBrandWechat,
   wecom: IconBrandWechat,

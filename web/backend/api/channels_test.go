@@ -112,6 +112,9 @@ func TestHandleListChannelCatalog_IncludesA2A(t *testing.T) {
 	if _, ok := findChannelCatalogItem("a2a"); !ok {
 		t.Fatal("channel catalog is missing a2a")
 	}
+	if _, ok := findChannelCatalogItem("sms"); !ok {
+		t.Fatal("channel catalog is missing sms")
+	}
 	found := false
 	for _, channel := range resp.Channels {
 		if channel.Name == "a2a" && channel.ConfigKey == "a2a" {
@@ -121,6 +124,71 @@ func TestHandleListChannelCatalog_IncludesA2A(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("catalog response is missing a2a: %#v", resp.Channels)
+	}
+}
+
+func TestHandleGetSMSConfig_ReturnsDefaultsAndHidesAuthToken(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	bc := cfg.Channels[config.ChannelSMS]
+	if bc == nil {
+		t.Fatal("missing default sms channel")
+	}
+	bc.Enabled = true
+	decoded, err := bc.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded() error = %v", err)
+	}
+	smsCfg := decoded.(*config.SMSSettings)
+	smsCfg.AccountSID = "ACtest"
+	smsCfg.AuthToken = *config.NewSecureString("sms-auth-secret")
+	smsCfg.PhoneNumber = "+15550001111"
+	smsCfg.WebhookURL = "https://example.com/webhook/sms"
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/channels/sms/config", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/channels/sms/config status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sms-auth-secret") {
+		t.Fatalf("response leaked secret value: %s", rec.Body.String())
+	}
+
+	var resp struct {
+		Config            map[string]any `json:"config"`
+		ConfiguredSecrets []string       `json:"configured_secrets"`
+		ConfigKey         string         `json:"config_key"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if resp.ConfigKey != "sms" {
+		t.Fatalf("config_key = %q, want sms", resp.ConfigKey)
+	}
+	if got := resp.Config["account_sid"]; got != "ACtest" {
+		t.Fatalf("config.account_sid = %#v, want ACtest", got)
+	}
+	if got := resp.Config["webhook_path"]; got != "/webhook/sms" {
+		t.Fatalf("config.webhook_path = %#v, want /webhook/sms", got)
+	}
+	if _, exists := resp.Config["auth_token"]; exists {
+		t.Fatalf("config should omit auth_token, got %#v", resp.Config["auth_token"])
+	}
+	if len(resp.ConfiguredSecrets) != 1 || resp.ConfiguredSecrets[0] != "auth_token" {
+		t.Fatalf("configured_secrets = %#v, want [auth_token]", resp.ConfiguredSecrets)
 	}
 }
 
