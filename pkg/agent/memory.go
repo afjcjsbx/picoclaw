@@ -68,9 +68,20 @@ func (ms *MemoryStore) dailyNotePath(t time.Time) string {
 }
 
 // readBounded reads path and fits it to limit characters. It returns "" when
-// the file is missing or blank.
+// the file is missing, blank, or resolves outside the workspace through a
+// symlink.
 func (ms *MemoryStore) readBounded(path string, limit int) string {
-	data, err := os.ReadFile(path)
+	resolved, err := resolveWorkspaceReadPath(ms.workspace, path)
+	if err != nil {
+		if workspaceReadErrorReportable(err) {
+			logger.WarnCF("agent", "Skipping workspace memory file", map[string]any{
+				"path":  path,
+				"error": err.Error(),
+			})
+		}
+		return ""
+	}
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return ""
 	}

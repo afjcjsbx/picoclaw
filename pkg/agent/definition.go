@@ -93,14 +93,14 @@ func loadAgentDefinitionWithLimit(workspace string, maxChars int) AgentContextDe
 	definition.User = loadUserDefinition(workspace, maxChars)
 
 	agentPath := filepath.Join(workspace, string(AgentDefinitionSourceAgent))
-	if content, ok := readBootstrapFile(agentPath); ok {
+	if content, ok := readBootstrapFile(workspace, agentPath); ok {
 		prompt := parseAgentPromptDefinition(agentPath, content)
 		capAgentPromptDefinition(&prompt, maxChars, relativeWorkspacePath(workspace, agentPath))
 		definition.Source = AgentDefinitionSourceAgent
 		definition.Agent = &prompt
 
 		soulPath := filepath.Join(workspace, "SOUL.md")
-		if content, ok := readBootstrapFile(soulPath); ok {
+		if content, ok := readBootstrapFile(workspace, soulPath); ok {
 			definition.Soul = &SoulDefinition{
 				Path:    soulPath,
 				Content: capBootstrapContent(content, maxChars, relativeWorkspacePath(workspace, soulPath)),
@@ -110,7 +110,7 @@ func loadAgentDefinitionWithLimit(workspace string, maxChars int) AgentContextDe
 	}
 
 	legacyPath := filepath.Join(workspace, string(AgentDefinitionSourceAgents))
-	if content, ok := readBootstrapFile(legacyPath); ok {
+	if content, ok := readBootstrapFile(workspace, legacyPath); ok {
 		prompt := AgentPromptDefinition{
 			Path: legacyPath,
 			Raw:  content,
@@ -123,7 +123,7 @@ func loadAgentDefinitionWithLimit(workspace string, maxChars int) AgentContextDe
 
 	defaultSoulPath := filepath.Join(workspace, "SOUL.md")
 	if definition.Source != "" || fileutil.Exists(defaultSoulPath) {
-		if content, ok := readBootstrapFile(defaultSoulPath); ok {
+		if content, ok := readBootstrapFile(workspace, defaultSoulPath); ok {
 			definition.Soul = &SoulDefinition{
 				Path:    defaultSoulPath,
 				Content: capBootstrapContent(content, maxChars, relativeWorkspacePath(workspace, defaultSoulPath)),
@@ -136,7 +136,7 @@ func loadAgentDefinitionWithLimit(workspace string, maxChars int) AgentContextDe
 
 func loadUserDefinition(workspace string, maxChars int) *UserDefinition {
 	userPath := filepath.Join(workspace, "USER.md")
-	if content, ok := readBootstrapFile(userPath); ok {
+	if content, ok := readBootstrapFile(workspace, userPath); ok {
 		return &UserDefinition{
 			Path:    userPath,
 			Content: capBootstrapContent(content, maxChars, relativeWorkspacePath(workspace, userPath)),
@@ -173,7 +173,7 @@ func bootstrapSourcePaths(workspace string) []string {
 		agentPath,
 		filepath.Join(workspace, "SOUL.md"),
 	}
-	if !bootstrapFileReadable(agentPath) {
+	if !bootstrapFileReadable(workspace, agentPath) {
 		paths = append(
 			paths,
 			filepath.Join(workspace, string(AgentDefinitionSourceAgents)),
@@ -185,12 +185,16 @@ func bootstrapSourcePaths(workspace string) []string {
 
 // bootstrapFileReadable mirrors the first step of loadAgentDefinition: the
 // structured layout wins only when AGENT.md can actually be read.
-func bootstrapFileReadable(path string) bool {
-	info, err := os.Stat(path)
+func bootstrapFileReadable(workspace, path string) bool {
+	resolved, err := resolveWorkspaceReadPath(workspace, path)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(resolved)
 	if err != nil || info.IsDir() {
 		return false
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(resolved)
 	if err != nil {
 		return false
 	}

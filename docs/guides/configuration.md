@@ -104,6 +104,8 @@ PicoClaw stores data in your configured workspace (default: `~/.picoclaw/workspa
 
 > **Note:** Changes to `AGENT.md`, `SOUL.md`, `USER.md` and `memory/MEMORY.md` are automatically detected at runtime via file modification time (mtime) tracking. You do **not** need to restart the gateway after editing these files — the agent picks up the new content on the next request.
 
+> **Symlink safety:** Workspace context and memory files (`AGENT.md`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `memory/MEMORY.md` and daily notes) are resolved through `filepath.EvalSymlinks`. A link whose target lies outside the workspace is skipped; links that stay inside the workspace are followed.
+
 ### Agent Self-Evolution
 
 The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, the agent records completed turns as learning records. In higher modes it can group repeated successful patterns, generate skill drafts, and optionally apply accepted drafts into workspace skills.

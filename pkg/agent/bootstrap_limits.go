@@ -24,9 +24,20 @@ const bootstrapTruncationNotice = "\n\n[bootstrap file truncated: showing %d of 
 // readBootstrapFile reads at most maxBootstrapFileReadBytes from path. The
 // boolean reports whether the file could be opened and read; a longer file is
 // truncated to the limit and logged. Invalid UTF-8 at the cut point is trimmed
-// so callers never receive a partial rune.
-func readBootstrapFile(path string) (string, bool) {
-	file, err := os.Open(path)
+// so callers never receive a partial rune. Paths that resolve outside
+// workspace through a symlink are skipped.
+func readBootstrapFile(workspace, path string) (string, bool) {
+	resolved, err := resolveWorkspaceReadPath(workspace, path)
+	if err != nil {
+		if workspaceReadErrorReportable(err) {
+			logger.WarnCF("agent", "Skipping workspace bootstrap file", map[string]any{
+				"path":  path,
+				"error": err.Error(),
+			})
+		}
+		return "", false
+	}
+	file, err := os.Open(resolved)
 	if err != nil {
 		return "", false
 	}

@@ -115,7 +115,7 @@ func TestReadBootstrapFileCapsDiskRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, ok := readBootstrapFile(path)
+	got, ok := readBootstrapFile(dir, path)
 	if !ok {
 		t.Fatal("expected the file to be readable")
 	}
