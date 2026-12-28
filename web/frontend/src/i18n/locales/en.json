@@ -88,6 +88,7 @@
     "reasoningLabel": "Thinking",
     "toolCallsLabel": "Tool calls",
     "modelFailoverLabel": "Model fallback",
+    "turnError": "The request failed. Please try again.",
     "modelFailover": {
       "title": "Model fallback",
       "skipped": "skipped: {{detail}}",

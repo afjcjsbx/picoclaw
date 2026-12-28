@@ -88,6 +88,7 @@
     "reasoningLabel": "Uvažování",
     "toolCallsLabel": "Volání nástrojů",
     "modelFailoverLabel": "Přepnutí modelu",
+    "turnError": "Požadavek selhal. Zkuste to prosím znovu.",
     "modelFailover": {
       "title": "Přepnutí modelu",
       "skipped": "přeskočeno: {{detail}}",

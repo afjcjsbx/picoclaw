@@ -68,6 +68,7 @@
     "reasoningLabel": "思考",
     "toolCallsLabel": "工具调用",
     "modelFailoverLabel": "模型回退",
+    "turnError": "请求失败，请重试。",
     "modelFailover": {
       "title": "模型回退",
       "skipped": "已跳过：{{detail}}",

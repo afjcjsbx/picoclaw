@@ -45,6 +45,9 @@ const (
 	// PayloadKeyModelFailover carries the structured model failover details
 	// (failed candidates, reasons, and the fallback that answered).
 	PayloadKeyModelFailover = "model_failover"
+	// PayloadKeyError carries the structured turn failure classification
+	// (code, request_id, retryable) on a MessageKindError message.create frame.
+	PayloadKeyError = "error"
 	// PayloadKeyStartedAt is the epoch-millisecond start time of an active
 	// typing/turn, replayed to clients that connect mid-turn.
 	PayloadKeyStartedAt = "started_at"
@@ -67,6 +70,10 @@ const (
 	// MessageKindModelFailover reports a model candidate that failed and the
 	// fallback that answered instead. It is a UI-only activity card.
 	MessageKindModelFailover = "model_failover"
+	// MessageKindError marks a failed turn as a final assistant message. The
+	// content is a safe user-facing notice and the payload error carries the
+	// structured classification and request correlation.
+	MessageKindError = "error"
 
 	ApprovalKeyToken     = "token"
 	ApprovalKeyCommand   = "command"
@@ -116,6 +123,13 @@ func isToolCardPayload(payload map[string]any) bool {
 	default:
 		return false
 	}
+}
+
+// isErrorMessagePayload reports whether payload is a failed-turn notice rather
+// than a message from the remote user.
+func isErrorMessagePayload(payload map[string]any) bool {
+	kind, _ := payload[PayloadKeyKind].(string)
+	return strings.EqualFold(strings.TrimSpace(kind), MessageKindError)
 }
 
 func newErrorWithPayload(code, message string, extra map[string]any) PicoMessage {

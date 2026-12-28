@@ -8,6 +8,7 @@ import type {
   ChatMessage,
   ChatModelFailover,
   ChatModelFailoverFailure,
+  ChatTurnError,
 } from "@/store/chat"
 
 type AssistantToolCalls = ChatMessage["toolCalls"]
@@ -19,6 +20,7 @@ export interface AssistantMessageCreateState {
   toolCalls?: AssistantToolCalls
   approval?: ChatApproval
   failover?: ChatModelFailover
+  error?: ChatTurnError
 }
 
 export interface AssistantMessageUpdateState {
@@ -56,6 +58,9 @@ function parseAssistantMessageKind(
   }
   if (kind === "model_failover") {
     return "model_failover"
+  }
+  if (kind === "error") {
+    return "error"
   }
   if (kind === "tool_calls" || toolCalls) {
     return "tool_calls"
@@ -173,6 +178,25 @@ function parseModelFailover(raw: unknown): ChatModelFailover | undefined {
   }
 }
 
+function parseTurnError(raw: unknown): ChatTurnError | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined
+  }
+  const value = raw as Record<string, unknown>
+  const code = toOptionalString(value.code)
+  const requestId = toOptionalString(value.request_id)
+  const retryable =
+    typeof value.retryable === "boolean" ? value.retryable : undefined
+  if (!code && !requestId && retryable === undefined) {
+    return undefined
+  }
+  return {
+    ...(code ? { code } : {}),
+    ...(requestId ? { request_id: requestId } : {}),
+    ...(retryable !== undefined ? { retryable } : {}),
+  }
+}
+
 function hasExplicitAssistantKindPayload(
   payload: Record<string, unknown>,
 ): boolean {
@@ -199,6 +223,7 @@ export function parseAssistantMessageCreateState(
   const toolCalls = parseAssistantToolCalls(payload, content)
   const approval = parseApproval(payload.approval)
   const failover = parseModelFailover(payload.model_failover)
+  const turnError = parseTurnError(payload.error)
 
   return {
     content,
@@ -206,6 +231,7 @@ export function parseAssistantMessageCreateState(
     toolCalls,
     ...(approval ? { approval } : {}),
     ...(failover ? { failover } : {}),
+    ...(turnError ? { error: turnError } : {}),
   }
 }
 

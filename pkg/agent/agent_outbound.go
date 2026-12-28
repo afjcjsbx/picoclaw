@@ -19,16 +19,21 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
-func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey string, err error) bool {
+func (al *AgentLoop) maybePublishError(
+	ctx context.Context,
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey string,
+	err error,
+) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	al.publishTurnFailureNotice(ctx, channel, chatID, sessionKey, formatProcessingError(err))
+	al.publishTurnFailure(ctx, inbound, channel, chatID, sessionKey, classifyTurnFailure(err))
 	return true
 }
 
-// publishTurnFailureNotice delivers a visible notice when a turn produced no
-// reply for the user.
+// publishTurnFailure delivers a visible, classified failure notice when a turn
+// produced no reply for the user.
 //
 // It differs from PublishResponseIfNeeded in two ways:
 //
@@ -41,25 +46,55 @@ func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, ses
 //     shutdown), which is exactly when the notice matters most.
 //
 // Internal channels (cli/system/subagent) have no human reader, so they are
-// skipped to avoid noise.
-func (al *AgentLoop) publishTurnFailureNotice(
+// skipped to avoid noise. Provider/raw error details stay in the server log
+// with the originating request ID; outbound content and metadata only carry
+// the safe classification and notice.
+func (al *AgentLoop) publishTurnFailure(
 	ctx context.Context,
-	channel, chatID, sessionKey, notice string,
-) {
-	if strings.TrimSpace(notice) == "" {
-		return
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey string,
+	failure turnFailure,
+) bool {
+	outboundErr := failure.Outbound
+	if strings.TrimSpace(string(outboundErr.Code)) == "" {
+		outboundErr.Code = bus.OutboundErrorTurn
+	}
+	if failure.Cause != nil {
+		logger.ErrorCF("agent", "Turn failed", map[string]any{
+			"channel":     channel,
+			"chat_id":     chatID,
+			"session_key": sessionKey,
+			"request_id":  inboundRequestID(inbound),
+			"error_code":  string(outboundErr.Code),
+			"error":       redact.Text(failure.Cause.Error()),
+		})
+	}
+	notice := strings.TrimSpace(failure.Notice)
+	if notice == "" {
+		return false
 	}
 	if strings.TrimSpace(channel) == "" || strings.TrimSpace(chatID) == "" {
-		return
+		return false
 	}
 	if constants.IsInternalChannel(channel) {
-		return
+		return false
 	}
 
-	al.publishResponseIfNeeded(ctx, nil, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
+	return al.publishResponseIfNeeded(ctx, inbound, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
 		skipMessageToolSuppression: true,
 		surviveCanceledContext:     true,
+		outboundError:              &outboundErr,
 	})
+}
+
+func inboundRequestID(inbound *bus.InboundContext) string {
+	if inbound == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(inbound.MessageID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(inbound.ReplyToMessageID)
 }
 
 func (al *AgentLoop) publishResponseOrError(
@@ -70,7 +105,7 @@ func (al *AgentLoop) publishResponseOrError(
 	err error,
 ) {
 	if err != nil {
-		if !al.maybePublishError(ctx, channel, chatID, sessionKey, err) {
+		if !al.maybePublishError(ctx, inbound, channel, chatID, sessionKey, err) {
 			return
 		}
 		response = ""
@@ -89,6 +124,8 @@ type publishResponseOptions struct {
 	// synchronous delivers through the channel manager and waits for the
 	// channel send outcome instead of only handing the message to the bus.
 	synchronous bool
+	// outboundError marks the outbound message as a classified turn failure.
+	outboundError *bus.OutboundError
 }
 
 // destinationChatTypes are the chat kinds tried, in order, to map a bare
@@ -327,6 +364,10 @@ func (al *AgentLoop) deliverResponse(
 		msg.ContextUsage, _ = al.currentContextUsage(al.agentForSession(sessionKey), sessionKey)
 	}
 	markFinalOutbound(&msg)
+	if opts.outboundError != nil {
+		cloned := *opts.outboundError
+		msg.Error = &cloned
+	}
 
 	// A failure notice is often produced while the parent context is already
 	// being torn down (provider timeout, shutdown). Detach from cancellation so

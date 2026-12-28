@@ -52,6 +52,7 @@ import {
   type ChatModelFailover,
   type ChatModelFailoverFailure,
   type ChatToolCall,
+  type ChatTurnError,
   type TokenUsage,
 } from "@/store/chat"
 
@@ -66,6 +67,7 @@ interface AssistantMessageProps {
   filePathAliases?: Record<string, string>
   toolCalls?: ChatToolCall[]
   failover?: ChatModelFailover
+  error?: ChatTurnError
   timestamp?: string | number
   usage?: TokenUsage
 }
@@ -709,6 +711,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   filePathAliases,
   toolCalls = [],
   failover,
+  error,
   timestamp = "",
   usage,
 }: AssistantMessageProps) {
@@ -719,7 +722,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   const isToolCalls = kind === "tool_calls"
   const isToolFeedback = kind === "tool_feedback"
   const isModelFailover = kind === "model_failover"
+  const isError = kind === "error"
   const hasText = content.trim().length > 0
+  const errorText = content.trim() || t("chat.turnError")
   const hasToolCalls = toolCalls.length > 0
   const imageAttachments = attachments.filter(
     (attachment) => attachment.type === "image",
@@ -746,7 +751,27 @@ export const AssistantMessage = memo(function AssistantMessage({
           : "gap-1.5",
       )}
     >
-      {((hasText && !isThought && !isToolFeedback && !isModelFailover) ||
+      {isError && (
+        <div
+          role="alert"
+          data-error-code={error?.code ?? ""}
+          data-error-retryable={error?.retryable ? "true" : "false"}
+          className="border-destructive/35 bg-destructive/5 text-destructive my-0.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-[14px] leading-relaxed"
+        >
+          <IconAlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0"
+          />
+          <span className="min-w-0 [overflow-wrap:anywhere] whitespace-pre-wrap">
+            {errorText}
+          </span>
+        </div>
+      )}
+      {((hasText &&
+        !isThought &&
+        !isToolFeedback &&
+        !isModelFailover &&
+        !isError) ||
         hasToolCalls) && (
         <div
           className={cn(
@@ -769,33 +794,37 @@ export const AssistantMessage = memo(function AssistantMessage({
               ))}
             </div>
           )}
-          {!isThought && !isToolCalls && !isToolFeedback && hasText && (
-            <div
-              className={cn(
-                "prose dark:prose-invert prose-pre:my-2 prose-pre:overflow-x-auto prose-pre:rounded-lg prose-pre:border prose-pre:border-[#2a2a33] prose-pre:bg-[#101013] prose-pre:p-0 prose-pre:text-[#f2f1e8] max-w-none [overflow-wrap:anywhere] break-words",
-                "prose-p:my-2 prose-p:whitespace-pre-wrap py-1 text-[15px] leading-[1.7]",
-              )}
-            >
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeHighlight]}
-                components={{
-                  pre: MarkdownCodeBlock,
-                  a: ({ href, children }) => (
-                    <MarkdownFileLink
-                      href={href}
-                      onOpenFile={onOpenFile}
-                      filePathAliases={filePathAliases}
-                    >
-                      {children}
-                    </MarkdownFileLink>
-                  ),
-                }}
+          {!isThought &&
+            !isToolCalls &&
+            !isToolFeedback &&
+            !isError &&
+            hasText && (
+              <div
+                className={cn(
+                  "prose dark:prose-invert prose-pre:my-2 prose-pre:overflow-x-auto prose-pre:rounded-lg prose-pre:border prose-pre:border-[#2a2a33] prose-pre:bg-[#101013] prose-pre:p-0 prose-pre:text-[#f2f1e8] max-w-none [overflow-wrap:anywhere] break-words",
+                  "prose-p:my-2 prose-p:whitespace-pre-wrap py-1 text-[15px] leading-[1.7]",
+                )}
               >
-                {linkifyMarkdownPaths(content, filePathAliases)}
-              </ReactMarkdown>
-            </div>
-          )}
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeHighlight]}
+                  components={{
+                    pre: MarkdownCodeBlock,
+                    a: ({ href, children }) => (
+                      <MarkdownFileLink
+                        href={href}
+                        onOpenFile={onOpenFile}
+                        filePathAliases={filePathAliases}
+                      >
+                        {children}
+                      </MarkdownFileLink>
+                    ),
+                  }}
+                >
+                  {linkifyMarkdownPaths(content, filePathAliases)}
+                </ReactMarkdown>
+              </div>
+            )}
         </div>
       )}
 
@@ -890,6 +919,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         !isToolFeedback &&
         !isToolCalls &&
         !isModelFailover &&
+        !isError &&
         (formattedTimestamp || hasText || hasUsage) && (
           <div className="text-muted-foreground flex flex-wrap items-center gap-1 px-1 font-mono text-[11px]">
             {formattedTimestamp && <span>{formattedTimestamp}</span>}

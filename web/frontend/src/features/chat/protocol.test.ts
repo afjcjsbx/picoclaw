@@ -660,4 +660,64 @@ describe("handlePicoMessage typing and error events", () => {
 
     expect(toast.error).not.toHaveBeenCalled()
   })
+
+  it("keeps the user message visible when a structured turn error arrives", () => {
+    updateChatStore({
+      isTyping: true,
+      messages: [
+        {
+          id: "msg-1-1700000000000",
+          role: "user",
+          content: "hello",
+          timestamp: 1,
+        },
+      ],
+    })
+
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        timestamp: 1_700_000_000,
+        payload: {
+          message_id: "err-1",
+          content:
+            "The model provider could not complete the request. Please try again.",
+          kind: "error",
+          final: true,
+          error: {
+            code: "provider_error",
+            request_id: "msg-1-1700000000000",
+            retryable: true,
+          },
+        },
+      },
+      SESSION,
+    )
+
+    const state = getChatState()
+    expect(state.messages.map((message) => message.id)).toEqual([
+      "msg-1-1700000000000",
+      "err-1",
+    ])
+    expect(state.messages[0]).toMatchObject({
+      id: "msg-1-1700000000000",
+      role: "user",
+      content: "hello",
+    })
+    expect(state.messages[1]).toMatchObject({
+      id: "err-1",
+      role: "assistant",
+      kind: "error",
+      content:
+        "The model provider could not complete the request. Please try again.",
+      error: {
+        code: "provider_error",
+        request_id: "msg-1-1700000000000",
+        retryable: true,
+      },
+    })
+    expect(state.isTyping).toBe(false)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
 })

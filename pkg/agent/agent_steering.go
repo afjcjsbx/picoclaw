@@ -19,6 +19,16 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 	}
 
 	response, outcome, err := al.processMessageWithOutcome(ctx, msg)
+	if msg.Channel == "system" && err != nil {
+		channel, chatID := systemOrigin(msg.ChatID)
+		if !constants.IsInternalChannel(channel) {
+			inbound := cloneInboundContext(&msg.Context)
+			inbound.Channel = channel
+			inbound.ChatID = chatID
+			al.maybePublishError(ctx, inbound, channel, chatID, msg.SessionKey, err)
+		}
+		return
+	}
 	al.publishResponseOrError(ctx, &msg.Context, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
 	if err == nil && outcome.ranLLM {
 		al.afterGoalTurn(outcome, response)
@@ -37,7 +47,14 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 	// Process the initial message
 	response, outcome, err := al.processMessageWithOutcome(ctx, initialMsg)
 	if err != nil {
-		if !al.maybePublishError(ctx, initialMsg.Channel, initialMsg.ChatID, initialMsg.SessionKey, err) {
+		if !al.maybePublishError(
+			ctx,
+			&initialMsg.Context,
+			initialMsg.Channel,
+			initialMsg.ChatID,
+			initialMsg.SessionKey,
+			err,
+		) {
 			return // context canceled
 		}
 		response = ""
@@ -64,14 +81,10 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 		return
 	}
 
+	var continuationErr error
 	continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
 	if continueErr != nil {
-		logger.WarnCF("agent", "Failed to continue queued steering",
-			map[string]any{
-				"channel": target.Channel,
-				"chat_id": target.ChatID,
-				"error":   continueErr.Error(),
-			})
+		continuationErr = continueErr
 	} else if continued != "" {
 		finalResponse = continued
 	}
@@ -102,6 +115,16 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 			}, finalResponse)
 		}
 	}
+	if continuationErr != nil {
+		al.maybePublishError(
+			ctx,
+			&initialMsg.Context,
+			target.Channel,
+			target.ChatID,
+			target.SessionKey,
+			continuationErr,
+		)
+	}
 	if outcome.ranLLM {
 		// Run the goal judge after the terminal response has been handed to
 		// the bus so status notices never precede the visible answer.
@@ -124,13 +147,15 @@ func (al *AgentLoop) runSystemTurn(ctx context.Context, msg bus.InboundMessage) 
 		Channel:    channel,
 		ChatID:     chatID,
 	}
+	inbound := cloneInboundContext(&msg.Context)
+	inbound.Channel = channel
+	inbound.ChatID = chatID
 	continued, err := al.drainQueuedSteeringContinuations(ctx, target)
 	if err != nil {
-		logger.WarnCF("agent", "Failed to continue queued steering",
-			map[string]any{"channel": channel, "chat_id": chatID, "error": err.Error()})
+		al.maybePublishError(ctx, inbound, channel, chatID, target.SessionKey, err)
 		return
 	}
-	al.PublishResponseForInbound(ctx, nil, channel, chatID, target.SessionKey, continued)
+	al.PublishResponseForInbound(ctx, inbound, channel, chatID, target.SessionKey, continued)
 }
 
 // enqueueSystemSteering queues a system notice for the turn already running on
