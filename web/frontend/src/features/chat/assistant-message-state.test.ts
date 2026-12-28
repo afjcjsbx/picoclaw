@@ -158,6 +158,31 @@ describe("parseAssistantMessageCreateState", () => {
       toolCalls: undefined,
     })
   })
+
+  it("parses a structured turn error payload", () => {
+    expect(
+      parseAssistantMessageCreateState({
+        content:
+          "The model provider could not complete the request. Please try again.",
+        kind: "error",
+        error: {
+          code: "provider_error",
+          request_id: "req-1",
+          retryable: true,
+        },
+      }),
+    ).toEqual({
+      content:
+        "The model provider could not complete the request. Please try again.",
+      kind: "error",
+      toolCalls: undefined,
+      error: {
+        code: "provider_error",
+        request_id: "req-1",
+        retryable: true,
+      },
+    })
+  })
 })
 
 describe("parseAssistantMessageUpdateState", () => {

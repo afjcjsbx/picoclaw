@@ -41,7 +41,18 @@ func NormalizeOutboundMessage(msg OutboundMessage) OutboundMessage {
 		msg.Context.ReplyToMessageID = msg.ReplyToMessageID
 	}
 	msg.Scope = cloneOutboundScope(msg.Scope)
+	if msg.Error != nil {
+		cloned := *msg.Error
+		cloned.Code = OutboundErrorCode(strings.ToLower(strings.TrimSpace(string(cloned.Code))))
+		msg.Error = &cloned
+	}
 	return msg
+}
+
+// OutboundMessageIsError reports whether the outbound message represents a
+// failed turn with a classified error.
+func OutboundMessageIsError(msg OutboundMessage) bool {
+	return msg.Error != nil && strings.TrimSpace(string(msg.Error.Code)) != ""
 }
 
 // OutboundMessageIsToolFeedback reports whether the outbound message carries a

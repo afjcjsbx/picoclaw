@@ -215,7 +215,7 @@ export function handlePicoMessage(
         }))
         break
       }
-      const { content, kind, toolCalls, approval, failover } =
+      const { content, kind, toolCalls, approval, failover, error } =
         parseAssistantMessageCreateState(payload)
       const attachments = parseAttachments(payload)
       const contextUsage = parseContextUsage(payload.context_usage)
@@ -240,6 +240,7 @@ export function handlePicoMessage(
             ...(toolCalls ? { toolCalls } : {}),
             ...(approval ? { approval } : {}),
             ...(failover ? { failover } : {}),
+            ...(error ? { error } : {}),
             ...(usage ? { usage } : {}),
             attachments,
             timestamp,
@@ -247,6 +248,7 @@ export function handlePicoMessage(
         ],
         isTyping:
           isFinal ||
+          kind === "error" ||
           (!isPlaceholder &&
             (kind === "normal" || message.type === "media.create"))
             ? false

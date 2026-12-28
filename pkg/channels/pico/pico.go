@@ -134,6 +134,30 @@ func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
 	)
 }
 
+func outboundMessageErrorPayload(msg bus.OutboundMessage) (map[string]any, bool) {
+	if !bus.OutboundMessageIsError(msg) {
+		return nil, false
+	}
+	payload := map[string]any{
+		"code":      string(msg.Error.Code),
+		"retryable": msg.Error.Retryable,
+	}
+	if requestID := picoRequestID(msg); requestID != "" {
+		payload["request_id"] = requestID
+	}
+	return payload, true
+}
+
+func picoRequestID(msg bus.OutboundMessage) string {
+	if id := strings.TrimSpace(msg.Context.MessageID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(msg.Context.ReplyToMessageID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(msg.ReplyToMessageID)
+}
+
 func picoModelFailoverPayload(msg bus.OutboundMessage) (map[string]any, bool) {
 	raw := ""
 	if len(msg.Context.Raw) > 0 {
@@ -463,6 +487,25 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isApproval := outboundMessageIsApproval(msg)
 	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
 	isModelFailover := outboundMessageIsModelFailover(msg)
+	errorPayload, isError := outboundMessageErrorPayload(msg)
+	if isError {
+		msgID := uuid.New().String()
+		payload := map[string]any{
+			PayloadKeyContent: msg.Content,
+			"message_id":      msgID,
+			PayloadKeyKind:    MessageKindError,
+			PayloadKeyFinal:   true,
+			PayloadKeyError:   errorPayload,
+		}
+		outMsg := newMessage(TypeMessageCreate, payload)
+		if err := c.broadcastToSession(msg.ChatID, outMsg); err != nil {
+			return nil, err
+		}
+		if trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(msg.ChatID); hasTrackedMsg {
+			c.dismissTrackedToolFeedbackMessage(ctx, msg.ChatID, trackedMsgID)
+		}
+		return []string{msgID}, nil
+	}
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
 			if err != nil {

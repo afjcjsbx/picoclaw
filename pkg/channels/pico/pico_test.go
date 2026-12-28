@@ -1875,6 +1875,119 @@ func TestHandleMediaDownload_ServesStoredFile(t *testing.T) {
 	}
 }
 
+func TestSend_StructuredErrorEmitsErrorKindMessageCreate(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	const safeContent = "The model provider could not complete the request. Please try again."
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: safeContent,
+		Context: bus.InboundContext{
+			Channel:          "pico",
+			ChatID:           "pico:sess-1",
+			MessageID:        "req-123",
+			ReplyToMessageID: "req-123",
+			Raw:              map[string]string{"outbound_kind": "final"},
+		},
+		Error: &bus.OutboundError{Code: bus.OutboundErrorProvider, Retryable: true},
+	}); err != nil {
+		t.Fatalf("Send(error) error = %v", err)
+	}
+
+	msg := mustReceivePicoMessage(t, received)
+	if msg.Type != TypeMessageCreate {
+		t.Fatalf("message type = %q, want %q", msg.Type, TypeMessageCreate)
+	}
+	if msg.SessionID != "sess-1" {
+		t.Fatalf("session_id = %q, want sess-1", msg.SessionID)
+	}
+	if got := msg.Payload[PayloadKeyKind]; got != MessageKindError {
+		t.Fatalf("kind = %#v, want %q", got, MessageKindError)
+	}
+	if got := msg.Payload[PayloadKeyFinal]; got != true {
+		t.Fatalf("final = %#v, want true", got)
+	}
+	if got := msg.Payload[PayloadKeyContent]; got != safeContent {
+		t.Fatalf("content = %#v, want %q", got, safeContent)
+	}
+	errorPayload, ok := msg.Payload[PayloadKeyError].(map[string]any)
+	if !ok {
+		t.Fatalf("error payload = %#v, want map", msg.Payload[PayloadKeyError])
+	}
+	if got := errorPayload["code"]; got != string(bus.OutboundErrorProvider) {
+		t.Fatalf("error code = %#v, want %q", got, bus.OutboundErrorProvider)
+	}
+	if got := errorPayload["request_id"]; got != "req-123" {
+		t.Fatalf("request_id = %#v, want req-123", got)
+	}
+	if got := errorPayload["retryable"]; got != true {
+		t.Fatalf("retryable = %#v, want true", got)
+	}
+	if len(errorPayload) != 3 {
+		t.Fatalf("unexpected error payload keys: %#v", errorPayload)
+	}
+}
+
+func TestSend_StructuredErrorWithoutRequestIDStaysStructured(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+
+	const safeContent = "The model provider is rate limiting requests. Please try again shortly."
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: safeContent,
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+		},
+		Error: &bus.OutboundError{Code: bus.OutboundErrorRateLimit, Retryable: true},
+	}); err != nil {
+		t.Fatalf("Send(error without request id) error = %v", err)
+	}
+
+	msg := mustReceivePicoMessage(t, received)
+	if msg.Type != TypeMessageCreate {
+		t.Fatalf("message type = %q, want %q", msg.Type, TypeMessageCreate)
+	}
+	if got := msg.Payload[PayloadKeyKind]; got != MessageKindError {
+		t.Fatalf("kind = %#v, want %q", got, MessageKindError)
+	}
+	if got := msg.Payload[PayloadKeyFinal]; got != true {
+		t.Fatalf("final = %#v, want true", got)
+	}
+	if got := msg.Payload[PayloadKeyContent]; got != safeContent {
+		t.Fatalf("content = %#v, want %q", got, safeContent)
+	}
+	errorPayload, ok := msg.Payload[PayloadKeyError].(map[string]any)
+	if !ok {
+		t.Fatalf("error payload = %#v, want map", msg.Payload[PayloadKeyError])
+	}
+	if got := errorPayload["code"]; got != string(bus.OutboundErrorRateLimit) {
+		t.Fatalf("error code = %#v, want %q", got, bus.OutboundErrorRateLimit)
+	}
+	if got := errorPayload["retryable"]; got != true {
+		t.Fatalf("retryable = %#v, want true", got)
+	}
+	if _, exists := errorPayload["request_id"]; exists {
+		t.Fatalf("unexpected request_id in error payload: %#v", errorPayload)
+	}
+}
+
 func mustReceivePicoMessage(t *testing.T, received <-chan PicoMessage) PicoMessage {
 	t.Helper()
 	select {

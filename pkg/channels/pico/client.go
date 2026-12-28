@@ -242,7 +242,7 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
 }
 
 func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
-	if isThoughtPayload(msg.Payload) {
+	if isThoughtPayload(msg.Payload) || isErrorMessagePayload(msg.Payload) {
 		return
 	}
 	if isToolCardPayload(msg.Payload) {

@@ -630,6 +630,40 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresToolCards(t *testing.T) {
 	}
 }
 
+func TestPicoClientChannel_HandleServerMessage_IgnoresErrorMessage(t *testing.T) {
+	mb := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
+	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
+		URL: "ws://localhost:8080/ws",
+	}, mb)
+	if err != nil {
+		t.Fatalf("NewPicoClientChannel() error = %v", err)
+	}
+
+	ch.ctx = context.Background()
+	pc := &picoConn{sessionID: "sess-pico-error"}
+
+	ch.handleServerMessage(pc, PicoMessage{
+		Type: TypeMessageCreate,
+		Payload: map[string]any{
+			PayloadKeyContent: "The model provider could not complete the request. Please try again.",
+			PayloadKeyKind:    MessageKindError,
+			PayloadKeyFinal:   true,
+			PayloadKeyError: map[string]any{
+				"code":       string(bus.OutboundErrorProvider),
+				"request_id": "req-1",
+				"retryable":  true,
+			},
+		},
+	})
+
+	select {
+	case msg := <-mb.InboundChan():
+		t.Fatalf("expected no inbound publish for error payload, got %+v", msg)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 func TestPicoClientChannel_HandleServerMessage_IgnoresLegacyThoughtBool(t *testing.T) {
 	mb := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}

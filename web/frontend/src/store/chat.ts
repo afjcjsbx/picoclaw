@@ -39,6 +39,7 @@ export type AssistantMessageKind =
   | "approval"
   | "approval_notice"
   | "model_failover"
+  | "error"
 
 export interface ChatApproval {
   token: string
@@ -66,6 +67,12 @@ export interface ChatModelFailover {
   exhausted?: boolean
 }
 
+export interface ChatTurnError {
+  code?: string
+  request_id?: string
+  retryable?: boolean
+}
+
 export interface ChatMessage {
   id: string
   role: "user" | "assistant"
@@ -83,6 +90,7 @@ export interface ChatMessage {
   usage?: TokenUsage
   approval?: ChatApproval
   failover?: ChatModelFailover
+  error?: ChatTurnError
 }
 
 export interface TokenUsage {
