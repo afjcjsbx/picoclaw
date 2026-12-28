@@ -327,21 +327,13 @@ func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool)
 	if !enabled {
 		return msg.Content, false
 	}
-	content, hits := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
-		Enabled:          true,
-		Source:           security.SourceChannelMessage,
-		Sender:           msg.SenderID,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	content := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
+		Enabled:        true,
+		Source:         security.SourceChannelMessage,
+		Sender:         msg.SenderID,
+		IncludeWarning: true,
+		MaxChars:       pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in inbound channel message",
-			map[string]any{"source": msg.Channel, "patterns": hits},
-		)
-	}
 	return content, true
 }
 

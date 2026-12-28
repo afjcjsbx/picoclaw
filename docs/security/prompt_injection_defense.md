@@ -15,8 +15,8 @@ The body is sanitized before wrapping: model chat-template special tokens and
 forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`
 and `UNTRUSTED_EXTERNAL_CONTENT` spellings, arbitrary marker attributes,
 fullwidth characters, angle-bracket homoglyphs, and zero-width characters.
-Suspicious phrases are logged for monitoring; they never block a result. This is
-defense in depth, not a guarantee that every model will follow the boundary.
+This is defense in depth, not a guarantee that every model will follow the
+boundary.
 
 Persisted untrusted artifacts carry a provenance marker with the raw payload;
 every `read_file` page is wrapped once at read time, so reading an artifact
@@ -41,10 +41,10 @@ hook-respond paths is wrapped when `wrap_hook_context` is enabled.
 
 Under `tools.prompt_injection`, `enabled` is the master switch. `wrap_web`,
 `wrap_untrusted_channels`, `wrap_mcp_results`, `wrap_hook_context`,
-`wrap_a2a`, and `wrap_recall` control each ingress family. `log_suspicious`
-enables warning logs and `max_wrapped_chars` limits the sanitized input body in
-runes before it is wrapped; keeping the envelope intact prevents truncation
-from removing its closing marker. Environment overrides use the
+`wrap_a2a`, and `wrap_recall` control each ingress family. `max_wrapped_chars`
+limits the sanitized input body in runes before it is wrapped; keeping the
+envelope intact prevents truncation from removing its closing marker.
+Environment overrides use the
 `PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
 
 Defaults enable all protection for configs loaded through PicoClaw because the

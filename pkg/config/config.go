@@ -2278,7 +2278,6 @@ type PromptInjectionConfig struct {
 	WrapHookContext       bool `json:"wrap_hook_context"       env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_HOOK_CONTEXT"`
 	WrapA2A               bool `json:"wrap_a2a"                env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_A2A"`
 	WrapRecall            bool `json:"wrap_recall"             env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_RECALL"`
-	LogSuspicious         bool `json:"log_suspicious"          env:"PICOCLAW_TOOLS_PROMPT_INJECTION_LOG_SUSPICIOUS"`
 	MaxWrappedChars       int  `json:"max_wrapped_chars"       env:"PICOCLAW_TOOLS_PROMPT_INJECTION_MAX_WRAPPED_CHARS"`
 }
 

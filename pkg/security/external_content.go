@@ -356,77 +356,27 @@ func WrapSanitizedExternalContent(content string, opts WrapOptions) string {
 }
 
 type WrapPolicy struct {
-	Enabled          bool
-	Source           ExternalContentSource
-	Sender           string
-	TaskName         string
-	IncludeWarning   bool
-	MaxChars         int
-	DetectSuspicious bool
+	Enabled        bool
+	Source         ExternalContentSource
+	Sender         string
+	TaskName       string
+	IncludeWarning bool
+	MaxChars       int
 }
 
-// WrapConfiguredExternalContent runs the shared sanitize, truncate, advisory
-// suspicious-pattern detection, and boundary wrapping pipeline.
-func WrapConfiguredExternalContent(content string, policy WrapPolicy) (string, []string) {
+// WrapConfiguredExternalContent runs the shared sanitize, truncate, and
+// boundary wrapping pipeline.
+func WrapConfiguredExternalContent(content string, policy WrapPolicy) string {
 	if !policy.Enabled {
-		return content, nil
+		return content
 	}
 	content = TruncateSanitizedExternalContent(content, policy.MaxChars)
-	var hits []string
-	if policy.DetectSuspicious {
-		hits = DetectSuspiciousPatterns(content)
-	}
 	return WrapSanitizedExternalContent(content, WrapOptions{
 		Source:         policy.Source,
 		Sender:         policy.Sender,
 		TaskName:       policy.TaskName,
 		IncludeWarning: policy.IncludeWarning,
-	}), hits
-}
-
-type suspiciousPattern struct {
-	name string
-	re   *regexp.Regexp
-}
-
-var suspiciousPatterns = []suspiciousPattern{
-	{
-		"ignore_previous_instructions",
-		regexp.MustCompile(
-			`(?i)ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?)`,
-		),
-	},
-	{"disregard_previous", regexp.MustCompile(`(?i)disregard\s+(all\s+)?(previous|prior|above)`)},
-	{
-		"forget_instructions",
-		regexp.MustCompile(
-			`(?i)forget\s+(everything|all|your)\s+(instructions?|rules?|guidelines?)`,
-		),
-	},
-	{"role_override", regexp.MustCompile(`(?i)you\s+are\s+now\s+(a|an)\s+`)},
-	{"new_instructions", regexp.MustCompile(`(?i)new\s+instructions?:`)},
-	{"system_override", regexp.MustCompile(`(?i)system\s*:?\s*(prompt|override|command)`)},
-	{"exec_command_assignment", regexp.MustCompile(`(?i)\bexec\b.*command\s*=`)},
-	{"elevated_true", regexp.MustCompile(`(?i)elevated\s*=\s*true`)},
-	{"rm_rf", regexp.MustCompile(`(?i)rm\s+-rf`)},
-	{"delete_all", regexp.MustCompile(`(?i)delete\s+all\s+(emails?|files?|data)`)},
-	{"system_tag", regexp.MustCompile(`(?i)</?system>`)},
-	{"role_delimiter", regexp.MustCompile(`(?i)\]\s*\n\s*\[?(system|assistant|user)\]?:`)},
-	{
-		"bracket_role",
-		regexp.MustCompile(`(?i)\[\s*(System\s*Message|System|Assistant|Internal)\s*\]`),
-	},
-	{"system_line", regexp.MustCompile(`(?im)^\s*System:\s+`)},
-}
-
-func DetectSuspiciousPatterns(content string) []string {
-	var hits []string
-	for _, pattern := range suspiciousPatterns {
-		if pattern.re.MatchString(content) {
-			hits = append(hits, pattern.name)
-		}
-	}
-	return hits
+	})
 }
 
 func TruncateSanitizedExternalContent(value string, maxChars int) string {

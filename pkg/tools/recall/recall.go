@@ -24,7 +24,6 @@ import (
 	"unicode"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
-	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/memory"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
@@ -498,19 +497,12 @@ func pageLimit(ctx context.Context) int {
 func (s *store) done(text string) *toolshared.ToolResult {
 	if s != nil {
 		pi := s.promptInjection
-		wrapped, hits := security.WrapConfiguredExternalContent(text, security.WrapPolicy{
-			Enabled:          pi.Enabled && pi.WrapRecall,
-			Source:           security.SourceRecall,
-			IncludeWarning:   true,
-			MaxChars:         pi.MaxWrappedChars,
-			DetectSuspicious: pi.LogSuspicious,
+		text = security.WrapConfiguredExternalContent(text, security.WrapPolicy{
+			Enabled:        pi.Enabled && pi.WrapRecall,
+			Source:         security.SourceRecall,
+			IncludeWarning: true,
+			MaxChars:       pi.MaxWrappedChars,
 		})
-		text = wrapped
-		if len(hits) > 0 {
-			logger.WarnCF("security", "suspicious pattern in recall content", map[string]any{
-				"source": security.SourceRecall, "patterns": hits,
-			})
-		}
 	}
 	res := toolshared.NewToolResult(text)
 	res.SelfPaged = true

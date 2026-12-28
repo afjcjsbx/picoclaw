@@ -2,7 +2,6 @@ package agent
 
 import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
-	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
 )
 
@@ -22,20 +21,11 @@ func wrapHookContext(
 	if !pi.Enabled || !pi.WrapHookContext {
 		return content
 	}
-	content, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:          true,
-		Source:           source,
-		TaskName:         taskName,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+		Enabled:        true,
+		Source:         source,
+		TaskName:       taskName,
+		IncludeWarning: true,
+		MaxChars:       pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in hook content",
-			map[string]any{"source": source, "task": taskName, "patterns": hits},
-		)
-	}
-	return content
 }

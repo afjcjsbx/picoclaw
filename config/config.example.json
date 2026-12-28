@@ -433,7 +433,6 @@
       "wrap_hook_context": true,
       "wrap_a2a": true,
       "wrap_recall": true,
-      "log_suspicious": true,
       "max_wrapped_chars": 65536
     },
     "web": {

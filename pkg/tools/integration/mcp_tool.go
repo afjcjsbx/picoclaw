@@ -358,21 +358,12 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 }
 
 func (t *MCPTool) wrapExternalContent(content string) string {
-	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:          t.promptInjection.Enabled && t.promptInjection.WrapMCPResults,
-		Source:           security.SourceAPI,
-		IncludeWarning:   true,
-		MaxChars:         t.promptInjection.MaxWrappedChars,
-		DetectSuspicious: t.promptInjection.LogSuspicious,
+	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+		Enabled:        t.promptInjection.Enabled && t.promptInjection.WrapMCPResults,
+		Source:         security.SourceAPI,
+		IncludeWarning: true,
+		MaxChars:       t.promptInjection.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in MCP content",
-			map[string]any{"source": "mcp", "server": t.serverName, "patterns": hits},
-		)
-	}
-	return wrapped
 }
 
 // Model-facing notes for an oversized MCP text result: the text above stays a

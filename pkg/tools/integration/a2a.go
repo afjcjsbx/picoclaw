@@ -173,19 +173,12 @@ func (h *a2aHub) startAsync(
 
 func (h *a2aHub) wrapExternalContent(content string) string {
 	pi := h.promptInjection
-	wrapped, hits := security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:          pi.Enabled && pi.WrapA2A,
-		Source:           security.SourceA2A,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+		Enabled:        pi.Enabled && pi.WrapA2A,
+		Source:         security.SourceA2A,
+		IncludeWarning: true,
+		MaxChars:       pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in A2A content", map[string]any{
-			"source": security.SourceA2A, "patterns": hits,
-		})
-	}
-	return wrapped
 }
 
 // format renders a task for the model.
