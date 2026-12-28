@@ -211,6 +211,12 @@ var toolCatalog = []ToolSpec{
 // default to enabled, matching the historical fail-open behavior for tools
 // registered by plugins and MCP servers.
 func (t *ToolsConfig) IsToolEnabled(name string) bool {
+	if spec, ok := findToolSpec(name); ok {
+		name = spec.Key()
+	}
+	if name == "web_fetch" {
+		return t.Web.Enabled && t.WebFetch.Enabled
+	}
 	if flag := t.toolEnabledFlag(name); flag != nil {
 		return *flag
 	}
@@ -242,6 +248,8 @@ func (t *ToolsConfig) SetToolEnabled(name string, enabled bool) error {
 	switch name {
 	case "find_skills", "install_skill":
 		t.Skills.Enabled = true
+	case "web_fetch":
+		t.Web.Enabled = true
 	case "spawn":
 		t.Subagent.Enabled = true
 	case "spawn_status":
