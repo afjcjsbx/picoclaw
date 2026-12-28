@@ -693,26 +693,25 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return readDedupResult(status, hits, path)
 	}
 
-	markerLen := len(security.ExternalArtifactMarker)
+	markerLen := len(externalArtifactMarker)
 	var reader io.Reader = file
 	isProtectedArtifact := false
 	if offset > 0 {
 		// Pages that do not start at byte 0 need the file prefix to know
 		// whether this is a protected artifact; a page at offset 0 can detect
 		// the marker from its own probe bytes without another read.
-		head := make([]byte, markerLen)
-		headN, headErr := io.ReadFull(file, head)
+		var head [len(security.ExternalArtifactMarker)]byte
+		headN, headErr := io.ReadFull(file, head[:])
 		if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
 			return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
 		}
-		head = head[:headN]
-		isProtectedArtifact = bytes.HasPrefix(head, []byte(security.ExternalArtifactMarker))
+		isProtectedArtifact = hasExternalArtifactMarker(head[:headN])
 		if seeker, ok := file.(io.Seeker); ok {
 			if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
 				return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
 			}
 		} else {
-			reader = io.MultiReader(bytes.NewReader(head), file)
+			reader = io.MultiReader(bytes.NewReader(head[:headN]), file)
 			if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
 				return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
 			}
@@ -736,7 +735,7 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("failed to read file content: %v", err))
 	}
 	if offset == 0 {
-		isProtectedArtifact = bytes.HasPrefix(probe[:n], []byte(security.ExternalArtifactMarker))
+		isProtectedArtifact = hasExternalArtifactMarker(probe[:n])
 	}
 
 	// hasMore is true only when we actually got more than the requested bytes.
@@ -860,7 +859,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
 	}
 	sample = sample[:sampleN]
-	isProtectedArtifact := bytes.HasPrefix(sample, []byte(security.ExternalArtifactMarker))
+	isProtectedArtifact := hasExternalArtifactMarker(sample)
 	if isBinaryReadFileData(sample) {
 		return ErrorResult(
 			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
@@ -1067,6 +1066,12 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 
 	t.dedup.record(dedupKey)
 	return newReadFileResult(header+"\n\n"+content.String(), isProtectedArtifact)
+}
+
+var externalArtifactMarker = []byte(security.ExternalArtifactMarker)
+
+func hasExternalArtifactMarker(data []byte) bool {
+	return bytes.HasPrefix(data, externalArtifactMarker)
 }
 
 func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
