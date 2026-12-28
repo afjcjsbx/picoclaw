@@ -476,6 +476,16 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 			_ = al.bus.PublishOutbound(outCtx, outboundMessageForTurn(ts, result.ForUser))
 		}
 
+		if result.UntrustedSource != "" {
+			if al.cfg.Tools.PromptInjection.Enabled && result.ForLLM != "" {
+				result.ForLLM = security.WrapExternalContent(result.ForLLM, security.WrapOptions{
+					Enabled:  true,
+					Source:   result.UntrustedSource,
+					MaxChars: al.cfg.Tools.PromptInjection.MaxWrappedChars,
+				})
+			}
+			result.UntrustedSource = ""
+		}
 		content := result.ContentForLLM()
 		if content == "" {
 			return

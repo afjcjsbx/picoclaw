@@ -10,8 +10,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
@@ -43,6 +45,7 @@ func normalizeToolResult(
 	workspace string,
 	maxInlineResultRunes int,
 	paging artifactPaging,
+	promptInjection config.PromptInjectionConfig,
 ) *toolshared.ToolResult {
 	if result == nil {
 		return nil
@@ -116,7 +119,20 @@ func normalizeToolResult(
 		result.ForLLM = "[Tool returned media content; omitted from model context and registered as a media attachment.]"
 	}
 
-	persistLargeResultArtifact(result, toolName, workspace, maxInlineResultRunes, paging)
+	persistLargeResultArtifactMode(
+		result, toolName, workspace, maxInlineResultRunes, false, maxInlineResultRunes, paging,
+		promptInjection.Enabled && result.UntrustedSource != "",
+	)
+	if result.UntrustedSource != "" {
+		if promptInjection.Enabled && result.ForLLM != "" {
+			result.ForLLM = security.WrapExternalContent(result.ForLLM, security.WrapOptions{
+				Enabled:  true,
+				Source:   result.UntrustedSource,
+				MaxChars: promptInjection.MaxWrappedChars,
+			})
+		}
+		result.UntrustedSource = ""
+	}
 
 	return result
 }
@@ -156,7 +172,7 @@ func persistLargeResultArtifact(
 	maxRunes int,
 	paging artifactPaging,
 ) {
-	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false, maxRunes, paging)
+	persistLargeResultArtifactMode(result, toolName, workspace, maxRunes, false, maxRunes, paging, false)
 }
 
 // persistLargeResultArtifactForced reduces a result to a bounded preview even
@@ -174,7 +190,7 @@ func persistLargeResultArtifactForced(
 		return false
 	}
 	before := result.LargeResultSpilled
-	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true, readBudgetRunes, paging)
+	persistLargeResultArtifactMode(result, toolName, workspace, previewRunes, true, readBudgetRunes, paging, false)
 	return !before && result.LargeResultSpilled
 }
 
@@ -185,6 +201,7 @@ func persistLargeResultArtifactMode(
 	force bool,
 	readBudgetRunes int,
 	paging artifactPaging,
+	markUntrusted bool,
 ) {
 	if result == nil {
 		return
@@ -244,6 +261,15 @@ func persistLargeResultArtifactMode(
 
 	if text == "" {
 		return
+	}
+	if markUntrusted && result.UntrustedSource != "" &&
+		!strings.HasPrefix(text, security.ExternalArtifactMarker) {
+		marker := security.ExternalArtifactMarker
+		text = marker + text
+		if fullText != "" {
+			previewHeadEnd += len(marker)
+			previewTailStart += len(marker)
+		}
 	}
 	size := utf8.RuneCountInString(text)
 	if maxRunes <= 0 {

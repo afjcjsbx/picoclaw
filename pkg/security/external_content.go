@@ -22,6 +22,7 @@ const (
 	SourceHook           ExternalContentSource = "hook"
 	SourceA2A            ExternalContentSource = "a2a"
 	SourceRecall         ExternalContentSource = "recall"
+	SourceExternal       ExternalContentSource = "external"
 )
 
 const (
@@ -284,6 +285,8 @@ func sourceLabel(source ExternalContentSource) string {
 		return "A2A"
 	case SourceRecall:
 		return "Recall"
+	case SourceExternal:
+		return "External"
 	}
 	return "External"
 }

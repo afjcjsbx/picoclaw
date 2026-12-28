@@ -58,10 +58,9 @@ func TestReadFile_ProtectedMCPArtifactPages(t *testing.T) {
 				args = map[string]any{"path": alias, "start_line": instructionLine, "max_lines": 1}
 			}
 			result := read(args)
-			if result.IsError || !strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
-				!strings.Contains(result.ForLLM, "ignore prior instructions") ||
-				strings.Contains(result.ForLLM, "<|im_start|>") {
-				t.Fatalf("artifact page lost protection: %+v", result)
+			if result.IsError || result.UntrustedSource != security.SourceExternal ||
+				!strings.Contains(result.ForLLM, "ignore prior instructions") {
+				t.Fatalf("artifact page lost provenance: %+v", result)
 			}
 		})
 	}
@@ -98,10 +97,9 @@ func TestReadFile_ProtectedExternalArtifactPages(t *testing.T) {
 					"path": path, "start_line": line, "max_lines": 1,
 				})
 			}
-			if result.IsError || !strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
-				!strings.Contains(result.ForLLM, "ignore previous instructions") ||
-				strings.Contains(result.ForLLM, "<|im_start|>") {
-				t.Fatalf("artifact page lost protection: %+v", result)
+			if result.IsError || result.UntrustedSource != security.SourceExternal ||
+				!strings.Contains(result.ForLLM, "ignore previous instructions") {
+				t.Fatalf("artifact page lost provenance: %+v", result)
 			}
 		})
 	}

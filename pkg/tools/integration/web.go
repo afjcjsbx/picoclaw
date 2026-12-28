@@ -1551,26 +1551,17 @@ type WebSearchTool struct {
 	multiProviders   []webSearchProvider
 	multiConcurrency int
 	shuffleProviders func([]webSearchProvider)
-	promptInjection  config.PromptInjectionConfig
-}
-
-func wrapWebContent(content string, cfg config.PromptInjectionConfig, source security.ExternalContentSource) string {
-	return security.WrapExternalContent(content, security.WrapOptions{
-		Enabled:  cfg.Enabled,
-		Source:   source,
-		MaxChars: cfg.MaxWrappedChars,
-	})
 }
 
 func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {
 	return &toolshared.ToolResult{
-		ForLLM:  wrapWebContent(result, t.promptInjection, security.SourceWebSearch),
-		ForUser: result,
+		ForLLM:          result,
+		ForUser:         result,
+		UntrustedSource: security.SourceWebSearch,
 	}
 }
 
 type WebSearchToolOptions struct {
-	PromptInjection       config.PromptInjectionConfig
 	Provider              string
 	MultiConcurrency      int
 	BraveAPIKeys          []string
@@ -1616,7 +1607,6 @@ type WebSearchToolOptions struct {
 
 func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 	return WebSearchToolOptions{
-		PromptInjection:       cfg.Tools.PromptInjection,
 		Provider:              cfg.Tools.Web.Provider,
 		MultiConcurrency:      cfg.Tools.Web.MultiConcurrency,
 		BraveAPIKeys:          cfg.Tools.Web.Brave.APIKeys.Values(),
@@ -2060,7 +2050,6 @@ func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
 		providerOrder:    providerOrder,
 		multiProviders:   multiProviders,
 		multiConcurrency: opts.MultiConcurrency,
-		promptInjection:  opts.PromptInjection,
 	}, nil
 }
 
@@ -2204,11 +2193,6 @@ type WebFetchTool struct {
 	format          string
 	fetchLimitBytes int64
 	whitelist       *utils.PrivateHostWhitelist
-	promptInjection config.PromptInjectionConfig
-}
-
-func (t *WebFetchTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
-	t.promptInjection = cfg
 }
 
 func NewWebFetchTool(maxChars int, format string, fetchLimitBytes int64) (*WebFetchTool, error) {
@@ -2521,8 +2505,6 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
 		urlStr, resp.StatusCode, extractor, truncatedStr, previewLen,
 	)
-	text = wrapWebContent(text, t.promptInjection, security.SourceWebFetch)
-
 	toolResult := &toolshared.ToolResult{
 		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
@@ -2536,6 +2518,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// requested small maxChars must not leave a huge artifact, and a page
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
+		UntrustedSource:  security.SourceWebFetch,
 	}
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays
@@ -2543,18 +2526,8 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// preview stays at the caller's maxChars when it fits the inline
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
-		if t.promptInjection.Enabled {
-			// Store the raw page with a provenance marker; read_file wraps
-			// each page at the model boundary. Keep preview offsets exact by
-			// shifting them past the marker prefix.
-			marker := security.ExternalArtifactMarker
-			toolResult.FullText = marker + fullText
-			toolResult.FullTextHeadEnd = len(marker) + headEnd
-			toolResult.FullTextTailStart = len(marker) + tailStart
-		} else {
-			toolResult.FullText = fullText
-			toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
-		}
+		toolResult.FullText = fullText
+		toolResult.FullTextHeadEnd, toolResult.FullTextTailStart = headEnd, tailStart
 		toolResult.ForceArtifact = true
 	}
 	return toolResult

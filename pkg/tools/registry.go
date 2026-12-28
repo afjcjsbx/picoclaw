@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
@@ -30,6 +31,7 @@ type ToolRegistry struct {
 	allowlist            map[string]struct{}
 	workspace            string
 	maxInlineResultRunes int
+	promptInjection      config.PromptInjectionConfig
 
 	// defsMu guards the provider-defs memo. Conversions rebuild every tool's
 	// schema map, and the agent loop asks for the defs several times per
@@ -178,6 +180,14 @@ func (r *ToolRegistry) SetMaxInlineResultRunes(limit int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.maxInlineResultRunes = limit
+}
+
+// SetPromptInjectionConfig configures how untrusted tool results are wrapped
+// at the model boundary.
+func (r *ToolRegistry) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.promptInjection = cfg
 }
 
 // SpillLargeResultWithLimit re-applies the large-result artifact spill, with the
@@ -571,6 +581,7 @@ func (r *ToolRegistry) executeWithContext(
 	mediaStore := r.mediaStore
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
+	promptInjection := r.promptInjection
 	r.mu.RUnlock()
 	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
 		// The agent pipeline resolves the budget from the model serving this
@@ -580,6 +591,7 @@ func (r *ToolRegistry) executeWithContext(
 	}
 	result = normalizeToolResult(
 		result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes, r.artifactPaging(),
+		promptInjection,
 	)
 
 	duration := time.Since(start)

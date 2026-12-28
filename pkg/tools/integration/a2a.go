@@ -30,23 +30,20 @@ type a2aPeer struct {
 	cfg     config.A2AAgentConfig
 	cl      *a2a.Client
 	timeout time.Duration
-	hub     *a2aHub
 }
 
 // a2aHub is the state shared by the a2a_* tools: the configured peers and the
 // async watcher slots. Nothing is persisted.
 type a2aHub struct {
-	peers           map[string]*a2aPeer
-	watch           chan struct{}
-	promptInjection config.PromptInjectionConfig
+	peers map[string]*a2aPeer
+	watch chan struct{}
 }
 
 // NewA2ATools builds the a2a_* tools for the configured remote agents, or nil
 // when none are usable.
-func NewA2ATools(agents config.A2AAgents, promptInjection config.PromptInjectionConfig) []toolshared.Tool {
+func NewA2ATools(agents config.A2AAgents) []toolshared.Tool {
 	h := &a2aHub{
 		peers: map[string]*a2aPeer{}, watch: make(chan struct{}, a2aMaxWatch),
-		promptInjection: promptInjection,
 	}
 	hc := &http.Client{} // per-call deadlines come from contexts
 	for name, c := range agents {
@@ -66,7 +63,7 @@ func NewA2ATools(agents config.A2AAgents, promptInjection config.PromptInjection
 			timeout = time.Duration(c.Timeout) * time.Second
 		}
 		h.peers[name] = &a2aPeer{
-			name: name, cfg: *c, timeout: timeout, hub: h,
+			name: name, cfg: *c, timeout: timeout,
 			cl: &a2a.Client{HTTP: hc, BaseURL: c.URL, Token: c.Auth.Token.String()},
 		}
 	}
@@ -139,7 +136,7 @@ func (h *a2aHub) startAsync(
 	cancel()
 	if err != nil {
 		<-h.watch
-		return toolshared.ErrorResult(h.wrapExternalContent(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)))
+		return a2aErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
 	task := res.Task
 	if task == nil { // plain message reply: nothing to wait for
@@ -157,10 +154,10 @@ func (h *a2aHub) startAsync(
 		final, err := p.cl.Wait(wctx, task)
 		out := p.result(final)
 		if err != nil {
-			out = toolshared.ErrorResult(h.wrapExternalContent(
+			out = a2aErrorResult(
 				fmt.Sprintf("[%s] async task_id=%s not finished (%v); it may still be running: "+
 					"check with a2a_poll, stop it with a2a_cancel", p.name, task.ID, err),
-			))
+			)
 		}
 		cb(wctx, out)
 	}()
@@ -171,13 +168,16 @@ func (h *a2aHub) startAsync(
 	)
 }
 
-func (h *a2aHub) wrapExternalContent(content string) string {
-	pi := h.promptInjection
-	return security.WrapExternalContent(content, security.WrapOptions{
-		Enabled:  pi.Enabled,
-		Source:   security.SourceA2A,
-		MaxChars: pi.MaxWrappedChars,
-	})
+func a2aResult(content string) *toolshared.ToolResult {
+	res := toolshared.NewToolResult(content)
+	res.UntrustedSource = security.SourceA2A
+	return res
+}
+
+func a2aErrorResult(content string) *toolshared.ToolResult {
+	res := toolshared.ErrorResult(content)
+	res.UntrustedSource = security.SourceA2A
+	return res
 }
 
 // format renders a task for the model.
@@ -198,14 +198,10 @@ func (p *a2aPeer) format(t *a2a.Task) string {
 
 // result renders a settled task: failures and rejections are errors for the model.
 func (p *a2aPeer) result(t *a2a.Task) *toolshared.ToolResult {
-	content := p.format(t)
-	if p.hub != nil {
-		content = p.hub.wrapExternalContent(content)
-	}
 	if a2a.IsTerminal(t.Status.State) && t.Status.State != a2a.StateCompleted {
-		return toolshared.ErrorResult(content)
+		return a2aErrorResult(p.format(t))
 	}
-	return toolshared.NewToolResult(content)
+	return a2aResult(p.format(t))
 }
 
 func a2aClipBytes(s string, n int) string {
@@ -300,7 +296,7 @@ func (t *a2aDiscoverTool) Execute(ctx context.Context, args map[string]any) *too
 		}
 		out[i] = strings.TrimRight(b.String(), "\n")
 	})
-	return toolshared.NewToolResult(t.h.wrapExternalContent(strings.Join(out, "\n")))
+	return a2aResult(strings.Join(out, "\n"))
 }
 
 // ---- a2a_call ----
@@ -352,7 +348,7 @@ func (t *a2aCallTool) ExecuteAsync(
 	}
 	task, err := t.h.ask(ctx, p, cid, msg)
 	if err != nil {
-		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a call to %s failed: %v", p.name, err)))
+		return a2aErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
 	return p.result(task)
 }
@@ -380,13 +376,13 @@ func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	defer cancel()
 	task, err := p.cl.GetTask(ctx, id, 0)
 	if err != nil {
-		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err)))
+		return a2aErrorResult(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err))
 	}
 	res := p.format(task)
 	if !a2a.IsSettled(task.Status.State) {
 		res += "\n(still running)"
 	}
-	return toolshared.NewToolResult(t.h.wrapExternalContent(res))
+	return a2aResult(res)
 }
 
 // ---- a2a_cancel ----
@@ -411,7 +407,7 @@ func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *tools
 	defer cancel()
 	task, err := p.cl.CancelTask(ctx, id)
 	if err != nil {
-		return toolshared.ErrorResult(t.h.wrapExternalContent(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err)))
+		return a2aErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err))
 	}
-	return toolshared.NewToolResult(t.h.wrapExternalContent(p.format(task)))
+	return a2aResult(p.format(task))
 }

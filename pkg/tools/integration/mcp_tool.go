@@ -14,7 +14,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/media"
@@ -42,7 +41,7 @@ type MCPTool struct {
 	workspace          string
 	maxInlineTextRunes int
 	runtimeEvents      runtimeevents.Bus
-	promptInjection    config.PromptInjectionConfig
+	markUntrusted      bool
 	parallelSafe       bool
 }
 
@@ -84,8 +83,10 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 	t.runtimeEvents = eventBus
 }
 
-func (t *MCPTool) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
-	t.promptInjection = cfg
+// SetMarkUntrustedArtifacts records untrusted MCP payloads with a provenance
+// marker so read_file wraps every page at the model boundary.
+func (t *MCPTool) SetMarkUntrustedArtifacts(enabled bool) {
+	t.markUntrusted = enabled
 }
 
 // SetParallelSafe opts this tool in to concurrent execution with the other
@@ -182,8 +183,9 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	result, err := t.manager.CallTool(ctx, t.serverName, t.tool.Name, args)
 	if err != nil {
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, err.Error())
-		message := t.wrapExternalContent(err.Error())
-		return toolshared.ErrorResult(fmt.Sprintf("MCP tool execution failed: %s", message)).WithError(err)
+		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool execution failed: %v", err)).WithError(err)
+		res.UntrustedSource = security.SourceAPI
+		return res
 	}
 
 	if result == nil {
@@ -196,8 +198,10 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	if result.IsError {
 		errMsg := extractContentText(result.Content)
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, errMsg)
-		return toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", t.wrapExternalContent(errMsg))).
+		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
+		res.UntrustedSource = security.SourceAPI
+		return res
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
@@ -352,17 +356,10 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 	}
 
 	return &toolshared.ToolResult{
-		ForLLM: t.wrapExternalContent(forLLM),
-		Media:  mediaRefs,
+		ForLLM:          forLLM,
+		Media:           mediaRefs,
+		UntrustedSource: security.SourceAPI,
 	}
-}
-
-func (t *MCPTool) wrapExternalContent(content string) string {
-	return security.WrapExternalContent(content, security.WrapOptions{
-		Enabled:  t.promptInjection.Enabled,
-		Source:   security.SourceAPI,
-		MaxChars: t.promptInjection.MaxWrappedChars,
-	})
 }
 
 // Model-facing notes for an oversized MCP text result: the text above stays a
@@ -438,7 +435,8 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 		// budget: keep it whole inline and skip the artifact. Sanitize the raw
 		// text view because llmText reflects the envelope, not this rewrite.
 		return &toolshared.ToolResult{
-			ForLLM: t.wrapExternalContent(toolshared.SanitizeToolLLMContent(persistedText)),
+			ForLLM:          toolshared.SanitizeToolLLMContent(persistedText),
+			UntrustedSource: security.SourceAPI,
 		}
 	}
 
@@ -450,7 +448,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 		toolshared.SanitizeIdentifierComponent(t.tool.Name),
 	)
 	storedText := persistedText
-	if t.promptInjection.Enabled {
+	if t.markUntrusted {
 		// Store the raw payload with a provenance marker; read_file wraps
 		// every page once at the model boundary instead of wrapping at both
 		// persist and read time.
@@ -468,9 +466,10 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 	}
 
 	return &toolshared.ToolResult{
-		ForLLM:             t.wrapExternalContent(mcpTextResultMessage(llmText, limit, mcpArtifactSavedNote)),
+		ForLLM:             mcpTextResultMessage(llmText, limit, mcpArtifactSavedNote),
 		ArtifactTags:       []string{"[file:" + path + "]"},
 		LargeResultSpilled: true,
+		UntrustedSource:    security.SourceAPI,
 	}
 }
 
@@ -504,8 +503,9 @@ func (t *MCPTool) largeTextArtifactFallback(in largeTextArtifactFallbackInput) *
 	// directory, so an unwritable .artifacts/mcp does not lose the text. If the
 	// spill cannot persist either, the bounded view above is what remains.
 	return &toolshared.ToolResult{
-		ForLLM:   t.wrapExternalContent(mcpTextResultMessage(in.llmText, in.limit, mcpArtifactFailedNote)),
-		FullText: in.persistedText,
+		ForLLM:          mcpTextResultMessage(in.llmText, in.limit, mcpArtifactFailedNote),
+		FullText:        in.persistedText,
+		UntrustedSource: security.SourceAPI,
 	}
 }
 

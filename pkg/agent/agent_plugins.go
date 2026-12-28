@@ -182,7 +182,7 @@ func (al *AgentLoop) publishPlugin(
 			}
 			hidden := pluginToolDeferred(cfg.Tools.MCP.Discovery, tool.Deferred)
 			agentTool := tool.ForAgent(agent.Workspace, cfg.Tools.MCP.GetMaxInlineTextChars(), al.runtimeEvents)
-			agentTool.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
+			agentTool.SetMarkUntrustedArtifacts(cfg.Tools.PromptInjection.Enabled)
 			if register(agentTool, hidden) {
 				registeredMCP = true
 				key := tool.Server + "\x00" + tool.RemoteName()
