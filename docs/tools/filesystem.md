@@ -15,7 +15,7 @@ PicoClaw ships a filesystem tool family for reading, writing, and searching file
 | `list_dir` | List directory entries | `tools.list_dir.enabled` (`true`) |
 | `search_files` | Regex content search or glob file search | `tools.search_files.enabled` (`true`) |
 
-Every switch follows the environment variable pattern `PICOCLAW_TOOLS_<TOOL>_ENABLED` (for example `PICOCLAW_TOOLS_SEARCH_FILES_ENABLED=false`), except `read_file`, whose settings are configured in JSON only. See the [tool switch table](../reference/tools_configuration.md#tool-switches) for the full list of tools.
+Every switch follows the environment variable pattern `PICOCLAW_TOOLS_<TOOL>_ENABLED` (for example `PICOCLAW_TOOLS_SEARCH_FILES_ENABLED=false`). `read_file` also accepts environment overrides for all of its settings: `PICOCLAW_TOOLS_READ_FILE_ENABLED`, `PICOCLAW_TOOLS_READ_FILE_MODE`, `PICOCLAW_TOOLS_READ_FILE_MAX_READ_FILE_SIZE`, `PICOCLAW_TOOLS_READ_FILE_MAX_LINES` and `PICOCLAW_TOOLS_READ_FILE_MAX_LINE_LENGTH`. See the [tool switch table](../reference/tools_configuration.md#tool-switches) for the full list of tools.
 
 ## Sandbox and path policy
 
@@ -41,6 +41,8 @@ The tool selects one of three modes with `tools.read_file.mode`:
 | `tools.read_file.max_read_file_size` | int | `65536` | Maximum bytes read per call (byte mode), and the default `length` |
 | `tools.read_file.max_lines` | int | `2000` | Upper bound on a single line-mode read; `max_lines` requests above it are clamped |
 | `tools.read_file.max_line_length` | int | `2000` | Maximum characters per line in the line-numbered view; the remainder is replaced by a ` ... [truncated]` marker |
+
+All five settings accept environment overrides using the `PICOCLAW_TOOLS_READ_FILE_` prefix (`ENABLED`, `MODE`, `MAX_READ_FILE_SIZE`, `MAX_LINES`, `MAX_LINE_LENGTH`).
 
 **Auto mode** (`mode: "auto"`, default) inspects the first 512 bytes of the file. Text files are read in line mode, while binary-looking files fall back to byte mode instead of being rejected. The tool exposes both pagination styles, and passing `offset` or `length` explicitly forces byte mode, which is useful for minified text files with very long lines. For binary files, omitting both reads the default `max_read_file_size` range; passing either one selects raw byte pagination:
 

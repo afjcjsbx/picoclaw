@@ -7,7 +7,7 @@ PicoClaw's tool settings live under the `tools` field of `config.json`. This pag
 
 ## Tool switches
 
-Every built-in tool is enabled or disabled individually through `tools.<key>.enabled` unless noted otherwise. Most switches also accept an environment override following the pattern `PICOCLAW_TOOLS_<KEY>_ENABLED` (for example `PICOCLAW_TOOLS_EXEC_ENABLED=false`); the exception is `read_file`, whose settings are JSON-only.
+Every built-in tool is enabled or disabled individually through `tools.<key>.enabled` unless noted otherwise. Most switches also accept an environment override following the pattern `PICOCLAW_TOOLS_<KEY>_ENABLED` (for example `PICOCLAW_TOOLS_EXEC_ENABLED=false`). `read_file` supports environment overrides for its settings too (`PICOCLAW_TOOLS_READ_FILE_ENABLED`, `MODE`, `MAX_READ_FILE_SIZE`, `MAX_LINES`, `MAX_LINE_LENGTH`).
 
 | Tool | Switch | Default | Notes |
 |------|--------|---------|-------|
@@ -145,6 +145,9 @@ All configuration options can be overridden via environment variables with the f
 For example:
 
 - `PICOCLAW_TOOLS_WEB_BRAVE_ENABLED=true`
+- `PICOCLAW_TOOLS_READ_FILE_ENABLED=false`
+- `PICOCLAW_TOOLS_READ_FILE_MODE=lines`
+- `PICOCLAW_TOOLS_READ_FILE_MAX_LINES=500`
 - `PICOCLAW_TOOLS_EXEC_ENABLED=false`
 - `PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS=false`
 - `PICOCLAW_TOOLS_CRON_EXEC_TIMEOUT_MINUTES=10`
