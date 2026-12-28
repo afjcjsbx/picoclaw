@@ -325,6 +325,7 @@ func wrapSanitizedExternalContent(content string, opts WrapOptions) string {
 	}
 	id := hex.EncodeToString(nonce[:])
 	var out strings.Builder
+	out.Grow(len(content) + len(externalContentWarning) + len(id)*2 + 96)
 	out.WriteString(externalContentWarning)
 	out.WriteString("\n\n")
 	out.WriteString("<<<EXTERNAL_UNTRUSTED_CONTENT id=\"")
@@ -340,16 +341,23 @@ func wrapSanitizedExternalContent(content string, opts WrapOptions) string {
 }
 
 func truncateSanitizedExternalContent(value string, maxChars int) string {
-	s := sanitizeExternalContentText(value)
-	if maxChars <= 0 {
-		return s
+	if maxChars > 0 {
+		value = truncateRunes(value, maxChars)
 	}
+	value = sanitizeExternalContentText(value)
+	if maxChars > 0 {
+		value = truncateRunes(value, maxChars)
+	}
+	return value
+}
+
+func truncateRunes(value string, maxChars int) string {
 	count := 0
-	for i := range s {
+	for i := range value {
 		if count == maxChars {
-			return s[:i]
+			return value[:i]
 		}
 		count++
 	}
-	return s
+	return value
 }
