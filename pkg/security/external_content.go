@@ -3,7 +3,6 @@ package security
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,41 +24,73 @@ const (
 	SourceRecall         ExternalContentSource = "recall"
 )
 
-var specialTokenRE = regexp.MustCompile(`(?:` + func() string {
-	tokens := make([]string, 0, 23)
-	tokens = append(tokens,
-		"<|im_start|>",
-		"<|im_end|>",
-		"<|endoftext|>",
-		"<|begin_of_text|>",
-		"<|end_of_text|>",
-		"<|start_header_id|>",
-		"<|end_header_id|>",
-		"<|eot_id|>",
-		"<|python_tag|>",
-		"<|eom_id|>",
-		"[INST]",
-		"[/INST]",
-		"<<SYS>>",
-		"<</SYS>>",
-		"<s>",
-		"</s>",
-		"<|channel|>",
-		"<|message|>",
-		"<|return|>",
-		"<|call|>",
-		"<start_of_turn>",
-		"<end_of_turn>",
-	)
-	for i := range tokens {
-		tokens[i] = regexp.QuoteMeta(tokens[i])
-	}
-	tokens = append(tokens, `<\|reserved_special_token_\d+\|>`)
-	return strings.Join(tokens, "|")
-}() + `)`)
+const (
+	removedSpecialToken        = "[REMOVED_SPECIAL_TOKEN]"
+	reservedSpecialTokenPrefix = "<|reserved_special_token_"
+)
+
+var specialTokenReplacer = strings.NewReplacer(
+	"<|im_start|>", removedSpecialToken,
+	"<|im_end|>", removedSpecialToken,
+	"<|endoftext|>", removedSpecialToken,
+	"<|begin_of_text|>", removedSpecialToken,
+	"<|end_of_text|>", removedSpecialToken,
+	"<|start_header_id|>", removedSpecialToken,
+	"<|end_header_id|>", removedSpecialToken,
+	"<|eot_id|>", removedSpecialToken,
+	"<|python_tag|>", removedSpecialToken,
+	"<|eom_id|>", removedSpecialToken,
+	"[INST]", removedSpecialToken,
+	"[/INST]", removedSpecialToken,
+	"<<SYS>>", removedSpecialToken,
+	"<</SYS>>", removedSpecialToken,
+	"<s>", removedSpecialToken,
+	"</s>", removedSpecialToken,
+	"<|channel|>", removedSpecialToken,
+	"<|message|>", removedSpecialToken,
+	"<|return|>", removedSpecialToken,
+	"<|call|>", removedSpecialToken,
+	"<start_of_turn>", removedSpecialToken,
+	"<end_of_turn>", removedSpecialToken,
+)
 
 func sanitizeModelSpecialTokens(content string) string {
-	return specialTokenRE.ReplaceAllString(content, "[REMOVED_SPECIAL_TOKEN]")
+	content = specialTokenReplacer.Replace(content)
+	if !strings.Contains(content, reservedSpecialTokenPrefix) {
+		return content
+	}
+	var out strings.Builder
+	last, search := 0, 0
+	replaced := false
+	for search < len(content) {
+		idx := strings.Index(content[search:], reservedSpecialTokenPrefix)
+		if idx < 0 {
+			break
+		}
+		start := search + idx
+		pos := start + len(reservedSpecialTokenPrefix)
+		digitsStart := pos
+		for pos < len(content) && content[pos] >= '0' && content[pos] <= '9' {
+			pos++
+		}
+		if pos == digitsStart || pos+1 >= len(content) || content[pos] != '|' || content[pos+1] != '>' {
+			search = start + len(reservedSpecialTokenPrefix)
+			continue
+		}
+		if !replaced {
+			out.Grow(len(content))
+			replaced = true
+		}
+		out.WriteString(content[last:start])
+		out.WriteString(removedSpecialToken)
+		last = pos + 2
+		search = last
+	}
+	if !replaced {
+		return content
+	}
+	out.WriteString(content[last:])
+	return out.String()
 }
 
 func foldMarkerRune(r rune) (byte, bool) {
