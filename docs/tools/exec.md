@@ -170,6 +170,7 @@ Limits worth knowing:
 
 - The classifier is static. A dynamic argument that hides a flag (for example `curl "$FLAGS"`) cannot be inspected; a dynamic command word is treated as unknown and follows `unknown_command_policy`. A dynamic operand for a destructive command (for example `rm "$TARGET"`) is still rejected.
 - External programs still run with the OS user's file permissions. Shell redirections are checked by the path guard, but a dynamically built redirection target and file access performed by an external binary are not sandboxed by this layer. See [Subprocess Isolation](../security/isolation.md) for the optional OS-level child-process boundary.
+- `tools.web.private_host_whitelist` and `web_fetch`'s private-host filter do not apply to commands run through `exec`. A command such as `curl http://127.0.0.1:8081/` is not blocked by those checks; enable `isolation.block_network` or deny specific commands with `tools.exec.command_rules`.
 - Windows is skipped because exec runs PowerShell there. The Windows-only regex floor keeps generic command patterns (`npm install -g`, `git push`, `docker run`, process kills, and so on) plus the PowerShell-specific checks described below.
 
 ## Tool arguments
