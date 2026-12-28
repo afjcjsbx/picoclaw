@@ -297,7 +297,7 @@ func sourceLabel(source ExternalContentSource) string {
 var (
 	noncePrefix     [4]byte
 	noncePrefixOnce sync.Once
-	noncePrefixErr  error
+	errNoncePrefix  error
 	nonceSeq        atomic.Uint32
 )
 
@@ -306,9 +306,9 @@ var (
 func newNonceHex() ([16]byte, bool) {
 	var out [16]byte
 	noncePrefixOnce.Do(func() {
-		_, noncePrefixErr = rand.Read(noncePrefix[:])
+		_, errNoncePrefix = rand.Read(noncePrefix[:])
 	})
-	if noncePrefixErr != nil {
+	if errNoncePrefix != nil {
 		return out, false
 	}
 	var raw [8]byte
