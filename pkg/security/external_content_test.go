@@ -35,7 +35,7 @@ func TestExternalContentDefense(t *testing.T) {
 		}
 	}
 
-	w := WrapExternalContent("payload", WrapOptions{Enabled: true, Source: SourceWebFetch, IncludeWarning: true})
+	w := WrapExternalContent("payload", WrapOptions{Enabled: true, Source: SourceWebFetch})
 	open := markerOpenRE.FindString(w)
 	closeMarker := markerCloseRE.FindString(w)
 	openID := strings.TrimSuffix(strings.TrimPrefix(open, `<<<EXTERNAL_UNTRUSTED_CONTENT id="`), `">>>`)
@@ -51,17 +51,14 @@ func TestExternalContentDefense(t *testing.T) {
 		t.Fatalf("forged boundary escaped sanitization: %s", attack)
 	}
 	if !strings.Contains(w, externalContentWarning) ||
-		w == WrapExternalContent("payload", WrapOptions{Enabled: true, Source: SourceWebFetch, IncludeWarning: true}) {
+		w == WrapExternalContent("payload", WrapOptions{Enabled: true, Source: SourceWebFetch}) {
 		t.Fatal("warning missing or nonce reused")
 	}
-	if strings.Contains(
-		wrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebSearch}),
-		externalContentWarning,
-	) || !strings.Contains(
-		wrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebFetch, IncludeWarning: true}),
+	if !strings.Contains(
+		wrapSanitizedExternalContent("x", WrapOptions{Source: SourceWebFetch}),
 		externalContentWarning,
 	) {
-		t.Fatal("warning policy mismatch")
+		t.Fatal("warning missing")
 	}
 	sanitized := truncateSanitizedExternalContent("text <|im_start|>", 100)
 	wrappedSanitized := wrapSanitizedExternalContent(sanitized, WrapOptions{Source: SourceAPI})

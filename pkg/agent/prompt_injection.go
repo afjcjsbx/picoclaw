@@ -12,7 +12,6 @@ func wrapHookContext(
 	cfg *config.Config,
 	content string,
 	source security.ExternalContentSource,
-	taskName string,
 ) string {
 	if cfg == nil {
 		return content
@@ -22,10 +21,8 @@ func wrapHookContext(
 		return content
 	}
 	return security.WrapExternalContent(content, security.WrapOptions{
-		Enabled:        true,
-		Source:         source,
-		TaskName:       taskName,
-		IncludeWarning: true,
-		MaxChars:       pi.MaxWrappedChars,
+		Enabled:  true,
+		Source:   source,
+		MaxChars: pi.MaxWrappedChars,
 	})
 }

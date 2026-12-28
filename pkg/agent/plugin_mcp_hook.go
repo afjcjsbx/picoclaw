@@ -330,7 +330,7 @@ func (h *pluginMCPHook) BeforeLLM(ctx context.Context, req *LLMHookRequest) (*LL
 	}
 	next := req.Clone()
 	next.Messages[last].Content += "\n\n" + wrapHookContext(
-		h.cfg, memories, security.SourcePluginHook, h.spec.Name,
+		h.cfg, memories, security.SourcePluginHook,
 	)
 	return next, HookDecision{Action: HookActionModify}, nil
 }

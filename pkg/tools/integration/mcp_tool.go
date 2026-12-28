@@ -359,10 +359,9 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 
 func (t *MCPTool) wrapExternalContent(content string) string {
 	return security.WrapExternalContent(content, security.WrapOptions{
-		Enabled:        t.promptInjection.Enabled,
-		Source:         security.SourceAPI,
-		IncludeWarning: true,
-		MaxChars:       t.promptInjection.MaxWrappedChars,
+		Enabled:  t.promptInjection.Enabled,
+		Source:   security.SourceAPI,
+		MaxChars: t.promptInjection.MaxWrappedChars,
 	})
 }
 

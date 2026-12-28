@@ -1072,7 +1072,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
 	if isProtectedArtifact {
 		content = security.WrapExternalContent(
-			content, security.WrapOptions{Enabled: true, IncludeWarning: true},
+			content, security.WrapOptions{Enabled: true},
 		)
 	}
 	return NewToolResult(content)
