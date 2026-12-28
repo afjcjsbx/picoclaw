@@ -465,6 +465,7 @@ func (al *AgentLoop) newAgentMCPTool(
 	mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
 	mcpTool.SetWorkspace(workspace)
 	mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+	mcpTool.SetMarkUntrustedArtifacts(al.cfg.Tools.PromptInjection.Enabled)
 	mcpTool.SetEventPublisher(al.runtimeEvents)
 	mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
 	return mcpTool

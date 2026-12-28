@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 )
 
 const (
@@ -115,6 +116,11 @@ type ToolResult struct {
 	// disk usage; when the cap applies, the spill tells the model the artifact
 	// itself was truncated.
 	ArtifactMaxRunes int `json:"-"`
+
+	// UntrustedSource marks ForLLM as external untrusted content. The tool
+	// result normalizer wraps it once at the model boundary; ForUser is never
+	// wrapped.
+	UntrustedSource security.ExternalContentSource `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

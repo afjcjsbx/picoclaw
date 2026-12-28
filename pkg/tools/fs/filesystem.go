@@ -20,6 +20,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
@@ -692,31 +693,52 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return readDedupResult(status, hits, path)
 	}
 
-	// Apply the caller's byte offset. Byte mode never inspects content, so a
-	// binary sniff would only add a read and a seek to every call.
+	markerLen := len(externalArtifactMarker)
+	var reader io.Reader = file
+	isProtectedArtifact := false
 	if offset > 0 {
+		// Pages that do not start at byte 0 need the file prefix to know
+		// whether this is a protected artifact; a page at offset 0 can detect
+		// the marker from its own probe bytes without another read.
+		var head [len(security.ExternalArtifactMarker)]byte
+		headN, headErr := io.ReadFull(file, head[:])
+		if headErr != nil && headErr != io.EOF && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+			return ErrorResult(fmt.Sprintf("failed to read file: %v", headErr))
+		}
+		isProtectedArtifact = hasExternalArtifactMarker(head[:headN])
 		if seeker, ok := file.(io.Seeker); ok {
 			if _, err = seeker.Seek(offset, io.SeekStart); err != nil {
 				return ErrorResult(fmt.Sprintf("failed to seek to offset %d: %v", offset, err))
 			}
-		} else if _, err = io.CopyN(io.Discard, file, offset); err != nil {
-			return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
+		} else {
+			reader = io.MultiReader(bytes.NewReader(head[:headN]), file)
+			if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
+				return ErrorResult(fmt.Sprintf("failed to advance to offset %d: %v", offset, err))
+			}
 		}
 	}
 
 	// read length+1 bytes to reliably detect whether more content exists
 	// without relying on totalSize (which may be -1 for non-seekable streams).
-	// This avoids the false-positive TRUNCATED message on the last page.
-	probe := make([]byte, length+1)
-	n, err := io.ReadFull(file, probe)
+	// This avoids the false-positive TRUNCATED message on the last page. At
+	// offset 0 also read enough to see an artifact marker on tiny pages.
+	probeLen := length + 1
+	if offset == 0 && probeLen < int64(markerLen) {
+		probeLen = int64(markerLen)
+	}
+	probe := make([]byte, probeLen)
+	n, err := io.ReadFull(reader, probe)
 	// FIX: io.ReadFull returns io.ErrUnexpectedEOF for partial reads (0 < n < len),
 	// and io.EOF only when n == 0. Both are normal terminal conditions — only
 	// other errors are genuine failures.
 	if err != nil && err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return ErrorResult(fmt.Sprintf("failed to read file content: %v", err))
 	}
+	if offset == 0 {
+		isProtectedArtifact = hasExternalArtifactMarker(probe[:n])
+	}
 
-	// hasMore is true only when we actually got the extra probe byte.
+	// hasMore is true only when we actually got more than the requested bytes.
 	hasMore := int64(n) > length
 	data := probe[:min(int64(n), length)]
 
@@ -770,7 +792,7 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
-	return NewToolResult(header + "\n\n" + redactSecrets(string(data)))
+	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
 }
 
 func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
@@ -837,6 +859,7 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult(fmt.Sprintf("failed to read file: %v", readErr))
 	}
 	sample = sample[:sampleN]
+	isProtectedArtifact := hasExternalArtifactMarker(sample)
 	if isBinaryReadFileData(sample) {
 		return ErrorResult(
 			"file appears to be binary; switch read_file mode to 'bytes' for byte-based inspection",
@@ -1042,7 +1065,21 @@ func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 		})
 
 	t.dedup.record(dedupKey)
-	return NewToolResult(header + "\n\n" + content.String())
+	return newReadFileResult(header+"\n\n"+content.String(), isProtectedArtifact)
+}
+
+var externalArtifactMarker = []byte(security.ExternalArtifactMarker)
+
+func hasExternalArtifactMarker(data []byte) bool {
+	return bytes.HasPrefix(data, externalArtifactMarker)
+}
+
+func newReadFileResult(content string, isProtectedArtifact bool) *ToolResult {
+	res := NewToolResult(content)
+	if isProtectedArtifact {
+		res.UntrustedSource = security.SourceExternal
+	}
+	return res
 }
 
 // Execute reads one page and marks it as self-paged: the page is bounded by the

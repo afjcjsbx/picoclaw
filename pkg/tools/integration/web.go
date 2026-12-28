@@ -18,6 +18,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
@@ -1552,6 +1553,14 @@ type WebSearchTool struct {
 	shuffleProviders func([]webSearchProvider)
 }
 
+func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {
+	return &toolshared.ToolResult{
+		ForLLM:          result,
+		ForUser:         result,
+		UntrustedSource: security.SourceWebSearch,
+	}
+}
+
 type WebSearchToolOptions struct {
 	Provider              string
 	MultiConcurrency      int
@@ -2111,10 +2120,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 		if searchErr != nil {
 			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
 		}
-		return &toolshared.ToolResult{
-			ForLLM:  result,
-			ForUser: result,
-		}
+		return t.searchResult(result)
 	}
 
 	if t.providerOrder != nil {
@@ -2144,16 +2150,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 				hadEmpty = true
 				continue
 			}
-			return &toolshared.ToolResult{
-				ForLLM:  result,
-				ForUser: result,
-			}
+			return t.searchResult(result)
 		}
 		if hadEmpty {
-			return &toolshared.ToolResult{
-				ForLLM:  lastResult,
-				ForUser: lastResult,
-			}
+			return t.searchResult(lastResult)
 		}
 		if lastErr != nil {
 			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", lastErr))
@@ -2183,11 +2183,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", err))
 	}
-
-	return &toolshared.ToolResult{
-		ForLLM:  result,
-		ForUser: result,
-	}
+	return t.searchResult(result)
 }
 
 type WebFetchTool struct {
@@ -2504,16 +2500,16 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if truncated {
 		truncatedStr = "true"
 	}
+	previewLen := len(text)
 	header := fmt.Sprintf(
 		"URL: %s\nStatus: %d\nExtractor: %s\nTruncated: %s\nLength: %d\n\n",
-		urlStr, resp.StatusCode, extractor, truncatedStr, len(text),
+		urlStr, resp.StatusCode, extractor, truncatedStr, previewLen,
 	)
-
 	toolResult := &toolshared.ToolResult{
 		ForLLM: header + text,
 		ForUser: fmt.Sprintf(
 			"Fetched %d bytes from %s (extractor: %s, truncated: %v)",
-			len(text),
+			previewLen,
 			urlStr,
 			extractor,
 			truncated,
@@ -2522,6 +2518,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// requested small maxChars must not leave a huge artifact, and a page
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
+		UntrustedSource:  security.SourceWebFetch,
 	}
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays

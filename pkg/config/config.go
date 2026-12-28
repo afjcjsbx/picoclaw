@@ -2234,6 +2234,7 @@ type ToolsConfig struct {
 	// ArtifactMaxAgeHours caps how old an artifact file may be before it is
 	// pruned. Default: 24. A non-positive value disables age-based pruning.
 	ArtifactMaxAgeHours int                     `json:"artifact_max_age_hours" yaml:"-"                env:"PICOCLAW_TOOLS_ARTIFACT_MAX_AGE_HOURS"`
+	PromptInjection     PromptInjectionConfig   `json:"prompt_injection"       yaml:"-"`
 	Web                 WebToolsConfig          `json:"web"                    yaml:"web,omitempty"`
 	Cron                CronToolsConfig         `json:"cron"                   yaml:"-"`
 	Exec                ExecConfig              `json:"exec"                   yaml:"-"`
@@ -2267,6 +2268,11 @@ type ToolsConfig struct {
 	WriteFile           ToolConfig              `json:"write_file"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WRITE_FILE_"`
 
 	Self SelfToolConfig `json:"self" yaml:"-"`
+}
+
+type PromptInjectionConfig struct {
+	Enabled         bool `json:"enabled"           env:"PICOCLAW_TOOLS_PROMPT_INJECTION_ENABLED"`
+	MaxWrappedChars int  `json:"max_wrapped_chars" env:"PICOCLAW_TOOLS_PROMPT_INJECTION_MAX_WRAPPED_CHARS"`
 }
 
 // IsFilterSensitiveDataEnabled returns true if sensitive data filtering is enabled
