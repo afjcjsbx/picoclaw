@@ -327,7 +327,7 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 				}
 
-				content, _ := al.secureInboundContent(msg)
+				content := al.secureInboundContent(msg)
 
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{

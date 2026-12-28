@@ -286,9 +286,7 @@ func (al *AgentLoop) processMessageWithOutcome(
 	}
 
 	if !msg.Context.Trusted {
-		if content, wrapped := al.secureInboundContent(msg); wrapped {
-			opts.Dispatch.UserMessage = content
-		}
+		opts.Dispatch.UserMessage = al.secureInboundContent(msg)
 	}
 
 	response, status, err := al.runAgentLoopWithStatus(ctx, agent, opts)
@@ -311,17 +309,16 @@ func (al *AgentLoop) processMessageWithOutcome(
 	return response, outcome, nil
 }
 
-func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
+func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) string {
 	pi := al.GetConfig().Tools.PromptInjection
 	if !pi.Enabled || msg.Context.Trusted {
-		return msg.Content, false
+		return msg.Content
 	}
-	content := security.WrapExternalContent(msg.Content, security.WrapOptions{
+	return security.WrapExternalContent(msg.Content, security.WrapOptions{
 		Enabled:  true,
 		Source:   security.SourceChannelMessage,
 		MaxChars: pi.MaxWrappedChars,
 	})
-	return content, true
 }
 
 func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {
