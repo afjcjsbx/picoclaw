@@ -2,8 +2,11 @@ package security
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -291,6 +294,30 @@ func sourceLabel(source ExternalContentSource) string {
 	return "External"
 }
 
+var (
+	noncePrefix     [4]byte
+	noncePrefixOnce sync.Once
+	noncePrefixErr  error
+	nonceSeq        atomic.Uint32
+)
+
+// newNonceHex combines a per-process random prefix with a monotonic counter,
+// avoiding a crypto/rand syscall and string allocation on every wrap.
+func newNonceHex() ([16]byte, bool) {
+	var out [16]byte
+	noncePrefixOnce.Do(func() {
+		_, noncePrefixErr = rand.Read(noncePrefix[:])
+	})
+	if noncePrefixErr != nil {
+		return out, false
+	}
+	var raw [8]byte
+	copy(raw[:4], noncePrefix[:])
+	binary.BigEndian.PutUint32(raw[4:], nonceSeq.Add(1))
+	hex.Encode(out[:], raw[:])
+	return out, true
+}
+
 // WrapExternalContent sanitizes, truncates, and wraps untrusted content when
 // the policy is enabled.
 func WrapExternalContent(content string, opts WrapOptions) string {
@@ -302,25 +329,22 @@ func WrapExternalContent(content string, opts WrapOptions) string {
 }
 
 func wrapSanitizedExternalContent(content string, opts WrapOptions) string {
-	var nonce [8]byte
-	if _, err := rand.Read(
-		nonce[:],
-	); err != nil { // crypto/rand failure must not expose an unbounded, spoofable payload.
+	id, ok := newNonceHex()
+	if !ok { // crypto/rand failure must not expose an unbounded, spoofable payload.
 		return "[[EXTERNAL_CONTENT_UNAVAILABLE]]"
 	}
-	id := hex.EncodeToString(nonce[:])
 	var out strings.Builder
 	out.Grow(len(content) + len(externalContentWarning) + len(id)*2 + 96)
 	out.WriteString(externalContentWarning)
 	out.WriteString("\n\n")
 	out.WriteString("<<<EXTERNAL_UNTRUSTED_CONTENT id=\"")
-	out.WriteString(id)
+	out.Write(id[:])
 	out.WriteString("\">>>\nSource: ")
 	out.WriteString(sourceLabel(opts.Source))
 	out.WriteString("\n---\n")
 	out.WriteString(content)
 	out.WriteString("\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"")
-	out.WriteString(id)
+	out.Write(id[:])
 	out.WriteString("\">>>")
 	return out.String()
 }
