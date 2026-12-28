@@ -95,9 +95,9 @@ func sanitizeModelSpecialTokens(content string) string {
 
 func foldMarkerRune(r rune) (byte, bool) {
 	switch {
-	case r == 0xFF1C || r == 0x2329 || r == 0x3008 || r == 0x2039 || r == 0x27E8 || r == 0xFE64 || r == 0x00AB || r == 0x300A || r == 0x02C2 || r == 0x276C || r == 0x276E || r == 0x27EA || r == 0x27EC || r == 0x27EE:
+	case r == 0xFF1C || r == 0x2329 || r == 0x3008 || r == 0x2039:
 		return '<', true
-	case r == 0xFF1E || r == 0x232A || r == 0x3009 || r == 0x203A || r == 0x27E9 || r == 0xFE65 || r == 0x00BB || r == 0x300B || r == 0x02C3 || r == 0x276D || r == 0x276F || r == 0x27EB || r == 0x27ED || r == 0x27EF:
+	case r == 0xFF1E || r == 0x232A || r == 0x3009 || r == 0x203A:
 		return '>', true
 	case r >= 0xFF01 && r <= 0xFF5E:
 		return byte(r - 0xFEE0), true
@@ -129,105 +129,56 @@ func nextFoldedByte(s string, pos int) (b byte, next int, ok bool) {
 	return 0, pos, false
 }
 
-func asciiLower(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
-
-func matchFoldedLiteral(s string, pos int, literal string) (int, bool) {
-	for i := 0; i < len(literal); i++ {
+// markerHeadPrefix returns a bounded, folded ASCII prefix of a candidate
+// marker, lowercased with separator runs collapsed to '_'. It allocates only
+// when a marker-like candidate is inspected.
+func markerHeadPrefix(s string, pos int) string {
+	var buf [48]byte
+	n := 0
+	for pos < len(s) && n < len(buf) {
 		b, next, ok := nextFoldedByte(s, pos)
-		if !ok || b != literal[i] {
-			return 0, false
-		}
-		pos = next
-	}
-	return pos, true
-}
-
-func matchFoldedWord(s string, pos int, word string) (int, bool) {
-	for i := 0; i < len(word); i++ {
-		b, next, ok := nextFoldedByte(s, pos)
-		if !ok || b == 0xFF || asciiLower(b) != word[i] {
-			return 0, false
-		}
-		pos = next
-	}
-	return pos, true
-}
-
-func isMarkerSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
-}
-
-func matchMarkerSeparator(s string, pos int) (int, bool) {
-	start := pos
-	for {
-		b, next, ok := nextFoldedByte(s, pos)
-		if !ok || (b != '_' && !isMarkerSpace(b)) {
+		if !ok {
 			break
 		}
 		pos = next
-	}
-	return pos, pos > start
-}
-
-func skipMarkerSpaces(s string, pos int) int {
-	for {
-		b, next, ok := nextFoldedByte(s, pos)
-		if !ok || !isMarkerSpace(b) {
-			return pos
-		}
-		pos = next
-	}
-}
-
-func matchMarkerName(s string, pos int) (int, bool) {
-	if p, ok := matchFoldedWord(s, pos, "external"); ok {
-		if sep, ok := matchMarkerSeparator(s, p); ok {
-			if p2, ok := matchFoldedWord(s, sep, "untrusted"); ok {
-				if sep2, ok := matchMarkerSeparator(s, p2); ok {
-					return matchFoldedWord(s, sep2, "content")
-				}
+		switch {
+		case b == '_' || b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r':
+			if n == 0 || buf[n-1] == '_' {
+				continue
 			}
+			buf[n] = '_'
+			n++
+		case b >= 'A' && b <= 'Z':
+			buf[n] = b + ('a' - 'A')
+			n++
+		case b == '<' || b == '>' || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'):
+			buf[n] = b
+			n++
+		default:
+			return string(buf[:n])
 		}
-		return 0, false
 	}
-	if p, ok := matchFoldedWord(s, pos, "untrusted"); ok {
-		if sep, ok := matchMarkerSeparator(s, p); ok {
-			if p2, ok := matchFoldedWord(s, sep, "external"); ok {
-				if sep2, ok := matchMarkerSeparator(s, p2); ok {
-					return matchFoldedWord(s, sep2, "content")
-				}
-			}
-		}
-	}
-	return 0, false
+	return string(buf[:n])
 }
 
-func matchMarkerHead(s string, pos int) (int, bool, bool) {
-	p, ok := matchFoldedLiteral(s, pos, "<<<")
-	if !ok {
-		return 0, false, false
+func classifyMarkerHead(prefix string) (isEnd, ok bool) {
+	head, found := strings.CutPrefix(prefix, "<<<")
+	if !found {
+		return false, false
 	}
-	p = skipMarkerSpaces(s, p)
-	if q, ok := matchFoldedWord(s, p, "end"); ok {
-		sep, ok := matchMarkerSeparator(s, q)
-		if !ok {
-			return 0, false, false
+	head = strings.TrimLeft(head, "_")
+	if rest, found := strings.CutPrefix(head, "end_"); found {
+		if hasMarkerName(rest) {
+			return true, true
 		}
-		p = sep
-		if end, ok := matchMarkerName(s, p); ok {
-			return end, true, true
-		}
-		return 0, false, false
+		return false, false
 	}
-	if end, ok := matchMarkerName(s, p); ok {
-		return end, false, true
-	}
-	return 0, false, false
+	return false, hasMarkerName(head)
+}
+
+func hasMarkerName(s string) bool {
+	return strings.HasPrefix(s, "external_untrusted_content") ||
+		strings.HasPrefix(s, "untrusted_external_content")
 }
 
 func findMarkerEnd(s string, pos int) (int, bool) {
@@ -272,14 +223,14 @@ func replaceMarkers(content string) string {
 			pos = next
 			continue
 		}
-		headEnd, isEnd, ok := matchMarkerHead(content, pos)
+		isEnd, ok := classifyMarkerHead(markerHeadPrefix(content, pos))
 		if !ok {
 			pos = next
 			continue
 		}
-		// Like NullClaw's marker matcher, neutralize the whole spoofed marker
-		// up to its closing ">>>" regardless of attributes in between.
-		end, found := findMarkerEnd(content, headEnd)
+		// Neutralize the whole spoofed marker up to its closing ">>>"
+		// regardless of attributes in between.
+		end, found := findMarkerEnd(content, pos+1)
 		if !found {
 			break
 		}
