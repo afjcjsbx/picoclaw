@@ -352,7 +352,7 @@ func DefaultConfig() *Config {
 			ArtifactMaxFiles:    DefaultArtifactMaxFiles,
 			ArtifactMaxAgeHours: DefaultArtifactMaxAgeHours,
 			PromptInjection: PromptInjectionConfig{
-				Enabled: true, MaxWrappedChars: 65536,
+				Enabled: true, MaxWrappedChars: 16384,
 			},
 			MediaCleanup: MediaCleanupConfig{
 				ToolConfig: ToolConfig{

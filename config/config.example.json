@@ -427,7 +427,7 @@
     "allow_write_paths": null,
     "prompt_injection": {
       "enabled": true,
-      "max_wrapped_chars": 65536
+      "max_wrapped_chars": 16384
     },
     "web": {
       "enabled": true,
