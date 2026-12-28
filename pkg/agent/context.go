@@ -955,7 +955,7 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 	if agentDefinition.Source != AgentDefinitionSourceAgent && budget > 0 {
 		const identity = "IDENTITY.md"
 		filePath := filepath.Join(cb.workspace, identity)
-		if data, ok := readBootstrapFile(filePath); ok {
+		if data, ok := readBootstrapFile(cb.workspace, filePath); ok {
 			appendBootstrapSection(&sb, budget, maxChars, identity, data, identity)
 		}
 	}
