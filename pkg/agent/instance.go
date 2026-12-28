@@ -264,6 +264,7 @@ func NewAgentInstance(
 		WithToolDiscovery(mcpDiscoveryActive).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithMemoryConfig(defaults.Memory).
+		WithPromptInjectionConfig(cfg.Tools.PromptInjection).
 		WithBootstrapLimits(defaults.GetMaxBootstrapChars(), defaults.GetMaxBootstrapTotalChars()).
 		WithIsolation(
 			cfg.Isolation,
@@ -281,9 +282,11 @@ func NewAgentInstance(
 		contextBuilder = contextBuilder.WithSubagentGuidance()
 	}
 	if defaults.Memory.Enabled {
-		toolsRegistry.Register(tools.NewMemoryTool(
+		memoryTool := tools.NewMemoryTool(
 			workspace, defaults.Memory.GetMemoryCharLimit(), defaults.Memory.GetUserCharLimit(),
-		))
+		)
+		memoryTool.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
+		toolsRegistry.Register(memoryTool)
 	}
 
 	agentID := routing.DefaultAgentID

@@ -2560,8 +2560,9 @@ func hasHTMLPrefixFold(body, prefix string) bool {
 }
 
 func (t *WebFetchTool) extractText(htmlContent string) string {
-	// One tokenizer pass over the document drops script/style bodies and tags
-	// while collapsing horizontal whitespace, instead of running five regexps
+	// One tokenizer pass over the document drops script/style bodies, hidden
+	// elements (HTML hidden/aria-hidden, hidden classes, and inline CSS), and
+	// tags while collapsing horizontal whitespace, instead of running regexps
 	// that each allocate a full-size copy of the input.
 	out := make([]byte, 0, len(htmlContent))
 	lastSpace := false
@@ -2590,8 +2591,37 @@ func (t *WebFetchTool) extractText(htmlContent string) string {
 	// tags turns the walk quadratic.
 	noScriptClose := false
 	noStyleClose := false
+	hiddenTag := ""
+	hiddenDepth := 0
 
 	for i := 0; i < len(htmlContent); {
+		if hiddenDepth > 0 {
+			if htmlContent[i] != '<' {
+				j := strings.IndexByte(htmlContent[i:], '<')
+				if j < 0 {
+					break
+				}
+				i += j
+				continue
+			}
+			closing := findHTMLTagEnd(htmlContent, i)
+			if closing < 0 {
+				break
+			}
+			name, isClosing, selfClosing, _ := htmlTagParts(htmlContent[i : closing+1])
+			if name != "" && strings.EqualFold(name, hiddenTag) {
+				if isClosing {
+					hiddenDepth--
+					if hiddenDepth == 0 {
+						hiddenTag = ""
+					}
+				} else if !selfClosing && !isVoidHTMLTag(name) {
+					hiddenDepth++
+				}
+			}
+			i = closing + 1
+			continue
+		}
 		if htmlContent[i] != '<' {
 			j := i + 1
 			for j < len(htmlContent) && htmlContent[j] != '<' {
@@ -2615,18 +2645,23 @@ func (t *WebFetchTool) extractText(htmlContent string) string {
 			}
 			noStyleClose = true
 		}
-		closing := strings.IndexByte(htmlContent[i:], '>')
+		closing := findHTMLTagEnd(htmlContent, i)
 		if closing < 0 {
 			appendText(htmlContent[i:])
 			break
 		}
-		if closing == 1 {
+		if closing == i+1 {
 			// "<>" has no tag name, so the original <[^>]+> kept it as text.
 			appendText("<")
 			i++
 			continue
 		}
-		i += closing + 1
+		name, isClosing, selfClosing, attrs := htmlTagParts(htmlContent[i : closing+1])
+		if !isClosing && name != "" && !selfClosing && !isVoidHTMLTag(name) && attrsMarkHidden(attrs) {
+			hiddenTag = name
+			hiddenDepth = 1
+		}
+		i = closing + 1
 	}
 
 	trimmed := strings.TrimSpace(string(out))
@@ -2640,6 +2675,148 @@ func (t *WebFetchTool) extractText(htmlContent string) string {
 		}
 	}
 	return strings.Join(cleanLines, "\n")
+}
+
+func isHTMLSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func findHTMLTagEnd(s string, start int) int {
+	var quote byte
+	for i := start + 1; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '>':
+			return i
+		}
+	}
+	return -1
+}
+
+func htmlTagParts(tag string) (name string, closing, selfClosing bool, attrs string) {
+	if len(tag) < 3 || tag[0] != '<' {
+		return "", false, false, ""
+	}
+	i := 1
+	if tag[i] == '/' {
+		closing = true
+		i++
+	}
+	for i < len(tag) && isHTMLSpaceByte(tag[i]) {
+		i++
+	}
+	nameStart := i
+	for i < len(tag) && tag[i] != '>' && tag[i] != '/' && !isHTMLSpaceByte(tag[i]) {
+		i++
+	}
+	name = tag[nameStart:i]
+	attrsEnd := len(tag) - 1
+	if attrsEnd < i {
+		attrsEnd = i
+	}
+	attrs = tag[i:attrsEnd]
+	end := len(attrs)
+	for end > 0 && isHTMLSpaceByte(attrs[end-1]) {
+		end--
+	}
+	if end > 0 && attrs[end-1] == '/' {
+		selfClosing = true
+		end--
+	}
+	for end > 0 && isHTMLSpaceByte(attrs[end-1]) {
+		end--
+	}
+	return name, closing, selfClosing, attrs[:end]
+}
+
+func isVoidHTMLTag(name string) bool {
+	switch len(name) {
+	case 2:
+		return strings.EqualFold(name, "br") || strings.EqualFold(name, "hr")
+	case 3:
+		return strings.EqualFold(name, "img") || strings.EqualFold(name, "col") ||
+			strings.EqualFold(name, "wbr")
+	case 4:
+		return strings.EqualFold(name, "meta") || strings.EqualFold(name, "link") ||
+			strings.EqualFold(name, "base") || strings.EqualFold(name, "area")
+	case 5:
+		return strings.EqualFold(name, "input") || strings.EqualFold(name, "embed")
+	case 6:
+		return strings.EqualFold(name, "source")
+	case 7:
+		return strings.EqualFold(name, "param") || strings.EqualFold(name, "track")
+	}
+	return false
+}
+
+func attrsMarkHidden(attrs string) bool {
+	for i := 0; i < len(attrs); {
+		for i < len(attrs) && (isHTMLSpaceByte(attrs[i]) || attrs[i] == '/') {
+			i++
+		}
+		if i >= len(attrs) {
+			break
+		}
+		nameStart := i
+		for i < len(attrs) && !isHTMLSpaceByte(attrs[i]) && attrs[i] != '=' && attrs[i] != '/' {
+			i++
+		}
+		name := attrs[nameStart:i]
+		for i < len(attrs) && isHTMLSpaceByte(attrs[i]) {
+			i++
+		}
+		value := ""
+		if i < len(attrs) && attrs[i] == '=' {
+			i++
+			for i < len(attrs) && isHTMLSpaceByte(attrs[i]) {
+				i++
+			}
+			if i < len(attrs) && (attrs[i] == '"' || attrs[i] == '\'') {
+				quote := attrs[i]
+				i++
+				valueStart := i
+				for i < len(attrs) && attrs[i] != quote {
+					i++
+				}
+				value = attrs[valueStart:i]
+				if i < len(attrs) {
+					i++
+				}
+			} else {
+				valueStart := i
+				for i < len(attrs) && !isHTMLSpaceByte(attrs[i]) {
+					i++
+				}
+				value = attrs[valueStart:i]
+			}
+		}
+		trimmed := strings.TrimSpace(value)
+		switch {
+		case strings.EqualFold(name, "hidden"):
+			return true
+		case strings.EqualFold(name, "aria-hidden"):
+			if strings.EqualFold(trimmed, "true") {
+				return true
+			}
+		case strings.EqualFold(name, "style"):
+			if utils.IsHiddenStyle(value) {
+				return true
+			}
+		case strings.EqualFold(name, "class"):
+			if utils.IsHiddenClass(value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasTagPrefixFold reports whether s starts with "<name" followed by a tag

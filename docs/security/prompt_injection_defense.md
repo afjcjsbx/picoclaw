@@ -9,7 +9,18 @@ reaches the model:
 - plugin MCP hook context appended to a prompt, hook-respond tool results, and
   tool results replaced by an `after_tool` hook;
 - A2A tool results and inbound A2A channel messages (always untrusted);
-- session recall results (`session_search` and `session_history`).
+- session recall results (`session_search` and `session_history`);
+- seahorse retrieval results (`short_grep`, `short_expand`), stored memory
+  files injected into the system prompt, over-limit memory tool entries, and
+  legacy/seahorse context summaries.
+
+Each boundary header carries a `Source:` label. Dynamic single-line metadata
+such as sender and system-message labels passes through a shared header
+sanitizer (control/newline removal, invisible-character stripping, whitespace
+collapse, and truncation). Boundary ids are generated at wrap time from a
+per-process random prefix and counter, so external content cannot forge a
+valid id; content wrapped before storage stays stable across prompt rebuilds
+and provider cache hits.
 
 The body is sanitized before wrapping: model chat-template special tokens and
 forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`
@@ -19,7 +30,7 @@ This is defense in depth, not a guarantee that every model will follow the
 boundary.
 
 Persisted untrusted artifacts carry a provenance marker with the raw payload;
-every `read_file` page is wrapped once at read time, so reading an artifact
+`read_file` wraps every protected page once at read time, so reading an artifact
 later cannot bypass the boundary and artifacts are not double-wrapped.
 
 ## Trust policy

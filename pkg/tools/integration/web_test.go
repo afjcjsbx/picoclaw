@@ -3651,6 +3651,39 @@ func TestWebFetchTool_extractText_ExactOutput(t *testing.T) {
 			want:  "caffè",
 		},
 		{
+			name: "hidden CSS content removed",
+			input: `<div style="display: none">display noise</div>` +
+				`<div style="visibility:hidden">visibility noise</div>` +
+				`<span style="opacity:0">opacity noise</span>` +
+				`<p style="display:block">visible</p>`,
+			want: "visible",
+		},
+		{
+			name: "heuristic offscreen CSS no longer dropped",
+			input: `<span style="font-size:0px">small</span> ` +
+				`<div style="position:absolute;left:-9999px">offscreen</div> ` +
+				`<p>visible</p>`,
+			want: "small offscreen visible",
+		},
+		{
+			name: "hidden attributes and classes removed",
+			input: `<div hidden>hidden noise</div>` +
+				`<div aria-hidden="true">aria noise</div>` +
+				`<span class="sr-only">sr noise</span>` +
+				`<main><p>visible</p></main>`,
+			want: "visible",
+		},
+		{
+			name:  "nested hidden elements resume after the outer close",
+			input: `<div style="display:none"><div>nested</div>still hidden</div><p>visible</p>`,
+			want:  "visible",
+		},
+		{
+			name:  "hidden tag with quoted greater-than in attributes",
+			input: `<div data-x="a>b" style="display:none">noise</div><p>visible</p>`,
+			want:  "visible",
+		},
+		{
 			name:  "plain text unchanged",
 			input: "plain text\nsecond line",
 			want:  "plain text\nsecond line",

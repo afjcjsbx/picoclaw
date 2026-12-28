@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
@@ -72,6 +73,28 @@ func TestMemoryTool(t *testing.T) {
 	}
 	if out, res := add("A long fact that fits now"); res.IsError || out["success"] != true {
 		t.Fatalf("add after freeing failed: %s", res.ForLLM)
+	}
+}
+
+func TestMemoryToolWrapsOverLimitEntries(t *testing.T) {
+	ws := t.TempDir()
+	tool := NewMemoryTool(ws, 40, 40)
+	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{
+		Enabled: true, MaxWrappedChars: 4096,
+	})
+	if res := tool.Execute(context.Background(), map[string]any{
+		"action": "add", "target": "memory", "content": "entry fact",
+	}); res.IsError {
+		t.Fatalf("initial add failed: %s", res.ForLLM)
+	}
+	res := tool.Execute(context.Background(), map[string]any{
+		"action": "add", "target": "memory",
+		"content": strings.Repeat("x", 50),
+	})
+	if !res.IsError || !strings.Contains(res.ForLLM, "entry fact") ||
+		!strings.Contains(res.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT") ||
+		!strings.Contains(res.ForLLM, "Source: Memory") {
+		t.Fatalf("over-limit memory result should be wrapped: %+v", res)
 	}
 }
 

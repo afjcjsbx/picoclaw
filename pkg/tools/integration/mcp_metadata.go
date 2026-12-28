@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
@@ -48,7 +49,7 @@ func sanitizeMCPToolMetadata(serverName string, tool *mcp.Tool) *mcp.Tool {
 		return nil
 	}
 	clone := *tool
-	clone.Description = toolshared.StripInvisibleUnicode(tool.Description)
+	clone.Description = textutil.StripInvisibleUnicode(tool.Description)
 	clone.InputSchema = sanitizeMCPSchemaAny(serverName, tool.Name, tool.InputSchema)
 	return &clone
 }
@@ -167,7 +168,7 @@ func sanitizeMCPSchemaMap(serverName, toolName string, node map[string]any) map[
 func sanitizeMCPSchemaValue(serverName, toolName string, val any) any {
 	switch v := val.(type) {
 	case string:
-		return toolshared.StripInvisibleUnicode(v)
+		return textutil.StripInvisibleUnicode(v)
 	case map[string]any:
 		return sanitizeMCPSchemaMap(serverName, toolName, v)
 	case []any:
@@ -179,7 +180,7 @@ func sanitizeMCPSchemaValue(serverName, toolName string, val any) any {
 	case []string:
 		out := make([]string, len(v))
 		for i, item := range v {
-			out[i] = toolshared.StripInvisibleUnicode(item)
+			out[i] = textutil.StripInvisibleUnicode(item)
 		}
 		return out
 	default:
@@ -220,7 +221,7 @@ func warnInvisibleMCPContractValue(serverName, toolName, keyword string, value a
 }
 
 func warnInvisibleMCPContractString(serverName, toolName, field, value string) {
-	if !toolshared.HasInvisibleUnicode(value) {
+	if !textutil.HasInvisibleUnicode(value) {
 		return
 	}
 	logger.WarnCF("mcp", "MCP tool metadata carries invisible characters in a call-contract string; kept as-is",

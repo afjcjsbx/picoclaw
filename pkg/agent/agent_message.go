@@ -310,7 +310,11 @@ func (al *AgentLoop) processMessageWithOutcome(
 }
 
 func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) string {
-	pi := al.GetConfig().Tools.PromptInjection
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return msg.Content
+	}
+	pi := cfg.Tools.PromptInjection
 	if !pi.Enabled || msg.Context.Trusted {
 		return msg.Content
 	}
@@ -355,7 +359,11 @@ func systemOrigin(chatID string) (channel, id string) {
 
 // systemMessageText is how a system notice reads in the conversation.
 func systemMessageText(msg bus.InboundMessage) string {
-	return fmt.Sprintf("[System: %s] %s", msg.SenderID, msg.Content)
+	return fmt.Sprintf(
+		"[System: %s] %s",
+		security.SanitizeHeaderValue(msg.SenderID, security.DefaultHeaderMaxRunes),
+		msg.Content,
+	)
 }
 
 func (al *AgentLoop) processSystemMessage(

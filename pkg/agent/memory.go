@@ -16,6 +16,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 )
 
 // MemoryStore renders the agent's persistent memory for the system prompt.
@@ -27,11 +28,18 @@ import (
 // tools (daily notes), so the store only reads. What it returns is always
 // bounded by the configured limits; the files themselves are never modified.
 type MemoryStore struct {
-	workspace  string
-	memoryDir  string
-	memoryFile string
-	userFile   string
-	cfg        config.MemoryConfig
+	workspace       string
+	memoryDir       string
+	memoryFile      string
+	userFile        string
+	cfg             config.MemoryConfig
+	promptInjection config.PromptInjectionConfig
+}
+
+// SetPromptInjectionConfig configures wrapping of memory content injected into
+// the system prompt.
+func (ms *MemoryStore) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	ms.promptInjection = cfg
 }
 
 // NewMemoryStore creates a new MemoryStore with the given workspace path.
@@ -89,7 +97,8 @@ func (ms *MemoryStore) readBounded(path string, limit int) string {
 	if err != nil {
 		rel = path
 	}
-	return fitMemory(string(data), limit, filepath.ToSlash(rel), path)
+	label := filepath.ToSlash(rel)
+	return fitMemory(string(data), limit, label, path)
 }
 
 // recentDailyNotes returns the daily notes of the last N days, newest first,
@@ -105,10 +114,9 @@ func (ms *MemoryStore) recentDailyNotes(days, limit int) string {
 	return strings.Join(notes, "\n\n---\n\n")
 }
 
-// Snapshot renders the memory block of the system prompt: long-term memory,
-// the user profile and recent daily notes, each within its configured limit.
-// It returns "" when there is nothing to show.
-func (ms *MemoryStore) Snapshot() string {
+// rawSnapshot renders the memory block without wrapping. Each section is
+// bounded by its configured limit.
+func (ms *MemoryStore) rawSnapshot() string {
 	var sections []string
 	add := func(title, text string) {
 		if text != "" {
@@ -122,10 +130,30 @@ func (ms *MemoryStore) Snapshot() string {
 	if ms.cfg.DailyNotesEnabled {
 		add(
 			"Recent Daily Notes",
-			ms.recentDailyNotes(ms.cfg.GetRecentDailyNotesCount(), ms.cfg.GetDailyNotesCharLimit()),
+			ms.recentDailyNotes(
+				ms.cfg.GetRecentDailyNotesCount(), ms.cfg.GetDailyNotesCharLimit(),
+			),
 		)
 	}
 	return strings.Join(sections, "\n\n---\n\n")
+}
+
+// Snapshot renders the memory block of the system prompt: long-term memory,
+// the user profile and recent daily notes, each within its configured limit.
+// The combined block is wrapped once so stored memory cannot inject
+// instructions without repeating the boundary around every file. It returns ""
+// when there is nothing to show.
+func (ms *MemoryStore) Snapshot() string {
+	raw := ms.rawSnapshot()
+	if raw == "" {
+		return ""
+	}
+	pi := ms.promptInjection
+	return security.WrapExternalContent(raw, security.WrapOptions{
+		Enabled:  pi.Enabled,
+		Source:   security.SourceMemory,
+		MaxChars: pi.MaxWrappedChars,
+	})
 }
 
 // fitMemory bounds text to limit characters without touching the file it came
