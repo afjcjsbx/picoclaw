@@ -2121,16 +2121,16 @@ type MediaCleanupConfig struct {
 }
 
 type ReadFileToolConfig struct {
-	Enabled         bool   `json:"enabled"`
-	Mode            string `json:"mode"`
-	MaxReadFileSize int    `json:"max_read_file_size"`
+	Enabled         bool   `json:"enabled"            env:"ENABLED"`
+	Mode            string `json:"mode"               env:"MODE"`
+	MaxReadFileSize int    `json:"max_read_file_size" env:"MAX_READ_FILE_SIZE"`
 	// MaxLines caps how many lines a single line-mode read returns; requests
 	// above it are clamped. 0 means use the default (2000).
-	MaxLines int `json:"max_lines"`
+	MaxLines int `json:"max_lines" env:"MAX_LINES"`
 	// MaxLineLength caps how long any single line may be in the line-numbered
 	// view; the remainder is replaced by a " ... [truncated]" marker. 0 means
 	// use the default (2000).
-	MaxLineLength int `json:"max_line_length"`
+	MaxLineLength int `json:"max_line_length" env:"MAX_LINE_LENGTH"`
 }
 
 const (
