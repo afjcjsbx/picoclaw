@@ -24,7 +24,7 @@ later cannot bypass the boundary and artifacts are not double-wrapped.
 
 ## Trust policy
 
-Trust comes from source metadata and follows the channel access policy. Direct
+Trust is decided at channel ingress alongside the access policy. Direct
 messages are trusted when `allow_from` is empty (the channel accepts everyone),
 contains `*`, or matches the sender's platform or canonical ID. Group and
 channel messages remain untrusted even when their sender is allowlisted. On an
@@ -40,9 +40,9 @@ hook-respond paths is wrapped when prompt-injection defenses are enabled.
 ## Configuration
 
 Under `tools.prompt_injection`, `enabled` is the master switch and
-`max_wrapped_chars` limits the sanitized input body in runes before it is
-wrapped; keeping the envelope intact prevents truncation from removing its
-closing marker. Environment overrides use the
+`max_wrapped_chars` (default 16384) limits the sanitized input body in runes
+before it is wrapped; keeping the envelope intact prevents truncation from
+removing its closing marker. Environment overrides use the
 `PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
 
 Defaults enable all protection for configs loaded through PicoClaw because the
