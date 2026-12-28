@@ -202,13 +202,20 @@ func (s *ProcessSession) persist() {
 // overwrite it with the signal-derived status.
 func (s *ProcessSession) finish(exitCode int) {
 	s.mu.Lock()
+	changed := !isTerminalStatus(s.Status)
 	s.finishLocked(exitCode)
 	s.mu.Unlock()
-	s.persist()
+	if changed {
+		s.persist()
+	}
+}
+
+func isTerminalStatus(status string) bool {
+	return status == "done" || status == "exited" || status == "interrupted"
 }
 
 func (s *ProcessSession) finishLocked(exitCode int) {
-	if s.Status == "done" || s.Status == "exited" || s.Status == "interrupted" {
+	if isTerminalStatus(s.Status) {
 		return
 	}
 	s.ExitCode = exitCode
