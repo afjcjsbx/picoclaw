@@ -23,8 +23,8 @@ Every built-in tool is enabled or disabled individually through `tools.<key>.ena
 | `send_file` | `tools.send_file.enabled` | `true` | [Media tools](../tools/media.md) |
 | `send_tts` | `tools.send_tts.enabled` | `false` | Registered only when a TTS provider is configured; see [Media tools](../tools/media.md) |
 | `image_generate` | `tools.image_generate.enabled` | `false` | Needs an image model under `tools.image_generate.model_name`; see [Image generation](../tools/image-generation.md) |
-| `web_search` | `tools.web.enabled` | `true` | Search providers and settings under `tools.web`; see [Web tools](../tools/web.md) |
-| `web_fetch` | `tools.web_fetch.enabled` | `true` | Fetch settings under `tools.web`; see [Web tools](../tools/web.md) |
+| `web_search` | `tools.web.enabled` | `true` | Master switch for both web tools; search providers and settings under `tools.web`; see [Web tools](../tools/web.md) |
+| `web_fetch` | `tools.web_fetch.enabled` | `true` | Also requires `tools.web.enabled`; fetch settings under `tools.web`; see [Web tools](../tools/web.md) |
 | `exec` | `tools.exec.enabled` | `true` | See [Exec tool](../tools/exec.md); `env_set` (object, JSON-only) and `env_allowlist` (string[], env `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST`) extend the child-process environment, `command_rules` (object[], JSON-only) is the unified allow/deny list, and `risk_overrides` (object[], JSON-only) extends the command risk table — see [Environment sanitization](../tools/exec.md#environment-sanitization), [Command rules](../tools/exec.md#command-rules) and [Risk overrides](../tools/exec.md#risk-overrides) |
 | `cron` | `tools.cron.enabled` | `true` | See [Cron tool](../tools/cron.md) |
 | `todo` | `tools.todo.enabled` | `false` | See [Todo planning tool](../tools/todo.md) |

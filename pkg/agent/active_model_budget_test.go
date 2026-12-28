@@ -194,6 +194,7 @@ func TestWebFetchBudgetIsNotPinnedToThePrimaryModel(t *testing.T) {
 			ContextWindow: 8192, // 4 KiB per-result budget
 		}},
 	}
+	cfg.Tools.Web.Enabled = true
 	cfg.Tools.WebFetch.Enabled = true
 	cfg.Tools.Web.PrivateHostWhitelist = config.FlexibleStringSlice{"127.0.0.0/8"}
 	provider, _, err := providers.CreateProvider(cfg)

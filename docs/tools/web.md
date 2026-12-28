@@ -1,12 +1,12 @@
 ---
-description: "Web tools: web_search and web_fetch, the separate config switches for each, and how the results are shaped for the model."
+description: "Web tools: web_search and web_fetch, their config switches, and how the results are shaped for the model."
 ---
 # Web tools
 
-Web tools are used for web search and fetching. They are two tools with separate switches:
+Web tools are used for web search and fetching. `tools.web.enabled` (default `true`) is the master switch for both:
 
-- `web_search` is enabled by `tools.web.enabled` (default `true`).
-- `web_fetch` is enabled by `tools.web_fetch.enabled` (default `true`).
+- `web_search` is enabled by `tools.web.enabled`.
+- `web_fetch` is enabled by `tools.web_fetch.enabled` (default `true`) **and** `tools.web.enabled`. Disabling `tools.web.enabled` turns off both tools; disabling `tools.web_fetch.enabled` turns off only `web_fetch`.
 
 Provider settings and fetch settings live under `tools.web.*`.
 
@@ -27,7 +27,7 @@ General settings for fetching and processing webpage content.
 
 | Config              | Type   | Default       | Description                                                                                   |
 |---------------------|--------|---------------|-----------------------------------------------------------------------------------------------|
-| `tools.web_fetch.enabled` | bool | `true`   | Register the `web_fetch` tool to fetch and process webpage content                             |
+| `tools.web_fetch.enabled` | bool | `true`   | Register the `web_fetch` tool to fetch and process webpage content; also requires `tools.web.enabled` |
 | `tools.web.fetch_limit_bytes` | int | 10485760 | Maximum size of the webpage payload to fetch, in bytes (default is 10MB).                  |
 | `tools.web.format`  | string | "plaintext"   | Output format of the fetched content. Options: `plaintext` or `markdown` (recommended).       |
 | `tools.web.proxy`   | string | ""            | Optional proxy URL for web tools (`http`, `https`, `socks5`, `socks5h`). For authenticated proxies, prefer the `HTTP_PROXY`/`HTTPS_PROXY` environment variables instead of embedding credentials in config |
