@@ -327,7 +327,7 @@ func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool)
 	if !enabled {
 		return msg.Content, false
 	}
-	content := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
+	content := security.WrapExternalContent(msg.Content, security.WrapOptions{
 		Enabled:        true,
 		Source:         security.SourceChannelMessage,
 		Sender:         msg.SenderID,

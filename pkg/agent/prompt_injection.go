@@ -21,7 +21,7 @@ func wrapHookContext(
 	if !pi.Enabled {
 		return content
 	}
-	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+	return security.WrapExternalContent(content, security.WrapOptions{
 		Enabled:        true,
 		Source:         source,
 		TaskName:       taskName,

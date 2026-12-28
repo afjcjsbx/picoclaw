@@ -497,7 +497,7 @@ func pageLimit(ctx context.Context) int {
 func (s *store) done(text string) *toolshared.ToolResult {
 	if s != nil {
 		pi := s.promptInjection
-		text = security.WrapConfiguredExternalContent(text, security.WrapPolicy{
+		text = security.WrapExternalContent(text, security.WrapOptions{
 			Enabled:        pi.Enabled,
 			Source:         security.SourceRecall,
 			IncludeWarning: true,

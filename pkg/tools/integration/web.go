@@ -1555,7 +1555,7 @@ type WebSearchTool struct {
 }
 
 func wrapWebContent(content string, cfg config.PromptInjectionConfig, source security.ExternalContentSource) string {
-	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
+	return security.WrapExternalContent(content, security.WrapOptions{
 		Enabled:        cfg.Enabled,
 		Source:         source,
 		IncludeWarning: source == security.SourceWebFetch,
