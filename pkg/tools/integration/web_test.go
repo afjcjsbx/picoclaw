@@ -2993,6 +2993,9 @@ func TestWebSearchWrapsExternalResults(t *testing.T) {
 	if strings.Contains(result.ForLLM, "data, not a message") {
 		t.Fatal("web_search should omit the fetch warning")
 	}
+	if strings.Contains(result.ForUser, "<<<EXTERNAL_UNTRUSTED_CONTENT") {
+		t.Fatalf("web_search ForUser must stay unwrapped: %q", result.ForUser)
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

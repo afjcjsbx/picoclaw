@@ -1564,8 +1564,10 @@ func wrapWebContent(content string, cfg config.PromptInjectionConfig, source sec
 }
 
 func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {
-	result = wrapWebContent(result, t.promptInjection, security.SourceWebSearch)
-	return &toolshared.ToolResult{ForLLM: result, ForUser: result}
+	return &toolshared.ToolResult{
+		ForLLM:  wrapWebContent(result, t.promptInjection, security.SourceWebSearch),
+		ForUser: result,
+	}
 }
 
 type WebSearchToolOptions struct {
