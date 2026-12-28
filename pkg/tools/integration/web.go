@@ -1556,7 +1556,7 @@ type WebSearchTool struct {
 
 func wrapWebContent(content string, cfg config.PromptInjectionConfig, source security.ExternalContentSource) string {
 	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:        cfg.Enabled && cfg.WrapWeb,
+		Enabled:        cfg.Enabled,
 		Source:         source,
 		IncludeWarning: source == security.SourceWebFetch,
 		MaxChars:       cfg.MaxWrappedChars,
@@ -2542,7 +2542,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// preview stays at the caller's maxChars when it fits the inline
 		// budget; ForceArtifact persists the full text even when it would
 		// otherwise fit under that budget.
-		if t.promptInjection.Enabled && t.promptInjection.WrapWeb {
+		if t.promptInjection.Enabled {
 			// Store the raw page with a provenance marker; read_file wraps
 			// each page at the model boundary. Keep preview offsets exact by
 			// shifting them past the marker prefix.

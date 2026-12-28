@@ -35,16 +35,14 @@ Inbound A2A channel messages are always untrusted: the A2A channel authenticates
 remote peers with bearer tokens rather than `allow_from`, so those messages do
 not inherit trusted-direct behavior. Local process hooks remain trusted host
 configuration; external context they inject through the hook context and
-hook-respond paths is wrapped when `wrap_hook_context` is enabled.
+hook-respond paths is wrapped when prompt-injection defenses are enabled.
 
 ## Configuration
 
-Under `tools.prompt_injection`, `enabled` is the master switch. `wrap_web`,
-`wrap_untrusted_channels`, `wrap_mcp_results`, `wrap_hook_context`,
-`wrap_a2a`, and `wrap_recall` control each ingress family. `max_wrapped_chars`
-limits the sanitized input body in runes before it is wrapped; keeping the
-envelope intact prevents truncation from removing its closing marker.
-Environment overrides use the
+Under `tools.prompt_injection`, `enabled` is the master switch and
+`max_wrapped_chars` limits the sanitized input body in runes before it is
+wrapped; keeping the envelope intact prevents truncation from removing its
+closing marker. Environment overrides use the
 `PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
 
 Defaults enable all protection for configs loaded through PicoClaw because the

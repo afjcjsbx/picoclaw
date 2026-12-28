@@ -323,7 +323,7 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
 	cfg := al.GetConfig()
 	pi := cfg.Tools.PromptInjection
-	enabled := pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(cfg, msg)
+	enabled := pi.Enabled && !isTrustedDirectSender(cfg, msg)
 	if !enabled {
 		return msg.Content, false
 	}

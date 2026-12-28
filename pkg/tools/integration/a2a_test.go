@@ -103,7 +103,7 @@ func TestA2AToolsWrapUntrustedResponses(t *testing.T) {
 	url := startRemote(t, "")
 	tools := map[string]toolshared.Tool{}
 	for _, tool := range NewA2ATools(config.A2AAgents{"remote": {URL: url}},
-		config.PromptInjectionConfig{Enabled: true, WrapA2A: true, MaxWrappedChars: 4096},
+		config.PromptInjectionConfig{Enabled: true, MaxWrappedChars: 4096},
 	) {
 		tools[tool.Name()] = tool
 	}

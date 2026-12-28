@@ -359,7 +359,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 
 func (t *MCPTool) wrapExternalContent(content string) string {
 	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:        t.promptInjection.Enabled && t.promptInjection.WrapMCPResults,
+		Enabled:        t.promptInjection.Enabled,
 		Source:         security.SourceAPI,
 		IncludeWarning: true,
 		MaxChars:       t.promptInjection.MaxWrappedChars,
@@ -451,7 +451,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *toolshared.Too
 		toolshared.SanitizeIdentifierComponent(t.tool.Name),
 	)
 	storedText := persistedText
-	if t.promptInjection.Enabled && t.promptInjection.WrapMCPResults {
+	if t.promptInjection.Enabled {
 		// Store the raw payload with a provenance marker; read_file wraps
 		// every page once at the model boundary instead of wrapping at both
 		// persist and read time.

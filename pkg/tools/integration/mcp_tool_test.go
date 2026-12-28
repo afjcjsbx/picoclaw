@@ -398,7 +398,7 @@ func TestMCPTool_WrapsExternalText(t *testing.T) {
 	}
 	tool := NewMCPTool(manager, "remote", &mcp.Tool{Name: "read"})
 	tool.SetPromptInjectionConfig(
-		config.PromptInjectionConfig{Enabled: true, WrapMCPResults: true, MaxWrappedChars: 128},
+		config.PromptInjectionConfig{Enabled: true, MaxWrappedChars: 128},
 	)
 	got := tool.Execute(context.Background(), nil)
 	if !strings.Contains(got.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") ||
@@ -423,7 +423,7 @@ func TestMCPTool_WrapsExternalErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tool := NewMCPTool(&MockMCPManager{callToolFunc: tc.call}, "remote", &mcp.Tool{Name: "read"})
 			tool.SetPromptInjectionConfig(config.PromptInjectionConfig{
-				Enabled: true, WrapMCPResults: true, MaxWrappedChars: 128,
+				Enabled: true, MaxWrappedChars: 128,
 			})
 			result := tool.Execute(context.Background(), nil)
 			if !result.IsError ||
@@ -914,7 +914,7 @@ func TestMCPTool_Execute_ProtectedLargeTextArtifact(t *testing.T) {
 	tool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
 	tool.SetWorkspace(workspace)
 	tool.SetMaxInlineTextRunes(32)
-	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{Enabled: true, WrapMCPResults: true})
+	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{Enabled: true})
 	result := tool.Execute(context.Background(), nil)
 	if len(result.ArtifactTags) != 1 {
 		t.Fatalf("expected one artifact, got %+v", result)

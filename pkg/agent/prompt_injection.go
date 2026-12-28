@@ -18,7 +18,7 @@ func wrapHookContext(
 		return content
 	}
 	pi := cfg.Tools.PromptInjection
-	if !pi.Enabled || !pi.WrapHookContext {
+	if !pi.Enabled {
 		return content
 	}
 	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{

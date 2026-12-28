@@ -174,7 +174,7 @@ func (h *a2aHub) startAsync(
 func (h *a2aHub) wrapExternalContent(content string) string {
 	pi := h.promptInjection
 	return security.WrapConfiguredExternalContent(content, security.WrapPolicy{
-		Enabled:        pi.Enabled && pi.WrapA2A,
+		Enabled:        pi.Enabled,
 		Source:         security.SourceA2A,
 		IncludeWarning: true,
 		MaxChars:       pi.MaxWrappedChars,

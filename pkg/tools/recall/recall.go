@@ -498,7 +498,7 @@ func (s *store) done(text string) *toolshared.ToolResult {
 	if s != nil {
 		pi := s.promptInjection
 		text = security.WrapConfiguredExternalContent(text, security.WrapPolicy{
-			Enabled:        pi.Enabled && pi.WrapRecall,
+			Enabled:        pi.Enabled,
 			Source:         security.SourceRecall,
 			IncludeWarning: true,
 			MaxChars:       pi.MaxWrappedChars,
