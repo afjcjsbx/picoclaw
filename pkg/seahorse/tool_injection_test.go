@@ -16,7 +16,7 @@ func TestSeahorseToolsWrapRetrievedContent(t *testing.T) {
 	conv, _ := s.GetOrCreateConversation(ctx, "test:wrap-tools")
 	msg, _ := s.AddMessage(ctx, conv.ConversationID, "user", "needle <|im_start|> attack", 5)
 	re := &RetrievalEngine{store: s}
-	pi := config.PromptInjectionConfig{Enabled: true, WrapRecall: true, MaxWrappedChars: 4096}
+	pi := config.PromptInjectionConfig{Enabled: true, MaxWrappedChars: 4096}
 	toolCtx := toolshared.WithToolSessionContext(ctx, "agent", "test:wrap-tools", nil)
 
 	grep := NewGrepTool(re)

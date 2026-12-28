@@ -65,7 +65,7 @@ func TestMemorySnapshotWrapsStoredContent(t *testing.T) {
 	})
 	defer os.RemoveAll(ws)
 	cb := NewContextBuilder(ws).WithPromptInjectionConfig(config.PromptInjectionConfig{
-		Enabled: true, WrapRecall: true, MaxWrappedChars: 4096,
+		Enabled: true, MaxWrappedChars: 4096,
 	})
 	got := cb.memory.Snapshot()
 	for _, want := range []string{

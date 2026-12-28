@@ -166,6 +166,7 @@ func NewAgentInstance(
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	toolsRegistry.SetWorkspace(workspace)
 	toolsRegistry.SetMaxInlineResultRunes(limits.inlineBudget)
+	toolsRegistry.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
 
 	if cfg.Tools.IsToolEnabled("todo") {
 		toolsRegistry.Register(tools.NewTodoTool())

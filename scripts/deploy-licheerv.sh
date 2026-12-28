@@ -402,16 +402,35 @@ else
 	die "wget or curl required on the board"
 fi
 
+proc_is_container() {
+	p=$1
+	self_ns=$(readlink /proc/self/ns/pid 2>/dev/null) || self_ns=""
+	if [ -n "$self_ns" ]; then
+		ns=$(readlink "/proc/$p/ns/pid" 2>/dev/null) || return 0
+		[ "$ns" = "$self_ns" ] || return 0
+	fi
+	case "$(cat "/proc/$p/cgroup" 2>/dev/null)" in
+	*docker* | *containerd* | *kubepods* | *libpod* | *lxc*) return 0 ;;
+	esac
+	return 1
+}
+
 proc_list() {
 	for e in /proc/[0-9]*/exe; do
 		t=$(readlink "$e" 2>/dev/null) || continue
 		case "$t" in
 		"$BIN_DIR"/* | */picoclaw | */picoclaw-launcher | */picoclaw\ \(deleted\) | */picoclaw-launcher\ \(deleted\))
-			p=${e#/proc/}
-			p=${p%/exe}
-			echo "$p $t"
+			;;
+		*)
+			continue
 			;;
 		esac
+		p=${e#/proc/}
+		p=${p%/exe}
+		if proc_is_container "$p"; then
+			continue
+		fi
+		echo "$p $t"
 	done
 }
 
@@ -450,7 +469,7 @@ stop_all() {
 		echo "$left"
 		die "instances still running after stop"
 	fi
-	note "no picoclaw process running"
+	note "no host picoclaw process running (containerized instances are left untouched)"
 }
 
 ensure_layout() {

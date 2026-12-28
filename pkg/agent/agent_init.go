@@ -196,8 +196,7 @@ func registerSharedTools(
 		if _, legacy := al.contextManager.(*legacyContextManager); legacy &&
 			!cfg.EphemeralSessions && cfg.Tools.IsToolEnabled("session_search") {
 			search, history := recalltools.NewSessionTools(
-				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility,
-				cfg.Tools.PromptInjection)
+				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
 			agent.Tools.Register(search)
 			agent.Tools.Register(history)
 		}
@@ -223,7 +222,6 @@ func registerSharedTools(
 			if err != nil {
 				logger.ErrorCF("agent", "Failed to create web fetch tool", map[string]any{"error": err.Error()})
 			} else {
-				fetchTool.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
 				agent.Tools.Register(fetchTool)
 			}
 		}
@@ -417,7 +415,7 @@ func registerSharedTools(
 		}
 
 		// A2A tools exist only when remote agents are configured (a2a_agents).
-		for _, tool := range integrationtools.NewA2ATools(cfg.A2AAgents, cfg.Tools.PromptInjection) {
+		for _, tool := range integrationtools.NewA2ATools(cfg.A2AAgents) {
 			agent.Tools.Register(tool)
 		}
 

@@ -476,6 +476,16 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 			_ = al.bus.PublishOutbound(outCtx, outboundMessageForTurn(ts, result.ForUser))
 		}
 
+		if result.UntrustedSource != "" {
+			if al.cfg.Tools.PromptInjection.Enabled && result.ForLLM != "" {
+				result.ForLLM = security.WrapExternalContent(result.ForLLM, security.WrapOptions{
+					Enabled:  true,
+					Source:   result.UntrustedSource,
+					MaxChars: al.cfg.Tools.PromptInjection.MaxWrappedChars,
+				})
+			}
+			result.UntrustedSource = ""
+		}
 		content := result.ContentForLLM()
 		if content == "" {
 			return
@@ -952,7 +962,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	if !hookResult.ResponseHandled {
 		exec.allResponsesHandled = false
 	}
-	hookResult.ForLLM = wrapHookContext(al.GetConfig(), hookResult.ForLLM, security.SourceHook, toolName)
+	hookResult.ForLLM = wrapHookContext(al.GetConfig(), hookResult.ForLLM, security.SourceHook)
 
 	// A hook-respond result bypasses tool execution, so apply the
 	// large-result spill here too (no-op for already-bounded results).
@@ -1039,7 +1049,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 					toolResult = toolResp.Result
 					if toolResult.ForLLM != originalForLLM {
 						toolResult.ForLLM = wrapHookContext(
-							al.GetConfig(), toolResult.ForLLM, security.SourceHook, toolName,
+							al.GetConfig(), toolResult.ForLLM, security.SourceHook,
 						)
 					}
 				}

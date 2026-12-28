@@ -105,19 +105,11 @@ func (cb *ContextBuilder) wrapSummary(summary string) string {
 		return summary
 	}
 	pi := cb.promptInjection
-	wrapped, hits := security.WrapConfiguredExternalContent(summary, security.WrapPolicy{
-		Enabled:          pi.Enabled && pi.WrapRecall,
-		Source:           security.SourceSummary,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	return security.WrapExternalContent(summary, security.WrapOptions{
+		Enabled:  pi.Enabled,
+		Source:   security.SourceSummary,
+		MaxChars: pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in context summary", map[string]any{
-			"source": "summary", "patterns": hits,
-		})
-	}
-	return wrapped
 }
 
 // WithBootstrapLimits overrides the per-file and total character caps applied

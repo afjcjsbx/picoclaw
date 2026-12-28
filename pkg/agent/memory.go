@@ -138,19 +138,11 @@ func (ms *MemoryStore) Snapshot() string {
 		return ""
 	}
 	pi := ms.promptInjection
-	wrapped, hits := security.WrapConfiguredExternalContent(raw, security.WrapPolicy{
-		Enabled:          pi.Enabled && pi.WrapRecall,
-		Source:           security.SourceMemory,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	return security.WrapExternalContent(raw, security.WrapOptions{
+		Enabled:  pi.Enabled,
+		Source:   security.SourceMemory,
+		MaxChars: pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in memory content", map[string]any{
-			"source": "memory", "patterns": hits,
-		})
-	}
-	return wrapped
 }
 
 // fitMemory bounds text to limit characters without touching the file it came

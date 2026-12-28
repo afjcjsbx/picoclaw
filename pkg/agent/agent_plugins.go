@@ -169,12 +169,6 @@ func (al *AgentLoop) publishPlugin(
 		}
 		registeredMCP := false
 		mcpTools := map[string]*plugins.PluginTool{}
-		hookTools := map[string]bool{}
-		for _, hook := range capabilities.Hooks {
-			if hook.MCP != nil {
-				hookTools[hook.MCP.Server+"\x00"+hook.MCP.Tool] = true
-			}
-		}
 		for _, tool := range capabilities.Tools {
 			// Agent mcpServers declarations use the installation-qualified server.
 			if !agent.AllowsMCPServer(capabilities.ID + ":" + tool.Server) {
@@ -182,18 +176,14 @@ func (al *AgentLoop) publishPlugin(
 			}
 			hidden := pluginToolDeferred(cfg.Tools.MCP.Discovery, tool.Deferred)
 			agentTool := tool.ForAgent(agent.Workspace, cfg.Tools.MCP.GetMaxInlineTextChars(), al.runtimeEvents)
-			agentTool.SetPromptInjectionConfig(cfg.Tools.PromptInjection)
+			agentTool.SetMarkUntrustedArtifacts(cfg.Tools.PromptInjection.Enabled)
 			if register(agentTool, hidden) {
 				registeredMCP = true
 				key := tool.Server + "\x00" + tool.RemoteName()
-				if hookTools[key] {
-					// Hook actions parse the raw MCP result (JSON decisions,
-					// recall payloads, approvals); inject context through
-					// wrapHookContext only when a hook hands it to the model.
-					mcpTools[key] = tool.ForAgent(
-						agent.Workspace, cfg.Tools.MCP.GetMaxInlineTextChars(), al.runtimeEvents,
-					)
-				}
+				// Hooks call the same tool directly, so they parse the raw MCP
+				// result; published calls are wrapped by the tool registry's
+				// result normalization before reaching the model.
+				mcpTools[key] = agentTool
 			}
 		}
 		mcpToolsByAgent[id] = mcpTools

@@ -8,10 +8,8 @@ import (
 	"strings"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
-	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
-	"github.com/afjcjsbx/picoclaw/pkg/identity"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/routing"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
@@ -81,12 +79,13 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 			ChatID:   chatID,
 			ChatType: "direct",
 			SenderID: senderID,
+			Trusted:  true,
 		},
 		Content:    content,
 		SessionKey: sessionKey,
 	}
 
-	response, outcome, err := al.processMessageWithOutcomeAndTrust(ctx, msg, true)
+	response, outcome, err := al.processMessageWithOutcome(ctx, msg)
 	if err == nil && outcome.ranLLM {
 		al.afterGoalTurn(outcome, response)
 	}
@@ -169,14 +168,6 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 func (al *AgentLoop) processMessageWithOutcome(
 	ctx context.Context,
 	msg bus.InboundMessage,
-) (string, agentTurnOutcome, error) {
-	return al.processMessageWithOutcomeAndTrust(ctx, msg, false)
-}
-
-func (al *AgentLoop) processMessageWithOutcomeAndTrust(
-	ctx context.Context,
-	msg bus.InboundMessage,
-	trustedInternal bool,
 ) (string, agentTurnOutcome, error) {
 	msg = al.prepareInboundMessageForAgent(ctx, msg)
 	msg.SessionKey = effectiveSessionKey(msg)
@@ -273,12 +264,6 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 			})
 	}
 
-	if !trustedInternal {
-		if content, wrapped := al.secureInboundContent(msg); wrapped {
-			opts.Dispatch.UserMessage = content
-		}
-	}
-
 	if notice, exceeded := al.tokenBudgetBlockedNotice(
 		opts.Dispatch.SessionKey,
 		opts.Dispatch.Channel(),
@@ -298,6 +283,10 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
 		}
 		return notice, agentTurnOutcome{}, nil
+	}
+
+	if !msg.Context.Trusted {
+		opts.Dispatch.UserMessage = al.secureInboundContent(msg)
 	}
 
 	response, status, err := al.runAgentLoopWithStatus(ctx, agent, opts)
@@ -320,80 +309,20 @@ func (al *AgentLoop) processMessageWithOutcomeAndTrust(
 	return response, outcome, nil
 }
 
-func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) (string, bool) {
+func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) string {
 	cfg := al.GetConfig()
 	if cfg == nil {
-		return msg.Content, false
+		return msg.Content
 	}
 	pi := cfg.Tools.PromptInjection
-	enabled := pi.Enabled && pi.WrapUntrustedChannels && !isTrustedDirectSender(cfg, msg)
-	if !enabled {
-		return msg.Content, false
+	if !pi.Enabled || msg.Context.Trusted {
+		return msg.Content
 	}
-	content, hits := security.WrapConfiguredExternalContent(msg.Content, security.WrapPolicy{
-		Enabled:          true,
-		Source:           security.SourceChannelMessage,
-		Sender:           msg.SenderID,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	return security.WrapExternalContent(msg.Content, security.WrapOptions{
+		Enabled:  true,
+		Source:   security.SourceChannelMessage,
+		MaxChars: pi.MaxWrappedChars,
 	})
-	if len(hits) > 0 {
-		logger.WarnCF(
-			"security",
-			"suspicious pattern in inbound channel message",
-			map[string]any{"source": msg.Channel, "patterns": hits},
-		)
-	}
-	return content, true
-}
-
-// isTrustedDirectSender mirrors the channel allow-list policy for direct messages.
-// Group/channel messages and unknown direct senders remain untrusted.
-func isTrustedDirectSender(cfg *config.Config, msg bus.InboundMessage) bool {
-	channelName := msg.Channel
-	if channelName == "" {
-		channelName = msg.Context.Channel
-	}
-	senderID := msg.SenderID
-	if senderID == "" {
-		senderID = msg.Context.SenderID
-	}
-	if constants.IsInternalChannel(channelName) {
-		return true
-	}
-	// The A2A channel authenticates remote peers with bearer tokens, not with
-	// allow_from; its inbound messages always remain untrusted external content.
-	if strings.EqualFold(channelName, config.ChannelA2A) {
-		return false
-	}
-	if cfg == nil || msg.Context.ChatType != "direct" || channelName == "" || senderID == "" {
-		return false
-	}
-	channel := cfg.Channels[channelName]
-	if channel == nil {
-		return false
-	}
-	if len(channel.AllowFrom) == 0 {
-		return true
-	}
-
-	sender := msg.Sender
-	if sender.Platform == "" {
-		sender.Platform = channelName
-	}
-	if sender.PlatformID == "" {
-		sender.PlatformID = senderID
-	}
-	if platform, id, ok := identity.ParseCanonicalID(senderID); ok && strings.EqualFold(platform, channelName) {
-		if sender.CanonicalID == "" {
-			sender.CanonicalID = identity.BuildCanonicalID(platform, id)
-		}
-		if sender.PlatformID == senderID {
-			sender.PlatformID = id
-		}
-	}
-	return identity.MatchAllowList(sender, channel.AllowFrom)
 }
 
 func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {

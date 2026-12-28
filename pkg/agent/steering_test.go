@@ -975,7 +975,7 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 			},
 		},
 		Tools: config.ToolsConfig{PromptInjection: config.PromptInjectionConfig{
-			Enabled: true, WrapUntrustedChannels: true, MaxWrappedChars: 4096,
+			Enabled: true, MaxWrappedChars: 4096,
 		}},
 	}
 

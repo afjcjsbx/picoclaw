@@ -224,7 +224,7 @@ func (t *HistoryTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	if a.summary && strings.TrimSpace(meta.Summary) != "" {
 		summary = "summary: " + flatten(clip(meta.Summary, summaryRunes))
 	}
-	return t.st.done(t.render(ctx, se, a, r, summary))
+	return done(t.render(ctx, se, a, r, summary))
 }
 
 // entry is one rendered message or activity row. row is the 0-based position

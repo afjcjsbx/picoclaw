@@ -891,7 +891,7 @@ func TestPluginMCPHookBoundsInjectedContext(t *testing.T) {
 	defer cleanup()
 	defer al.Close()
 	cfg.Tools.PromptInjection = config.PromptInjectionConfig{
-		Enabled: true, WrapHookContext: true, WrapMCPResults: true, MaxWrappedChars: 65536,
+		Enabled: true, MaxWrappedChars: 65536,
 	}
 	root := agentPluginFixture(t, cfg, "")
 	if err := os.MkdirAll(filepath.Join(root, "com.afjcjsbx.picoclaw"), 0o700); err != nil {

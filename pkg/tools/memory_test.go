@@ -80,7 +80,7 @@ func TestMemoryToolWrapsOverLimitEntries(t *testing.T) {
 	ws := t.TempDir()
 	tool := NewMemoryTool(ws, 40, 40)
 	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{
-		Enabled: true, WrapRecall: true, MaxWrappedChars: 4096,
+		Enabled: true, MaxWrappedChars: 4096,
 	})
 	if res := tool.Execute(context.Background(), map[string]any{
 		"action": "add", "target": "memory", "content": "entry fact",

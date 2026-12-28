@@ -12,7 +12,6 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
-	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
@@ -59,22 +58,14 @@ func (t *MemoryTool) wrapStoredResult(result *toolshared.ToolResult) *toolshared
 		return result
 	}
 	pi := t.promptInjection
-	if !pi.Enabled || !pi.WrapRecall {
+	if !pi.Enabled {
 		return result
 	}
-	wrapped, hits := security.WrapConfiguredExternalContent(result.ForLLM, security.WrapPolicy{
-		Enabled:          true,
-		Source:           security.SourceMemory,
-		IncludeWarning:   true,
-		MaxChars:         pi.MaxWrappedChars,
-		DetectSuspicious: pi.LogSuspicious,
+	result.ForLLM = security.WrapExternalContent(result.ForLLM, security.WrapOptions{
+		Enabled:  true,
+		Source:   security.SourceMemory,
+		MaxChars: pi.MaxWrappedChars,
 	})
-	result.ForLLM = wrapped
-	if len(hits) > 0 {
-		logger.WarnCF("security", "suspicious pattern in memory tool content", map[string]any{
-			"source": "memory", "patterns": hits,
-		})
-	}
 	return result
 }
 

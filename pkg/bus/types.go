@@ -29,6 +29,11 @@ type InboundContext struct {
 	SenderID  string `json:"sender_id"`
 	MessageID string `json:"message_id,omitempty"`
 
+	// Trusted marks a message whose sender was verified by the ingress
+	// channel as a trusted direct sender (or an internal caller). Untrusted
+	// content is wrapped before it reaches the model.
+	Trusted bool `json:"trusted,omitempty"`
+
 	Mentioned bool `json:"mentioned,omitempty"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`

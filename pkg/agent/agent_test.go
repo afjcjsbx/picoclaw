@@ -2862,6 +2862,7 @@ func testInboundMessage(msg bus.InboundMessage) bus.InboundMessage {
 			ChatType:  "direct",
 			SenderID:  msg.SenderID,
 			MessageID: msg.MessageID,
+			Trusted:   true,
 		}
 	}
 	return bus.NormalizeInboundMessage(msg)

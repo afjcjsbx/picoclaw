@@ -427,14 +427,7 @@
     "allow_write_paths": null,
     "prompt_injection": {
       "enabled": true,
-      "wrap_web": true,
-      "wrap_untrusted_channels": true,
-      "wrap_mcp_results": true,
-      "wrap_hook_context": true,
-      "wrap_a2a": true,
-      "wrap_recall": true,
-      "log_suspicious": true,
-      "max_wrapped_chars": 65536
+      "max_wrapped_chars": 16384
     },
     "web": {
       "enabled": true,

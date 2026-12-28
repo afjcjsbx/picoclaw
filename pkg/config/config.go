@@ -2271,15 +2271,8 @@ type ToolsConfig struct {
 }
 
 type PromptInjectionConfig struct {
-	Enabled               bool `json:"enabled"                 env:"PICOCLAW_TOOLS_PROMPT_INJECTION_ENABLED"`
-	WrapWeb               bool `json:"wrap_web"                env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_WEB"`
-	WrapUntrustedChannels bool `json:"wrap_untrusted_channels" env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_UNTRUSTED_CHANNELS"`
-	WrapMCPResults        bool `json:"wrap_mcp_results"        env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_MCP_RESULTS"`
-	WrapHookContext       bool `json:"wrap_hook_context"       env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_HOOK_CONTEXT"`
-	WrapA2A               bool `json:"wrap_a2a"                env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_A2A"`
-	WrapRecall            bool `json:"wrap_recall"             env:"PICOCLAW_TOOLS_PROMPT_INJECTION_WRAP_RECALL"`
-	LogSuspicious         bool `json:"log_suspicious"          env:"PICOCLAW_TOOLS_PROMPT_INJECTION_LOG_SUSPICIOUS"`
-	MaxWrappedChars       int  `json:"max_wrapped_chars"       env:"PICOCLAW_TOOLS_PROMPT_INJECTION_MAX_WRAPPED_CHARS"`
+	Enabled         bool `json:"enabled"           env:"PICOCLAW_TOOLS_PROMPT_INJECTION_ENABLED"`
+	MaxWrappedChars int  `json:"max_wrapped_chars" env:"PICOCLAW_TOOLS_PROMPT_INJECTION_MAX_WRAPPED_CHARS"`
 }
 
 // IsFilterSensitiveDataEnabled returns true if sensitive data filtering is enabled

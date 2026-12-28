@@ -397,10 +397,10 @@ func TestMCPTool_WrapsExternalText(t *testing.T) {
 		},
 	}
 	tool := NewMCPTool(manager, "remote", &mcp.Tool{Name: "read"})
-	tool.SetPromptInjectionConfig(
-		config.PromptInjectionConfig{Enabled: true, WrapMCPResults: true, MaxWrappedChars: 128},
-	)
-	got := tool.Execute(context.Background(), nil)
+	reg := tools.NewToolRegistry()
+	reg.SetPromptInjectionConfig(config.PromptInjectionConfig{Enabled: true, MaxWrappedChars: 128})
+	reg.Register(tool)
+	got := reg.Execute(context.Background(), tool.Name(), nil)
 	if !strings.Contains(got.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") ||
 		!strings.Contains(got.ForLLM, "external result") {
 		t.Fatalf("MCP result was not wrapped: %q", got.ForLLM)
@@ -422,10 +422,12 @@ func TestMCPTool_WrapsExternalErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tool := NewMCPTool(&MockMCPManager{callToolFunc: tc.call}, "remote", &mcp.Tool{Name: "read"})
-			tool.SetPromptInjectionConfig(config.PromptInjectionConfig{
-				Enabled: true, WrapMCPResults: true, MaxWrappedChars: 128,
+			reg := tools.NewToolRegistry()
+			reg.SetPromptInjectionConfig(config.PromptInjectionConfig{
+				Enabled: true, MaxWrappedChars: 128,
 			})
-			result := tool.Execute(context.Background(), nil)
+			reg.Register(tool)
+			result := reg.Execute(context.Background(), tool.Name(), nil)
 			if !result.IsError ||
 				!strings.Contains(result.ForLLM, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") ||
 				!strings.Contains(result.ForLLM, "[REMOVED_SPECIAL_TOKEN]") ||
@@ -914,7 +916,7 @@ func TestMCPTool_Execute_ProtectedLargeTextArtifact(t *testing.T) {
 	tool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
 	tool.SetWorkspace(workspace)
 	tool.SetMaxInlineTextRunes(32)
-	tool.SetPromptInjectionConfig(config.PromptInjectionConfig{Enabled: true, WrapMCPResults: true})
+	tool.SetMarkUntrustedArtifacts(true)
 	result := tool.Execute(context.Background(), nil)
 	if len(result.ArtifactTags) != 1 {
 		t.Fatalf("expected one artifact, got %+v", result)
