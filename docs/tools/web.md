@@ -250,9 +250,16 @@ web:
 
 ## Additional Web Settings
 
-| Config                   | Type     | Default | Description                                                    |
-|--------------------------|----------|---------|----------------------------------------------------------------|
-| `private_host_whitelist` | string[] | `[]`    | Private/internal hosts allowed for web fetching                |
+| Config                   | Type     | Default | Description                                                              |
+|--------------------------|----------|---------|--------------------------------------------------------------------------|
+| `private_host_whitelist` | string[] | `[]`    | Private/internal hosts allowed by `web_fetch`; does not cover `exec`     |
+
+### Private-host filtering and `exec`
+
+`web_fetch` resolves every target host and refuses loopback, private, link-local, CGNAT and cloud metadata addresses unless the host matches `private_host_whitelist`. This filter belongs to `web_fetch`'s HTTP client only.
+
+It does **not** cover `exec` (or other subprocesses). A command such as `exec`
+`curl http://127.0.0.1:8081/` runs outside `web_fetch`, and exec's static command guards are not a network boundary. To block child-process access to loopback, the LAN and cloud metadata endpoints, enable subprocess isolation with `isolation.block_network: true` (see [Subprocess Isolation](../security/isolation.md#network-isolation)), or deny specific commands with `tools.exec.command_rules`.
 
 ## `web_search` Tool Parameters
 
