@@ -77,7 +77,8 @@ func New(bc *config.Channel, cfg *config.A2ASettings, b *bus.MessageBus) (*Chann
 	c := &Channel{
 		// Access control is the bearer token, not allow_from.
 		BaseChannel: channels.NewBaseChannel("a2a", cfg, b, []string{"*"},
-			channels.WithReasoningChannelID(bc.ReasoningChannelID)),
+			channels.WithReasoningChannelID(bc.ReasoningChannelID),
+			channels.WithUntrustedDirectMessages()),
 		cfg:     cfg,
 		addr:    net.JoinHostPort(host, fmt.Sprint(port)),
 		timeout: time.Duration(orDefault(cfg.TaskTimeoutSeconds, int(defaultTaskTimeout/time.Second))) * time.Second,
