@@ -71,13 +71,17 @@ func (p *Pipeline) Finalize(
 		}
 	}
 
-	var preparedContextUsage *bus.ContextUsage
+	var (
+		contextUsage      *bus.ContextUsage
+		contextUsageKnown bool
+	)
 	if !ts.opts.NoHistory && ts.opts.EnableSummary {
 		if _, ok := al.contextManager.(CompactionPreparer); ok {
 			// Prepare the next summary off the live session and return
 			// immediately; it is spliced when a later threshold needs it.
-			preparedContextUsage, _ = al.currentContextUsage(ts.agent, ts.sessionKey)
-			p.prepareCompactionAtTurnEndWithUsage(ts, preparedContextUsage)
+			contextUsage, _ = al.currentContextUsage(ts.agent, ts.sessionKey)
+			contextUsageKnown = true
+			p.prepareCompactionAtTurnEndWithUsage(ts, contextUsage)
 		} else {
 			// Post-turn compaction reshapes the shared session for later turns, so
 			// it sizes to the agent's own window, not to whichever model (a light
@@ -94,8 +98,7 @@ func (p *Pipeline) Finalize(
 		forgetSeenReads(ts.agent, ts.sessionKey)
 	}
 
-	contextUsage := preparedContextUsage
-	if contextUsage == nil {
+	if !contextUsageKnown {
 		contextUsage, _ = al.currentContextUsage(ts.agent, ts.sessionKey)
 	}
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)

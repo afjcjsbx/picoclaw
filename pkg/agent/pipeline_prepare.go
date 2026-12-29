@@ -91,8 +91,7 @@ func (p *Pipeline) prepareCompactionAtTurnEnd(ts *turnState) {
 	if !p.preparedCompactionEnabled(ts) {
 		return
 	}
-	history, summary := readSessionContext(ts.agent, ts.sessionKey)
-	usage := contextUsageFromMessages(ts.agent, history, summary)
+	usage, _ := p.al.currentContextUsage(ts.agent, ts.sessionKey)
 	p.prepareCompactionAtTurnEndWithUsage(ts, usage)
 }
 
