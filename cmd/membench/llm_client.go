@@ -19,6 +19,7 @@ type LLMClient struct {
 	APIKey     string
 	NoThinking bool // send chat_template_kwargs to disable thinking (llama.cpp specific)
 	MaxRetries int  // max retry attempts for transient errors (0 = no retry)
+	Headers    map[string]string
 	Client     *http.Client
 }
 
@@ -27,9 +28,11 @@ type LLMClientOptions struct {
 	BaseURL    string
 	Model      string
 	APIKey     string
+	Provider   string // provider protocol for the agent loop (default openai)
 	Timeout    time.Duration
 	NoThinking bool
 	MaxRetries int // max retry attempts (default 3)
+	Headers    map[string]string
 }
 
 // NewLLMClient creates a client for an OpenAI-compatible chat completion API.
@@ -41,15 +44,30 @@ func NewLLMClient(opts LLMClientOptions) *LLMClient {
 	if maxRetries < 0 {
 		maxRetries = 3
 	}
+	headers := make(map[string]string, len(opts.Headers))
+	for k, v := range opts.Headers {
+		headers[k] = v
+	}
 	return &LLMClient{
 		BaseURL:    strings.TrimRight(opts.BaseURL, "/"),
 		Model:      opts.Model,
 		APIKey:     opts.APIKey,
 		NoThinking: opts.NoThinking,
 		MaxRetries: maxRetries,
+		Headers:    headers,
 		Client: &http.Client{
 			Timeout: opts.Timeout,
 		},
+	}
+}
+
+func (c *LLMClient) applyHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
 	}
 }
 
@@ -77,13 +95,32 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// Complete sends a chat completion request and returns the assistant's reply.
+// Complete sends a chat completion request with the legacy defaults (512 max
+// tokens, temperature 0.1) and returns the assistant's reply.
 func (c *LLMClient) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	return c.CompleteWithOptions(ctx, systemPrompt, userPrompt, 512, 0.1)
+}
+
+// CompleteWithOptions sends a chat completion request with an explicit output
+// budget and sampling temperature. It is used by the evaluation judge.
+func (c *LLMClient) CompleteWithOptions(
+	ctx context.Context,
+	systemPrompt, userPrompt string,
+	maxTokens int,
+	temperature float64,
+) (string, error) {
+	if maxTokens <= 0 {
+		maxTokens = 512
+	}
 	sysContent := systemPrompt
-	if c.NoThinking && sysContent != "" {
+	if c.NoThinking {
 		// Prepend /no_think tag — works with Ollama /v1 endpoint and
 		// Qwen chat templates where the JSON think field is ignored.
-		sysContent = "/no_think\n" + sysContent
+		if sysContent == "" {
+			sysContent = "/no_think"
+		} else {
+			sysContent = "/no_think\n" + sysContent
+		}
 	}
 	messages := []chatMessage{}
 	if sysContent != "" {
@@ -94,8 +131,8 @@ func (c *LLMClient) Complete(ctx context.Context, systemPrompt, userPrompt strin
 	body := chatRequest{
 		Model:       c.Model,
 		Messages:    messages,
-		Temperature: 0.1,
-		MaxTokens:   512,
+		Temperature: temperature,
+		MaxTokens:   maxTokens,
 	}
 	if c.NoThinking {
 		// llama.cpp: chat_template_kwargs
@@ -121,10 +158,7 @@ func (c *LLMClient) Complete(ctx context.Context, systemPrompt, userPrompt strin
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
+	c.applyHeaders(req)
 
 	var respBody []byte
 	var lastErr error
@@ -142,10 +176,7 @@ func (c *LLMClient) Complete(ctx context.Context, systemPrompt, userPrompt strin
 			if err != nil {
 				return "", fmt.Errorf("create request: %w", err)
 			}
-			req.Header.Set("Content-Type", "application/json")
-			if c.APIKey != "" {
-				req.Header.Set("Authorization", "Bearer "+c.APIKey)
-			}
+			c.applyHeaders(req)
 		}
 
 		var resp *http.Response

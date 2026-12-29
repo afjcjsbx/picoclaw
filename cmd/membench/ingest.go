@@ -3,83 +3,135 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
 
-	"github.com/afjcjsbx/picoclaw/pkg/seahorse"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 )
 
-// ConvMap stores the mapping from sampleID to seahorse ConversationID.
-type ConvMap map[string]int64
-
-// SeahorseIngestResult holds the results of ingesting into seahorse.
-type SeahorseIngestResult struct {
-	Engine  *seahorse.Engine
-	ConvMap ConvMap // sampleID → conversationID
+// benchmarkSessionKey is the explicit session key used inside each isolated
+// benchmark workspace. It is the canonical main-session key for the implicit
+// "main" agent, so the agent can resolve its owning scope metadata.
+func benchmarkSessionKey() string {
+	return session.BuildMainSessionKey("main")
 }
 
-// IngestSeahorse loads all LOCOMO samples into a seahorse Engine.
-// Returns the engine and a mapping from sampleID to conversationID for scoped retrieval.
-func IngestSeahorse(ctx context.Context, samples []LocomoSample, dbPath string) (*SeahorseIngestResult, error) {
-	noopFn := func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, string, error) {
-		return "", "", nil
+// conversationMessages converts dataset turns into the provider messages that
+// are written to the canonical JSONL session store. The agent loop's startup
+// bootstrap then reconciles them into Seahorse: roles and CreatedAt timestamps
+// are preserved, and Seahorse derives each Message.TokenCount through
+// tokenizer.EstimateMessageTokens (via the agent's provider-aware estimator).
+func conversationMessages(conv *Conversation) []providers.Message {
+	msgs := make([]providers.Message, 0, len(conv.Turns))
+	for _, t := range conv.Turns {
+		content := t.Text
+		if t.Speaker != "" {
+			content = t.Speaker + ": " + t.Text
+		}
+		if t.DateLabel != "" {
+			content = "[Session date: " + t.DateLabel + "]\n" + content
+		}
+		role := t.Role
+		if role == "" {
+			role = "user"
+		}
+		var createdAt *time.Time
+		if !t.CreatedAt.IsZero() {
+			c := t.CreatedAt
+			createdAt = &c
+		}
+		msgs = append(msgs, providers.Message{
+			Role:      role,
+			Content:   content,
+			CreatedAt: createdAt,
+		})
 	}
+	return msgs
+}
 
-	engine, err := seahorse.NewEngine(seahorse.Config{
-		DBPath: dbPath,
-	}, noopFn)
+// seedSessionHistory writes the conversation into <workspace>/sessions as the
+// canonical JSONL history. It also records the session scope metadata so the
+// agent loop resolves the default "main" agent for the explicit session key.
+func seedSessionHistory(workspace string, conv *Conversation) (string, error) {
+	if err := os.MkdirAll(filepath.Join(workspace, "sessions"), 0o755); err != nil {
+		return "", fmt.Errorf("create sessions dir: %w", err)
+	}
+	store, err := memory.NewJSONLStore(
+		filepath.Join(workspace, "sessions"),
+		memory.WithDurableWrites(false),
+	)
 	if err != nil {
-		return nil, fmt.Errorf("create seahorse engine: %w", err)
+		return "", fmt.Errorf("create session store: %w", err)
 	}
+	backend := session.NewJSONLBackend(store)
+	sessionKey := benchmarkSessionKey()
+	scope := &session.SessionScope{
+		Version: session.ScopeVersionV1,
+		AgentID: "main",
+		Channel: "cli",
+	}
+	backend.EnsureSessionMetadata(sessionKey, scope, nil)
+	if err := backend.SetHistory(context.Background(), sessionKey, conversationMessages(conv)); err != nil {
+		_ = store.Close()
+		return "", fmt.Errorf("seed session history: %w", err)
+	}
+	if err := backend.Save(context.Background(), sessionKey); err != nil {
+		_ = store.Close()
+		return "", fmt.Errorf("save seeded session: %w", err)
+	}
+	if err := backend.Close(); err != nil {
+		return "", fmt.Errorf("close seeded session store: %w", err)
+	}
+	return sessionKey, nil
+}
 
-	store := engine.GetRetrieval().Store()
-	convMap := make(ConvMap)
-
-	for si := range samples {
-		sample := &samples[si]
-		sessionKey := "locomo-" + sample.SampleID
-
-		// Check if conversation already exists (idempotent)
-		existing, _ := store.GetConversationBySessionKey(ctx, sessionKey)
-		if existing != nil {
-			convMap[sample.SampleID] = existing.ConversationID
-			log.Printf("Skipping existing sample %s: convID=%d", sample.SampleID, existing.ConversationID)
+// copyDir recursively copies src into dst. It is used to give every question
+// its own writable workspace (JSONL session + prepared Seahorse database) while
+// reusing the expensive compaction work done once per conversation.
+func copyDir(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		sp := filepath.Join(src, entry.Name())
+		dp := filepath.Join(dst, entry.Name())
+		if entry.IsDir() {
+			if err := copyDir(sp, dp); err != nil {
+				return err
+			}
 			continue
 		}
-
-		turns := GetTurns(sample)
-
-		// Convert turns to seahorse messages
-		msgs := make([]seahorse.Message, 0, len(turns))
-		for _, turn := range turns {
-			content := turn.Speaker + ": " + turn.Text
-			msgs = append(msgs, seahorse.Message{
-				Role:       "user",
-				Content:    content,
-				TokenCount: len(turn.Text) / 4,
-			})
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
 		}
-
-		// Ingest all turns for this sample
-		_, err := engine.Ingest(ctx, sessionKey, msgs)
-		if err != nil {
-			return nil, fmt.Errorf("ingest sample %s: %w", sample.SampleID, err)
+		if err := copyFile(sp, dp); err != nil {
+			return err
 		}
-
-		// Get the conversation ID for scoped retrieval
-		conv, err := store.GetConversationBySessionKey(ctx, sessionKey)
-		if err != nil {
-			return nil, fmt.Errorf("get conversation for %s: %w", sample.SampleID, err)
-		}
-		if conv == nil {
-			return nil, fmt.Errorf("conversation not found for %s after ingest", sample.SampleID)
-		}
-		convMap[sample.SampleID] = conv.ConversationID
-		log.Printf("Ingested sample %s: %d turns, convID=%d", sample.SampleID, len(turns), conv.ConversationID)
 	}
+	return nil
+}
 
-	log.Printf("Seahorse ingestion complete: %d samples, %d conversations", len(samples), len(convMap))
-	return &SeahorseIngestResult{
-		Engine:  engine,
-		ConvMap: convMap,
-	}, nil
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

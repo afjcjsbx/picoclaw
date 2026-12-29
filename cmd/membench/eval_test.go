@@ -1,182 +1,264 @@
 package main
 
 import (
+	"context"
 	"math"
+	"strings"
 	"testing"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
-func TestComputeModeAggAllCategories(t *testing.T) {
-	results := []EvalResult{
+func TestParseModes(t *testing.T) {
+	modes, err := parseModes("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 3 {
+		t.Fatalf("all modes = %v, want 3", modes)
+	}
+	modes, err = parseModes("seahorse,full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 2 || modes[0] != modeSeahorse || modes[1] != modeFull {
+		t.Fatalf("modes = %v", modes)
+	}
+	if _, err := parseModes("bogus"); err == nil {
+		t.Fatal("expected error for bogus mode")
+	}
+}
+
+func TestAggregateResultsAndSavings(t *testing.T) {
+	yes, no := true, false
+	hit := 0.5
+	fullResults := []EvalResult{
 		{
-			Mode:     "test",
+			Mode:     modeFull,
 			SampleID: "s1",
 			QAResults: []QAResult{
-				{Category: 1, TokenF1: 0.5, HitRate: 0.8},
-				{Category: 2, TokenF1: 0.3, HitRate: 0.6},
-				{Category: 3, TokenF1: 0.1, HitRate: 0.4},
-				{Category: 4, TokenF1: 0.7, HitRate: 0.9},
-				{Category: 5, TokenF1: 0.2, HitRate: 0.1},
+				{
+					Category: "1", Correct: &yes, TokenF1: 0.8, HitRate: &hit,
+					Tokens: QATokens{
+						Answer:      TokenUsage{Requests: 1, InputTokens: 1000, OutputTokens: 20},
+						FirstAnswer: TokenUsage{Requests: 1, InputTokens: 1000, OutputTokens: 20},
+					},
+				},
+				{
+					Category: "2", Correct: &no, TokenF1: 0.2, HitRate: &hit,
+					Tokens: QATokens{
+						Answer:      TokenUsage{Requests: 1, InputTokens: 1000, OutputTokens: 30},
+						FirstAnswer: TokenUsage{Requests: 1, InputTokens: 1000, OutputTokens: 30},
+					},
+				},
 			},
 		},
 	}
-	for i := range results {
-		results[i].Agg = aggregateMetrics(results[i].QAResults)
+	seaResults := []EvalResult{
+		{
+			Mode:       modeSeahorse,
+			SampleID:   "s1",
+			PrepTokens: TokenUsage{Requests: 2, InputTokens: 300, OutputTokens: 40},
+			QAResults: []QAResult{
+				{
+					Category: "1", Correct: &yes, TokenF1: 0.8, HitRate: &hit,
+					Tokens: QATokens{
+						Answer:      TokenUsage{Requests: 1, InputTokens: 200, OutputTokens: 20},
+						FirstAnswer: TokenUsage{Requests: 1, InputTokens: 200, OutputTokens: 20},
+						Summarizer:  TokenUsage{Requests: 1, InputTokens: 50, OutputTokens: 10},
+					},
+				},
+				{
+					Category: "2", Correct: &yes, TokenF1: 0.6, HitRate: &hit,
+					Tokens: QATokens{
+						Answer:      TokenUsage{Requests: 1, InputTokens: 300, OutputTokens: 30},
+						FirstAnswer: TokenUsage{Requests: 1, InputTokens: 300, OutputTokens: 30},
+					},
+				},
+			},
+		},
 	}
 
-	got := computeModeAgg(results)
+	aggs := aggregateResults(append(append([]EvalResult{}, fullResults...), seaResults...))
+	full := aggs[modeFull]
+	sea := aggs[modeSeahorse]
 
-	// Should have all 5 categories
-	for cat := 1; cat <= 5; cat++ {
-		cm, ok := got.ByCategory[cat]
-		if !ok {
-			t.Errorf("ByCategory missing category %d", cat)
-			continue
-		}
-		if cm.QuestionCount != 1 {
-			t.Errorf("ByCategory[%d].QuestionCount = %d, want 1", cat, cm.QuestionCount)
-		}
+	if full.AccuracyPct != 50 {
+		t.Errorf("full accuracy = %.2f, want 50", full.AccuracyPct)
+	}
+	if sea.AccuracyPct != 100 {
+		t.Errorf("seahorse accuracy = %.2f, want 100", sea.AccuracyPct)
+	}
+	if sea.TotalQuestions != 2 || sea.JudgedQuestions != 2 || sea.CorrectQuestions != 2 {
+		t.Errorf("sea counts = %+v", sea)
+	}
+	if sea.ContextTokens != 500 {
+		t.Errorf("sea context tokens = %d, want 500", sea.ContextTokens)
+	}
+	if sea.SummarizerContextTokens != 350 {
+		t.Errorf("sea summarizer tokens = %d, want 350", sea.SummarizerContextTokens)
+	}
+	if sea.TotalContextTokens != 850 {
+		t.Errorf("sea total tokens = %d, want 850", sea.TotalContextTokens)
+	}
+	wantSaved := (2000.0 - 500.0) / 2000.0 * 100
+	if sea.TokensSavedPct == nil || math.Abs(*sea.TokensSavedPct-wantSaved) > 1e-9 {
+		t.Errorf("sea tokens_saved_pct = %v, want %.2f", sea.TokensSavedPct, wantSaved)
+	}
+	if full.TokensSavedPct == nil || *full.TokensSavedPct != 0 {
+		t.Errorf("full tokens_saved_pct = %v, want 0", full.TokensSavedPct)
+	}
+	if sea.BaselineMode != modeFull {
+		t.Errorf("baseline = %q", sea.BaselineMode)
+	}
+	if len(sea.ByCategory) != 2 {
+		t.Errorf("categories = %v", sea.ByCategory)
+	}
+	cm := sea.ByCategory["1"]
+	if cm == nil || cm.CorrectCount != 1 || cm.JudgedCount != 1 || cm.QuestionCount != 1 {
+		t.Errorf("cat1 = %+v", cm)
+	}
+	if cm.HitRate == nil || *cm.HitRate != 0.5 {
+		t.Errorf("cat1 hit rate = %v", cm.HitRate)
 	}
 
-	// Verify specific F1 values per category
-	wantF1 := map[int]float64{1: 0.5, 2: 0.3, 3: 0.1, 4: 0.7, 5: 0.2}
-	for cat, want := range wantF1 {
-		if cm, ok := got.ByCategory[cat]; ok {
-			if math.Abs(cm.F1-want) > 1e-9 {
-				t.Errorf("ByCategory[%d].F1 = %.4f, want %.4f", cat, cm.F1, want)
-			}
-		}
+	// Without the full baseline savings stay nil.
+	onlySea := aggregateResults(seaResults)
+	if onlySea[modeSeahorse].TokensSavedPct != nil {
+		t.Errorf("expected nil savings without full baseline")
 	}
 }
 
-func TestComputeModeAgg(t *testing.T) {
-	// Two samples with different question counts:
-	//   sample-a: 2 questions, F1 = [0.4, 0.6] → avg 0.5
-	//   sample-b: 8 questions, F1 = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1] → avg 0.1
-	//
-	// Unweighted (PrintComparison bug): (0.5 + 0.1) / 2 = 0.3
-	// Weighted (correct):              (0.4+0.6 + 0.1*8) / 10 = 1.8 / 10 = 0.18
-	results := []EvalResult{
-		{
-			Mode:     "test",
-			SampleID: "sample-a",
-			QAResults: []QAResult{
-				{TokenF1: 0.4, HitRate: 0.5},
-				{TokenF1: 0.6, HitRate: 0.7},
-			},
-		},
-		{
-			Mode:     "test",
-			SampleID: "sample-b",
-			QAResults: []QAResult{
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-				{TokenF1: 0.1, HitRate: 0.2},
-			},
-		},
-	}
-	// Compute per-sample aggregates
-	for i := range results {
-		results[i].Agg = aggregateMetrics(results[i].QAResults)
-	}
+type fakeProvider struct {
+	resp *providers.LLMResponse
+}
 
-	got := computeModeAgg(results)
+func (f *fakeProvider) Chat(
+	_ context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	return f.resp, nil
+}
 
-	// Weighted: (0.4+0.6+0.1*8) / 10 = 1.8/10 = 0.18
-	wantF1 := 0.18
-	if math.Abs(got.OverallF1-wantF1) > 1e-9 {
-		t.Errorf("OverallF1 = %.6f, want %.6f (weighted average)", got.OverallF1, wantF1)
+func (f *fakeProvider) GetDefaultModel() string { return "fake-model" }
+
+func TestCountingProviderSplitsAnswerAndSummarizer(t *testing.T) {
+	fake := &fakeProvider{resp: &providers.LLMResponse{
+		Content: "ok",
+		Usage:   &providers.UsageInfo{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110},
+	}}
+	cp := newCountingProvider(fake, true)
+
+	// Answer call: system + user, even without tools.
+	if _, err := cp.Chat(context.Background(), []providers.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "hello"},
+	}, nil, "m", nil); err != nil {
+		t.Fatal(err)
 	}
-
-	// Weighted: (0.5+0.7+0.2*8) / 10 = 2.8/10 = 0.28
-	wantRecall := 0.28
-	if math.Abs(got.OverallHitRate-wantRecall) > 1e-9 {
-		t.Errorf("OverallHitRate = %.6f, want %.6f (weighted average)", got.OverallHitRate, wantRecall)
+	// Summarizer call: single user message, no tools.
+	if _, err := cp.Chat(context.Background(), []providers.Message{
+		{Role: "user", Content: "summarize this"},
+	}, nil, "m", nil); err != nil {
+		t.Fatal(err)
 	}
-
-	if got.TotalQuestions != 10 {
-		t.Errorf("TotalQuestions = %d, want 10", got.TotalQuestions)
+	snap := cp.snapshot()
+	if snap.answer.Requests != 1 || snap.answer.InputTokens != 100 || snap.answer.OutputTokens != 10 {
+		t.Errorf("answer usage = %+v", snap.answer)
+	}
+	if snap.firstAnswer.Requests != 1 || snap.firstAnswer.InputTokens != 100 {
+		t.Errorf("first answer usage = %+v", snap.firstAnswer)
+	}
+	if snap.summarizer.Requests != 1 || snap.summarizer.InputTokens != 100 || snap.summarizer.OutputTokens != 10 {
+		t.Errorf("summarizer usage = %+v", snap.summarizer)
+	}
+	if !strings.Contains(snap.promptText, "sys") || !strings.Contains(snap.promptText, "hello") {
+		t.Errorf("prompt text = %q", snap.promptText)
 	}
 }
 
-func TestAggregateMetricsSentinel(t *testing.T) {
-	qa := []QAResult{
-		{Category: 1, TokenF1: 0.8, HitRate: 0.5},
-		{Category: 1, TokenF1: -1.0, HitRate: 0.3},
-		{Category: 1, TokenF1: 0.4, HitRate: 0.7},
+func TestCountingProviderFallsBackToEstimator(t *testing.T) {
+	fake := &fakeProvider{resp: &providers.LLMResponse{Content: "answer text"}}
+	cp := newCountingProvider(fake, false)
+	if _, err := cp.Chat(context.Background(), []providers.Message{
+		{Role: "system", Content: "system prompt"},
+		{Role: "user", Content: "some question"},
+	}, nil, "m", nil); err != nil {
+		t.Fatal(err)
 	}
-	agg := aggregateMetrics(qa)
-
-	if agg.ValidF1Count != 2 {
-		t.Errorf("ValidF1Count = %d, want 2", agg.ValidF1Count)
+	snap := cp.snapshot()
+	if snap.answer.Requests != 1 || snap.answer.MissingUsage != 1 {
+		t.Errorf("answer = %+v, want missing usage fallback", snap.answer)
 	}
-	if agg.TotalQuestions != 3 {
-		t.Errorf("TotalQuestions = %d, want 3", agg.TotalQuestions)
-	}
-	wantF1 := (0.8 + 0.4) / 2.0
-	if math.Abs(agg.OverallF1-wantF1) > 1e-9 {
-		t.Errorf("OverallF1 = %.6f, want %.6f", agg.OverallF1, wantF1)
-	}
-	wantHR := (0.5 + 0.3 + 0.7) / 3.0
-	if math.Abs(agg.OverallHitRate-wantHR) > 1e-9 {
-		t.Errorf("OverallHitRate = %.6f, want %.6f", agg.OverallHitRate, wantHR)
+	if snap.answer.InputTokens == 0 || snap.answer.OutputTokens == 0 {
+		t.Errorf("answer token estimates = %+v, want > 0", snap.answer)
 	}
 }
 
-func TestAggregateMetricsAllSentinel(t *testing.T) {
-	qa := []QAResult{
-		{Category: 1, TokenF1: -1.0, HitRate: 0.5},
-		{Category: 1, TokenF1: -1.0, HitRate: 0.3},
-	}
-	agg := aggregateMetrics(qa)
+func TestOpenCodeGoJudgeOptions(t *testing.T) {
+	oldModel, oldProvider, oldBase, oldKey := flagModel, flagProvider, flagAPIBase, flagAPIKey
+	oldJudgeModel, oldJudgeBase, oldJudgeKey := flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey
+	oldTimeout, oldRetries := flagTimeout, flagRetries
+	t.Cleanup(func() {
+		flagModel, flagProvider, flagAPIBase, flagAPIKey = oldModel, oldProvider, oldBase, oldKey
+		flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey = oldJudgeModel, oldJudgeBase, oldJudgeKey
+		flagTimeout, flagRetries = oldTimeout, oldRetries
+	})
+	flagModel = "glm-5.3-flash"
+	flagProvider = "opencode-go"
+	flagAPIBase = "https://opencode.ai/inference/go"
+	flagAPIKey = "k"
+	flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey = "", "", ""
+	flagTimeout, flagRetries = 120, 3
 
-	if agg.ValidF1Count != 0 {
-		t.Errorf("ValidF1Count = %d, want 0", agg.ValidF1Count)
+	opts, err := buildLLMOptions()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if agg.OverallF1 != 0 {
-		t.Errorf("OverallF1 = %.6f, want 0", agg.OverallF1)
+	if opts.Provider != "opencode-go" || opts.BaseURL != "https://opencode.ai/inference/go" {
+		t.Errorf("answer opts = %+v", opts)
+	}
+	judge := buildJudgeLLMOptions(opts)
+	if judge.Model != "glm-5.3-flash" {
+		t.Errorf("judge model = %q, want glm-5.3-flash", judge.Model)
+	}
+	if judge.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
+		t.Errorf("judge base = %q", judge.BaseURL)
+	}
+	if judge.Headers["x-opencode-session"] == "" {
+		t.Errorf("judge missing x-opencode-session header: %+v", judge.Headers)
+	}
+	mc := benchModelConfig(opts)
+	if mc.Provider != "opencode-go" || mc.APIBase != "https://opencode.ai/inference/go" {
+		t.Errorf("model config = %+v", mc)
 	}
 }
 
-func TestComputeModeAggSentinelWeighting(t *testing.T) {
-	results := []EvalResult{
-		{
-			Mode:     "test",
-			SampleID: "s1",
-			QAResults: []QAResult{
-				{Category: 1, TokenF1: 0.8, HitRate: 0.5},
-				{Category: 1, TokenF1: -1.0, HitRate: 0.3},
-			},
-		},
-		{
-			Mode:     "test",
-			SampleID: "s2",
-			QAResults: []QAResult{
-				{Category: 1, TokenF1: 0.4, HitRate: 0.6},
-				{Category: 1, TokenF1: 0.6, HitRate: 0.8},
-			},
-		},
+func TestBuildBenchConfigModes(t *testing.T) {
+	opts := evalOptions{
+		budget:    4000,
+		maxTokens: 512,
+		answer:    LLMClientOptions{Model: "test-model", BaseURL: "http://127.0.0.1:1/v1", APIKey: "k"},
 	}
-	for i := range results {
-		results[i].Agg = aggregateMetrics(results[i].QAResults)
+	sea := buildBenchConfig(t.TempDir(), modeSeahorse, opts)
+	if sea.Agents.Defaults.ContextManager != "seahorse" {
+		t.Errorf("seahorse context manager = %q", sea.Agents.Defaults.ContextManager)
 	}
-
-	got := computeModeAgg(results)
-
-	// s1: ValidF1Count=1, F1=0.8; s2: ValidF1Count=2, F1=0.5
-	// Weighted: (0.8*1 + 0.5*2) / 3 = 1.8/3 = 0.6
-	wantF1 := 0.6
-	if math.Abs(got.OverallF1-wantF1) > 1e-9 {
-		t.Errorf("OverallF1 = %.6f, want %.6f", got.OverallF1, wantF1)
+	if sea.Agents.Defaults.ContextWindow != 4000 {
+		t.Errorf("seahorse context window = %d", sea.Agents.Defaults.ContextWindow)
 	}
-	if got.ValidF1Count != 3 {
-		t.Errorf("ValidF1Count = %d, want 3", got.ValidF1Count)
+	full := buildBenchConfig(t.TempDir(), modeFull, opts)
+	if full.Agents.Defaults.ContextWindow != fullContextWindow {
+		t.Errorf("full context window = %d, want %d", full.Agents.Defaults.ContextWindow, fullContextWindow)
 	}
-	if got.TotalQuestions != 4 {
-		t.Errorf("TotalQuestions = %d, want 4", got.TotalQuestions)
+	if full.Agents.Defaults.ContextManager != "legacy" {
+		t.Errorf("full context manager = %q, want legacy", full.Agents.Defaults.ContextManager)
+	}
+	legacy := buildBenchConfig(t.TempDir(), modeLegacy, opts)
+	if legacy.Agents.Defaults.ContextManager != "legacy" || legacy.Agents.Defaults.ContextWindow != 4000 {
+		t.Errorf("legacy config = %q/%d", legacy.Agents.Defaults.ContextManager, legacy.Agents.Defaults.ContextWindow)
 	}
 }
