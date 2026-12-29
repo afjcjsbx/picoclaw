@@ -54,6 +54,30 @@ describe("AssistantMessage activity", () => {
     ).toHaveAttribute("aria-expanded", "false")
   })
 
+  it("lists every path for a multi-file send_file call", () => {
+    render(
+      <AssistantMessage
+        content=""
+        kind="tool_calls"
+        toolCalls={[
+          {
+            id: "call-send",
+            function: {
+              name: "send_file",
+              arguments: '{"paths":["a.png","b.png"]}',
+            },
+            input: '{\n  "paths": ["a.png", "b.png"]\n}',
+            output: "2 files sent to user",
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByRole("button", { name: /Send file a\.png, b\.png/ }),
+    ).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("renders namespaced plugin tools like other tool calls", () => {
     render(
       <AssistantMessage

@@ -124,7 +124,11 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
     fields: ["path"],
   },
   delete_file: { label: "Delete file", icon: IconTrash, fields: ["path"] },
-  send_file: { label: "Send file", icon: IconFileText, fields: ["path"] },
+  send_file: {
+    label: "Send file",
+    icon: IconFileText,
+    fields: ["path", "paths"],
+  },
   list_dir: { label: "List directory", icon: IconFolder, fields: ["path"] },
   search_files: {
     label: "Find files",
@@ -235,10 +239,18 @@ function getToolDisplay(
           : display.label
 
   const rawValue = display.fields
-    ?.map((field) => args[field])
-    .find(
-      (field): field is string => typeof field === "string" && !!field.trim(),
-    )
+    ?.map((field) => {
+      const value = args[field]
+      if (typeof value === "string" && value.trim()) return value
+      if (Array.isArray(value)) {
+        const paths = value.filter(
+          (item): item is string => typeof item === "string" && !!item.trim(),
+        )
+        if (paths.length > 0) return paths.join(", ")
+      }
+      return undefined
+    })
+    .find((field): field is string => !!field)
   const value = rawValue
     ? FILE_TOOLS.has(toolName)
       ? rawValue.trim()
