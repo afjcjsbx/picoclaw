@@ -107,7 +107,7 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "send_file",
 		Category:    "communication",
-		Description: "Send an outbound file or media attachment to the active chat.",
+		Description: "Send one or more outbound files or media attachments to the active chat.",
 	},
 	{Name: "load_image", Category: "media", Description: "Load a local image so the model can inspect its contents."},
 	{

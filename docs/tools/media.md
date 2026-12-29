@@ -53,14 +53,15 @@ Limits and behavior:
 
 ## `send_file`
 
-Sends a local file (image, document, archive, …) to the user on the current chat channel.
+Sends one or more local files (images, documents, archives, …) to the user on the current chat channel.
 
 | Argument | Type | Required | Description |
 |----------|------|----------|-------------|
-| `path` | string | yes | Path to the local file. Relative paths resolve from the workspace |
-| `filename` | string | no | Optional display filename. Defaults to the basename of `path` |
+| `path` | string | one of `path`/`paths` | Path to a single local file. Relative paths resolve from the workspace |
+| `paths` | string[] | one of `path`/`paths` | Paths to multiple local files. Relative paths resolve from the workspace |
+| `filename` | string | no | Optional display filename for a single-file call. Defaults to the basename of `path` |
 
-The file is copied into the shared media store and delivered by the channel. If the channel is not running (no gateway), the call fails. Files larger than `agents.defaults.max_media_size` are refused.
+Pass `paths` to send several files together in one call; `path` and `paths` may also be combined. All paths are validated before any file is registered, so an invalid, protected, directory, or oversized entry fails the whole call. Each file is copied into the shared media store and the files are delivered in order by the channel (channels that support it, such as Telegram, may group images into a media group). `filename` is rejected when sending more than one file; multiple files use their basenames. If the channel is not running (no gateway), the call fails. Files larger than `agents.defaults.max_media_size` are refused.
 
 ## `send_tts`
 
