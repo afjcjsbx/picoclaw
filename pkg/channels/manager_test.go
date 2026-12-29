@@ -1223,6 +1223,74 @@ func TestRunWorker_MarkerSplitClearsReplyOnLaterBubbles(t *testing.T) {
 	assertSplitReplyOnlyOnFirstChunk(t, got)
 }
 
+func TestRunWorker_SplitPreservesReplyWhenChannelRequiresIt(t *testing.T) {
+	m := newTestManager()
+
+	var (
+		mu       sync.Mutex
+		received []bus.OutboundMessage
+	)
+	ch := &mockReplyPreservingChannel{
+		mockChannelWithLength: mockChannelWithLength{
+			mockChannel: mockChannel{
+				sendFn: func(_ context.Context, msg bus.OutboundMessage) error {
+					mu.Lock()
+					received = append(received, msg)
+					mu.Unlock()
+					return nil
+				},
+			},
+			maxLen: 5,
+		},
+	}
+
+	w := &channelWorker{
+		ch:      ch,
+		queue:   make(chan bus.OutboundMessage, 1),
+		done:    make(chan struct{}),
+		limiter: rate.NewLimiter(rate.Inf, 1),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.runWorker(ctx, "test", w)
+
+	msg := testOutboundMessage(bus.OutboundMessage{
+		Channel:          "test",
+		ChatID:           "123",
+		Content:          "hello world",
+		ReplyToMessageID: "msg-456",
+	})
+	w.queue <- msg
+
+	expectedChunks := len(splitOutboundMessageContent(msg, 5))
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		count := len(received)
+		mu.Unlock()
+		if count >= expectedChunks {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d chunks, got %d", expectedChunks, count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	got := append([]bus.OutboundMessage(nil), received...)
+	mu.Unlock()
+	if len(got) < 2 {
+		t.Fatalf("expected at least 2 chunks, got %d", len(got))
+	}
+	for i, r := range got {
+		if r.ReplyToMessageID != "msg-456" || r.Context.ReplyToMessageID != "msg-456" {
+			t.Fatalf("chunk %d lost reply target: %+v", i, r)
+		}
+	}
+}
+
 // mockChannelWithLength implements MessageLengthProvider.
 type mockChannelWithLength struct {
 	mockChannel
