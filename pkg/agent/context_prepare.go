@@ -406,16 +406,14 @@ func (m *legacyContextManager) splicePreparedCompactionLocked(
 	return PreparedCompactionApplied, true, nil
 }
 
-// CancelPreparedCompaction discards a ready or running prepared pass for a
-// session. The in-flight summary call is canceled through its context.
-func (m *legacyContextManager) CancelPreparedCompaction(sessionKey string) {
-	if m == nil || sessionKey == "" {
+func (m *legacyContextManager) cancelPreparedEntries(match func(*preparedCompactionEntry) bool) {
+	if m == nil {
 		return
 	}
 	var canceled []context.CancelFunc
 	m.preparedMu.Lock()
 	for key, entry := range m.prepared {
-		if entry.sessionKey != sessionKey {
+		if match != nil && !match(entry) {
 			continue
 		}
 		if entry.cancel != nil {
@@ -429,23 +427,23 @@ func (m *legacyContextManager) CancelPreparedCompaction(sessionKey string) {
 	}
 }
 
+// CancelPreparedCompaction discards a ready or running prepared pass for a
+// session. The in-flight summary call is canceled through its context.
+func (m *legacyContextManager) CancelPreparedCompaction(sessionKey string) {
+	if m == nil || sessionKey == "" {
+		return
+	}
+	m.cancelPreparedEntries(func(entry *preparedCompactionEntry) bool {
+		return entry.sessionKey == sessionKey
+	})
+}
+
 // Close cancels any background prepared compactions owned by the manager.
 func (m *legacyContextManager) Close() error {
 	if m == nil {
 		return nil
 	}
-	var canceled []context.CancelFunc
-	m.preparedMu.Lock()
-	for key, entry := range m.prepared {
-		if entry.cancel != nil {
-			canceled = append(canceled, entry.cancel)
-		}
-		delete(m.prepared, key)
-	}
-	m.preparedMu.Unlock()
-	for _, cancel := range canceled {
-		cancel()
-	}
+	m.cancelPreparedEntries(nil)
 	return nil
 }
 
