@@ -30,13 +30,11 @@ const (
 // preparedCompaction is a summary generated off the live session snapshot. It
 // is spliced only when the covered prefix and baseline summary are unchanged.
 type preparedCompaction struct {
-	headEnd           int
-	cutEnd            int
-	prefixHash        [sha256.Size]byte
-	baseSummaryHash   [sha256.Size]byte
-	summary           string
-	baseSummaryTokens int
-	replacedTokens    int
+	headEnd         int
+	cutEnd          int
+	prefixHash      [sha256.Size]byte
+	baseSummaryHash [sha256.Size]byte
+	summary         string
 }
 
 // preparedCompactionEntry tracks one session's prepared pass. done is closed
@@ -218,13 +216,11 @@ func (m *legacyContextManager) runPreparedCompaction(
 	}
 
 	result := &preparedCompaction{
-		headEnd:           protection.headEnd,
-		cutEnd:            safeCut,
-		prefixHash:        prefixHash,
-		baseSummaryHash:   baseSummaryHash,
-		summary:           finalSummary,
-		baseSummaryTokens: baseSummaryTokens,
-		replacedTokens:    replacedTokens,
+		headEnd:         protection.headEnd,
+		cutEnd:          safeCut,
+		prefixHash:      prefixHash,
+		baseSummaryHash: baseSummaryHash,
+		summary:         finalSummary,
 	}
 	m.preparedMu.Lock()
 	if m.prepared[key] != entry {
@@ -371,14 +367,6 @@ func (m *legacyContextManager) splicePreparedCompactionLocked(
 		})
 		return PreparedCompactionNone, true, nil
 	}
-	newSummaryTokens := summaryTokensForProvider(agent.Provider, result.summary)
-	if newSummaryTokens >= result.replacedTokens+result.baseSummaryTokens {
-		logger.InfoCF("agent", "Discarding prepared compaction: summary would not shrink context", map[string]any{
-			"session_key": req.SessionKey,
-		})
-		return PreparedCompactionNone, true, nil
-	}
-
 	keptHistory := make([]providers.Message, 0, result.headEnd+len(history)-result.cutEnd)
 	keptHistory = append(keptHistory, history[:result.headEnd]...)
 	keptHistory = append(keptHistory, history[result.cutEnd:]...)
