@@ -20,7 +20,6 @@ import (
 type preparedCompactionTestProvider struct {
 	mu               sync.Mutex
 	summaryCalls     int
-	chatCalls        int
 	chatRequests     [][]providers.Message
 	summaryResponse  string
 	chatResponse     string
@@ -65,7 +64,6 @@ func (p *preparedCompactionTestProvider) Chat(
 		return &providers.LLMResponse{Content: resp}, nil
 	}
 	p.mu.Lock()
-	p.chatCalls++
 	p.chatRequests = append(p.chatRequests, append([]providers.Message(nil), messages...))
 	resp := p.chatResponse
 	started := p.chatStarted
