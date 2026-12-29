@@ -198,9 +198,8 @@ func TestLegacyPreparedCompaction_StartDoesNotMutateAndApplySplices(t *testing.T
 		t.Fatalf("SetHistory current: %v", err)
 	}
 
-	status, err := lcm.ApplyPreparedCompaction(ctx, &CompactRequest{
+	status, err := lcm.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 		SessionKey: sessionKey,
-		Reason:     ContextCompressReasonThreshold,
 	})
 	if err != nil {
 		t.Fatalf("ApplyPreparedCompaction: %v", err)
@@ -226,9 +225,8 @@ func TestLegacyPreparedCompaction_StartDoesNotMutateAndApplySplices(t *testing.T
 		t.Fatal("old summarized prefix was not removed")
 	}
 	// The prepared summary is consumed.
-	status, err = lcm.ApplyPreparedCompaction(ctx, &CompactRequest{
+	status, err = lcm.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 		SessionKey: sessionKey,
-		Reason:     ContextCompressReasonThreshold,
 	})
 	if err != nil || status != PreparedCompactionNone {
 		t.Fatalf("second apply = (%v, %v), want (None, nil)", status, err)
@@ -284,9 +282,8 @@ func TestLegacyPreparedCompaction_InvalidatesOnChangedPrefixOrBaseline(t *testin
 			beforeSummary, _ := agent.Sessions.GetSummary(ctx, sessionKey)
 			beforeHistory, _ := agent.Sessions.GetHistory(ctx, sessionKey)
 
-			status, err := lcm.ApplyPreparedCompaction(ctx, &CompactRequest{
+			status, err := lcm.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 				SessionKey: sessionKey,
-				Reason:     ContextCompressReasonThreshold,
 			})
 			if err != nil {
 				t.Fatalf("ApplyPreparedCompaction: %v", err)
@@ -335,9 +332,8 @@ func TestLegacyPreparedCompaction_ProtectsActiveTurn(t *testing.T) {
 	}
 	waitPreparedCompactionDone(t, lcm, agent, sessionKey)
 
-	status, err := lcm.ApplyPreparedCompaction(ctx, &CompactRequest{
+	status, err := lcm.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 		SessionKey:         sessionKey,
-		Reason:             ContextCompressReasonThreshold,
 		ActiveTurnMessages: len(active),
 	})
 	if err != nil {
@@ -581,7 +577,7 @@ func (m *runningPreparedContextManager) StartPreparedCompaction(
 
 func (m *runningPreparedContextManager) ApplyPreparedCompaction(
 	context.Context,
-	*CompactRequest,
+	*ApplyPreparedCompactionRequest,
 ) (PreparedCompactionStatus, error) {
 	return PreparedCompactionRunning, nil
 }
@@ -749,9 +745,8 @@ func TestPreparedCompaction_ClearCancelsPass(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	status, err := lcm.ApplyPreparedCompaction(ctx, &CompactRequest{
+	status, err := lcm.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 		SessionKey: sessionKey,
-		Reason:     ContextCompressReasonThreshold,
 	})
 	if err != nil || status != PreparedCompactionNone {
 		t.Fatalf("Apply after Clear = (%v, %v), want (None, nil)", status, err)

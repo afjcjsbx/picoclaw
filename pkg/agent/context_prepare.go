@@ -245,7 +245,7 @@ func (m *legacyContextManager) runPreparedCompaction(
 // protection policy still match. Newer messages remain in the unprotected tail.
 func (m *legacyContextManager) ApplyPreparedCompaction(
 	ctx context.Context,
-	req *CompactRequest,
+	req *ApplyPreparedCompactionRequest,
 ) (PreparedCompactionStatus, error) {
 	if m == nil || req == nil || req.SessionKey == "" || m.al == nil {
 		return PreparedCompactionNone, nil
@@ -280,7 +280,7 @@ func (m *legacyContextManager) ApplyPreparedCompaction(
 func (m *legacyContextManager) splicePreparedCompaction(
 	ctx context.Context,
 	agent *AgentInstance,
-	req *CompactRequest,
+	req *ApplyPreparedCompactionRequest,
 	key string,
 	entry *preparedCompactionEntry,
 	result *preparedCompaction,
@@ -309,7 +309,7 @@ func (m *legacyContextManager) splicePreparedCompaction(
 func (m *legacyContextManager) splicePreparedCompactionLocked(
 	ctx context.Context,
 	agent *AgentInstance,
-	req *CompactRequest,
+	req *ApplyPreparedCompactionRequest,
 	result *preparedCompaction,
 ) (PreparedCompactionStatus, bool, error) {
 	history, err := agent.Sessions.GetHistory(ctx, req.SessionKey)

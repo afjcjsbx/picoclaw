@@ -120,6 +120,16 @@ type PrepareCompactionRequest struct {
 	ActiveTurnMessages []providers.Message
 }
 
+// ApplyPreparedCompactionRequest asks a context manager to splice a ready
+// prepared summary into the session.
+type ApplyPreparedCompactionRequest struct {
+	SessionKey string
+	Protection *ContextProtection
+	// ActiveTurnMessages is the number of trailing messages persisted by the
+	// turn in progress. They must never be folded into the prepared summary.
+	ActiveTurnMessages int
+}
+
 // PreparedCompactionStatus is the outcome of trying to apply a prepared
 // compaction before an LLM call.
 type PreparedCompactionStatus int
@@ -145,7 +155,7 @@ type CompactionPreparer interface {
 	StartPreparedCompaction(ctx context.Context, req *PrepareCompactionRequest) bool
 	// ApplyPreparedCompaction splices a ready prepared summary into the session
 	// when it still matches the current transcript and policy.
-	ApplyPreparedCompaction(ctx context.Context, req *CompactRequest) (PreparedCompactionStatus, error)
+	ApplyPreparedCompaction(ctx context.Context, req *ApplyPreparedCompactionRequest) (PreparedCompactionStatus, error)
 	// CancelPreparedCompaction discards any ready or in-flight prepared
 	// summary for the session.
 	CancelPreparedCompaction(sessionKey string)

@@ -85,10 +85,8 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		}
 
 		if preparer, ok := p.ContextManager.(CompactionPreparer); ok {
-			status, applyErr := preparer.ApplyPreparedCompaction(ctx, &CompactRequest{
+			status, applyErr := preparer.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
 				SessionKey:         ts.sessionKey,
-				Reason:             ContextCompressReasonThreshold,
-				Budget:             exec.activePromptBudget(),
 				Protection:         exec.activeProtection(p.Cfg, ts.agent),
 				ActiveTurnMessages: activeTurnMessageCount(ts, exec),
 			})
