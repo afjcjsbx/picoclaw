@@ -308,9 +308,9 @@ func TestInitChannelList_TelegramStreamingEnvCompatibility(t *testing.T) {
 func TestInitChannelList_TelegramReplyModeValidation(t *testing.T) {
 	tests := []struct {
 		name          string
-		mode          string
+		mode          TelegramReplyMode
 		wantErr       bool
-		wantEffective string
+		wantEffective TelegramReplyMode
 	}{
 		{name: "default empty", mode: "", wantEffective: TelegramReplyModeAlways},
 		{name: "always", mode: TelegramReplyModeAlways, wantEffective: TelegramReplyModeAlways},
@@ -326,7 +326,7 @@ func TestInitChannelList_TelegramReplyModeValidation(t *testing.T) {
 				"telegram": {
 					Type:     ChannelTelegram,
 					Enabled:  true,
-					Settings: RawNode(`{"token":"telegram-token","reply_mode":"` + tt.mode + `"}`),
+					Settings: RawNode(`{"token":"telegram-token","reply_mode":"` + string(tt.mode) + `"}`),
 				},
 			}
 			err := InitChannelList(channels)

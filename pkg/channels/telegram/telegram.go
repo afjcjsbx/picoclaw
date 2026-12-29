@@ -564,7 +564,7 @@ func (c *TelegramChannel) shouldAttachReply(chatID int64, chatType string) bool 
 	if c != nil && c.tgCfg != nil {
 		mode = c.tgCfg.ReplyMode
 	}
-	return config.TelegramReplyModeAllowsReply(mode, telegramChatIsDirect(chatID, chatType))
+	return mode.AllowsReply(telegramChatIsDirect(chatID, chatType))
 }
 
 func telegramChatIsDirect(chatID int64, chatType string) bool {

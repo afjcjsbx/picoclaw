@@ -796,7 +796,7 @@ func validateTelegramReplyMode(channelName string, target any) error {
 	if !ok || settings == nil {
 		return nil
 	}
-	if _, valid := normalizeTelegramReplyMode(settings.ReplyMode); valid {
+	if settings.EffectiveReplyMode().Valid() {
 		return nil
 	}
 	return fmt.Errorf(

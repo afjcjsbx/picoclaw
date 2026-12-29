@@ -1264,7 +1264,7 @@ func TestSend_HTMLOverflow_WordBoundary(t *testing.T) {
 func TestSend_ReplyMode(t *testing.T) {
 	tests := []struct {
 		name      string
-		mode      string
+		mode      config.TelegramReplyMode
 		chatID    string
 		chatType  string
 		wantReply bool
