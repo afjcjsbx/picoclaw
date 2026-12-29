@@ -52,7 +52,7 @@ func NewSendFileTool(
 
 func (t *SendFileTool) Name() string { return "send_file" }
 func (t *SendFileTool) Description() string {
-	return "Send one or more local files (images, documents, etc.) to the user on the current chat channel. Use paths to send multiple files in one call."
+	return "Send one or more local files (images, documents, etc.) to the user on the current chat channel."
 }
 
 func (t *SendFileTool) Parameters() map[string]any {
