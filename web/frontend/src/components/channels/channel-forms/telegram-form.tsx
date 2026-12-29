@@ -13,6 +13,13 @@ import { getSecretInputPlaceholder } from "@/components/channels/channel-config-
 import { Field, KeyInput, SwitchCardField } from "@/components/shared-form"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 
 import { StreamingConfigField } from "./streaming-config-field"
 
@@ -114,6 +121,34 @@ export function TelegramForm({
             registerFlusher={registerArrayFieldFlusher}
             resetVersion={arrayFieldResetVersion}
           />
+
+          <Field
+            label={t("channels.field.replyMode")}
+            hint={t("channels.form.desc.replyMode")}
+          >
+            <Select
+              value={asString(config.reply_mode) || "always"}
+              onValueChange={(value) => onChange("reply_mode", value)}
+            >
+              <SelectTrigger
+                className="w-full"
+                aria-label={t("channels.field.replyMode")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="always">
+                  {t("channels.field.replyModeAlways")}
+                </SelectItem>
+                <SelectItem value="group_only">
+                  {t("channels.field.replyModeGroupOnly")}
+                </SelectItem>
+                <SelectItem value="never">
+                  {t("channels.field.replyModeNever")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
 
           <div>
             <SwitchCardField

@@ -365,8 +365,8 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	// The Manager already splits messages to ≤4000 chars (WithMaxMessageLength),
 	// so msg.Content is guaranteed to be within that limit. We still need to
 	// check if HTML expansion pushes it beyond Telegram's 4096-char API limit.
-	replyToID := msg.ReplyToMessageID
 	var messageIDs []string
+	sentChunks := 0
 	queue := []string{msg.Content}
 	if isToolFeedback && !terminalToolFeedback {
 		queue = []string{channels.InitialAnimatedToolFeedbackContent(toolFeedbackContent)}
@@ -406,9 +406,10 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			if smallerLen <= 0 {
 				msgID, err := c.sendChunk(ctx, sendChunkParams{
 					chatID:        chatID,
+					chatType:      msg.Context.ChatType,
 					threadID:      threadID,
 					content:       content,
-					replyToID:     replyToID,
+					replyToID:     channels.ReplyTargetForChunk(msg.ReplyToMessageID, sentChunks),
 					mdFallback:    chunk,
 					useMarkdownV2: useMarkdownV2,
 					replyMarkup:   chunkMarkup,
@@ -417,7 +418,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 					return nil, err
 				}
 				messageIDs = append(messageIDs, msgID)
-				replyToID = ""
+				sentChunks++
 				continue
 			}
 
@@ -447,9 +448,10 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 
 		msgID, err := c.sendChunk(ctx, sendChunkParams{
 			chatID:        chatID,
+			chatType:      msg.Context.ChatType,
 			threadID:      threadID,
 			content:       content,
-			replyToID:     replyToID,
+			replyToID:     channels.ReplyTargetForChunk(msg.ReplyToMessageID, sentChunks),
 			mdFallback:    chunk,
 			useMarkdownV2: useMarkdownV2,
 			replyMarkup:   chunkMarkup,
@@ -458,8 +460,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			return nil, err
 		}
 		messageIDs = append(messageIDs, msgID)
-		// Only the first chunk should be a reply; subsequent chunks are normal messages.
-		replyToID = ""
+		sentChunks++
 	}
 
 	if isToolFeedback && !terminalToolFeedback && len(messageIDs) > 0 {
@@ -473,6 +474,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 
 type sendChunkParams struct {
 	chatID        int64
+	chatType      string
 	threadID      int
 	content       string
 	replyToID     string
@@ -521,7 +523,7 @@ func (c *TelegramChannel) sendChunk(
 		tgMsg.WithParseMode(telego.ModeHTML)
 	}
 
-	if params.replyToID != "" {
+	if params.replyToID != "" && c.shouldAttachReply(params.chatID, params.chatType) {
 		if mid, parseErr := strconv.Atoi(params.replyToID); parseErr == nil {
 			tgMsg.ReplyParameters = &telego.ReplyParameters{
 				MessageID: mid,
@@ -552,6 +554,31 @@ func (c *TelegramChannel) sendChunk(
 	}
 
 	return strconv.Itoa(pMsg.MessageID), nil
+}
+
+// shouldAttachReply applies the configured Telegram reply mode to a send.
+// "always" keeps the current behavior, "group_only" skips visual reply quotes
+// in private chats, and "never" never attaches ReplyParameters.
+func (c *TelegramChannel) shouldAttachReply(chatID int64, chatType string) bool {
+	mode := config.TelegramReplyModeAlways
+	if c != nil && c.tgCfg != nil {
+		mode = c.tgCfg.ReplyMode
+	}
+	return mode.AllowsReply(telegramChatIsDirect(chatID, chatType))
+}
+
+func telegramChatIsDirect(chatID int64, chatType string) bool {
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "direct", "private":
+		return true
+	case "group", "supergroup", "channel":
+		return false
+	default:
+		// Telegram private chat IDs are positive; groups, supergroups, and
+		// channels use negative IDs. Fall back to the ID sign when an outbound
+		// message did not carry a ChatType (for example tool-originated sends).
+		return chatID > 0
+	}
 }
 
 // StartTyping implements channels.TypingCapable.
@@ -1871,6 +1898,7 @@ func (c *TelegramChannel) notifyMediaDownloadFailure(
 
 	_, err := c.sendChunk(ctx, sendChunkParams{
 		chatID:     message.Chat.ID,
+		chatType:   message.Chat.Type,
 		threadID:   message.MessageThreadID,
 		content:    text,
 		replyToID:  strconv.Itoa(message.MessageID),

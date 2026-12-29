@@ -1211,13 +1211,62 @@ type WhatsAppSettings struct {
 	SessionStorePath string `json:"session_store_path" yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_SESSION_STORE_PATH"`
 }
 
+type TelegramReplyMode string
+
+const (
+	TelegramReplyModeAlways    TelegramReplyMode = "always"
+	TelegramReplyModeGroupOnly TelegramReplyMode = "group_only"
+	TelegramReplyModeNever     TelegramReplyMode = "never"
+)
+
+// Effective returns the normalized reply mode, defaulting to "always" when
+// unset.
+func (m TelegramReplyMode) Effective() TelegramReplyMode {
+	mode := TelegramReplyMode(strings.ToLower(strings.TrimSpace(string(m))))
+	if mode == "" {
+		return TelegramReplyModeAlways
+	}
+	return mode
+}
+
+// Valid reports whether the normalized mode is one of the supported values.
+func (m TelegramReplyMode) Valid() bool {
+	switch m.Effective() {
+	case TelegramReplyModeAlways, TelegramReplyModeGroupOnly, TelegramReplyModeNever:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowsReply reports whether the mode attaches a reply quote for a chat with
+// the given direct/private status. Unsupported values fall back to the default
+// "always" behavior.
+func (m TelegramReplyMode) AllowsReply(isDirect bool) bool {
+	switch m.Effective() {
+	case TelegramReplyModeNever:
+		return false
+	case TelegramReplyModeGroupOnly:
+		return !isDirect
+	default:
+		return true
+	}
+}
+
 type TelegramSettings struct {
-	Token             SecureString    `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
-	BaseURL           string          `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
-	Proxy             string          `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
-	Streaming         StreamingConfig `json:"streaming,omitzero"   yaml:"-"`
-	UseMarkdownV2     bool            `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
-	MediaGroupDelayMS int             `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	Token             SecureString      `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
+	BaseURL           string            `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
+	Proxy             string            `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
+	Streaming         StreamingConfig   `json:"streaming,omitzero"   yaml:"-"`
+	UseMarkdownV2     bool              `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
+	MediaGroupDelayMS int               `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	ReplyMode         TelegramReplyMode `json:"reply_mode,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_REPLY_MODE"`
+}
+
+// EffectiveReplyMode returns the normalized Telegram reply mode, defaulting to
+// "always" when unset so existing configurations keep their behavior.
+func (s TelegramSettings) EffectiveReplyMode() TelegramReplyMode {
+	return s.ReplyMode.Effective()
 }
 
 type FeishuSettings struct {

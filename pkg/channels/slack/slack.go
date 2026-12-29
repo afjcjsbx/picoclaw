@@ -129,6 +129,11 @@ func (c *SlackChannel) Stop(ctx context.Context) error {
 	return nil
 }
 
+// PreserveReplyTargetOnChunks implements channels.ReplyTargetPreserver.
+// Slack uses ReplyToMessageID as the thread root for top-level replies, so
+// every chunk of a split response must keep it to stay in the same thread.
+func (c *SlackChannel) PreserveReplyTargetOnChunks() bool { return true }
+
 func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string, error) {
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
