@@ -112,15 +112,9 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 						"pass":          pass + 1,
 					})
 				attempted = true
-				p.invalidateUsageAnchor(ts)
-				forgetSeenReads(ts.agent, ts.sessionKey)
-				rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
-				if !rebuilt.assembled {
-					// exec.history is stale and lacks this turn's messages: keep the prompt.
+				if !p.rebuildAfterCompaction(ctx, ts, exec) {
 					return
 				}
-				exec.messages = rebuilt.build(rebuilt.stable)
-				exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
 				continue
 			case PreparedCompactionRunning:
 				if !isOverContextBudgetForProvider(
@@ -182,19 +176,9 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			return
 		}
 		attempted = true
-		// The stored history changed: the reported prompt no longer describes
-		// the next prompt, so it must be measured from scratch until the next
-		// call reports real usage.
-		p.invalidateUsageAnchor(ts)
-		forgetSeenReads(ts.agent, ts.sessionKey)
-
-		rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
-		if !rebuilt.assembled {
-			// exec.history is stale and lacks this turn's messages: keep the prompt.
+		if !p.rebuildAfterCompaction(ctx, ts, exec) {
 			return
 		}
-		exec.messages = rebuilt.build(rebuilt.stable)
-		exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
 	}
 	if attempted {
 		finalTokens, _ := promptTokensNow()
@@ -208,6 +192,27 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			})
 		}
 	}
+}
+
+// rebuildAfterCompaction refreshes the prompt after the stored history changed.
+// The usage anchor is invalidated because the reported prompt no longer
+// describes the next prompt; callers must measure from scratch until the next
+// provider call reports real usage.
+func (p *Pipeline) rebuildAfterCompaction(
+	ctx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+) bool {
+	p.invalidateUsageAnchor(ts)
+	forgetSeenReads(ts.agent, ts.sessionKey)
+	rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
+	if !rebuilt.assembled {
+		// exec.history is stale and lacks this turn's messages: keep the prompt.
+		return false
+	}
+	exec.messages = rebuilt.build(rebuilt.stable)
+	exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
+	return true
 }
 
 // activeTurnMessageCount returns how many trailing messages belong to the turn
