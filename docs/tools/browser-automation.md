@@ -40,6 +40,7 @@ For a Raspberry Pi, a small VPS, or any board where avoiding a second browser in
 ## Alternatives
 
 - **Remote browser MCP.** Services such as Browserbase run Chromium elsewhere and expose it over HTTP MCP. This is useful on very small boards, but page data and sessions leave your machine and the service is usually paid.
+- **Browser handoff for human-only steps.** For payment/3-D Secure, sign-in/2FA/OTP, CAPTCHA, identity verification or consent, the standalone [Browser handoff](browser-handoff.md) MCP server opens a separate isolated browser with a live private view and a user-only confirm button, then copies the session back to the source tab over loopback CDP. The model never sees credentials or card data.
 
 Playwright MCP is the most portable local option: it works with system Chromium, does not require the heavy image, and can attach to a browser you already run.
 
