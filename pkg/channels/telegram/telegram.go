@@ -562,16 +562,9 @@ func (c *TelegramChannel) sendChunk(
 func (c *TelegramChannel) shouldAttachReply(chatID int64, chatType string) bool {
 	mode := config.TelegramReplyModeAlways
 	if c != nil && c.tgCfg != nil {
-		mode = c.tgCfg.EffectiveReplyMode()
+		mode = c.tgCfg.ReplyMode
 	}
-	switch mode {
-	case config.TelegramReplyModeNever:
-		return false
-	case config.TelegramReplyModeGroupOnly:
-		return !telegramChatIsDirect(chatID, chatType)
-	default:
-		return true
-	}
+	return config.TelegramReplyModeAllowsReply(mode, telegramChatIsDirect(chatID, chatType))
 }
 
 func telegramChatIsDirect(chatID int64, chatType string) bool {

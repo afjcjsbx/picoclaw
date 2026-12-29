@@ -796,15 +796,13 @@ func validateTelegramReplyMode(channelName string, target any) error {
 	if !ok || settings == nil {
 		return nil
 	}
-	switch settings.EffectiveReplyMode() {
-	case TelegramReplyModeAlways, TelegramReplyModeGroupOnly, TelegramReplyModeNever:
+	if _, valid := normalizeTelegramReplyMode(settings.ReplyMode); valid {
 		return nil
-	default:
-		return fmt.Errorf(
-			"channel %q settings.reply_mode %q is invalid: expected always, group_only, or never",
-			channelName, settings.ReplyMode,
-		)
 	}
+	return fmt.Errorf(
+		"channel %q settings.reply_mode %q is invalid: expected always, group_only, or never",
+		channelName, settings.ReplyMode,
+	)
 }
 
 func validateChannelStreamingConfig(channelName string, target any) error {

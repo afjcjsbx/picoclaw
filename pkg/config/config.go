@@ -1227,13 +1227,44 @@ type TelegramSettings struct {
 	ReplyMode         string          `json:"reply_mode,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_REPLY_MODE"`
 }
 
+// normalizeTelegramReplyMode trims and lowercases value and reports whether it
+// is one of the supported Telegram reply modes. An empty value normalizes to
+// TelegramReplyModeAlways.
+func normalizeTelegramReplyMode(value string) (string, bool) {
+	mode := strings.ToLower(strings.TrimSpace(value))
+	if mode == "" {
+		return TelegramReplyModeAlways, true
+	}
+	switch mode {
+	case TelegramReplyModeAlways, TelegramReplyModeGroupOnly, TelegramReplyModeNever:
+		return mode, true
+	default:
+		return mode, false
+	}
+}
+
+// TelegramReplyModeAllowsReply reports whether the configured reply mode
+// attaches a quote for a chat with the given direct/private status. Unsupported
+// values fall back to the default "always" behavior.
+func TelegramReplyModeAllowsReply(value string, isDirect bool) bool {
+	mode, ok := normalizeTelegramReplyMode(value)
+	if !ok {
+		mode = TelegramReplyModeAlways
+	}
+	switch mode {
+	case TelegramReplyModeNever:
+		return false
+	case TelegramReplyModeGroupOnly:
+		return !isDirect
+	default:
+		return true
+	}
+}
+
 // EffectiveReplyMode returns the normalized Telegram reply mode, defaulting to
 // "always" when unset so existing configurations keep their behavior.
 func (s TelegramSettings) EffectiveReplyMode() string {
-	mode := strings.ToLower(strings.TrimSpace(s.ReplyMode))
-	if mode == "" {
-		return TelegramReplyModeAlways
-	}
+	mode, _ := normalizeTelegramReplyMode(s.ReplyMode)
 	return mode
 }
 
