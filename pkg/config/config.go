@@ -1211,6 +1211,12 @@ type WhatsAppSettings struct {
 	SessionStorePath string `json:"session_store_path" yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_SESSION_STORE_PATH"`
 }
 
+const (
+	TelegramReplyModeAlways    = "always"
+	TelegramReplyModeGroupOnly = "group_only"
+	TelegramReplyModeNever     = "never"
+)
+
 type TelegramSettings struct {
 	Token             SecureString    `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
 	BaseURL           string          `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
@@ -1218,6 +1224,17 @@ type TelegramSettings struct {
 	Streaming         StreamingConfig `json:"streaming,omitzero"   yaml:"-"`
 	UseMarkdownV2     bool            `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
 	MediaGroupDelayMS int             `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	ReplyMode         string          `json:"reply_mode,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_REPLY_MODE"`
+}
+
+// EffectiveReplyMode returns the normalized Telegram reply mode, defaulting to
+// "always" when unset so existing configurations keep their behavior.
+func (s TelegramSettings) EffectiveReplyMode() string {
+	mode := strings.ToLower(strings.TrimSpace(s.ReplyMode))
+	if mode == "" {
+		return TelegramReplyModeAlways
+	}
+	return mode
 }
 
 type FeishuSettings struct {

@@ -406,6 +406,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			if smallerLen <= 0 {
 				msgID, err := c.sendChunk(ctx, sendChunkParams{
 					chatID:        chatID,
+					chatType:      msg.Context.ChatType,
 					threadID:      threadID,
 					content:       content,
 					replyToID:     replyToID,
@@ -447,6 +448,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 
 		msgID, err := c.sendChunk(ctx, sendChunkParams{
 			chatID:        chatID,
+			chatType:      msg.Context.ChatType,
 			threadID:      threadID,
 			content:       content,
 			replyToID:     replyToID,
@@ -473,6 +475,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 
 type sendChunkParams struct {
 	chatID        int64
+	chatType      string
 	threadID      int
 	content       string
 	replyToID     string
@@ -521,7 +524,7 @@ func (c *TelegramChannel) sendChunk(
 		tgMsg.WithParseMode(telego.ModeHTML)
 	}
 
-	if params.replyToID != "" {
+	if params.replyToID != "" && c.shouldAttachReply(params.chatID, params.chatType) {
 		if mid, parseErr := strconv.Atoi(params.replyToID); parseErr == nil {
 			tgMsg.ReplyParameters = &telego.ReplyParameters{
 				MessageID: mid,
@@ -552,6 +555,38 @@ func (c *TelegramChannel) sendChunk(
 	}
 
 	return strconv.Itoa(pMsg.MessageID), nil
+}
+
+// shouldAttachReply applies the configured Telegram reply mode to a send.
+// "always" keeps the current behavior, "group_only" skips visual reply quotes
+// in private chats, and "never" never attaches ReplyParameters.
+func (c *TelegramChannel) shouldAttachReply(chatID int64, chatType string) bool {
+	mode := config.TelegramReplyModeAlways
+	if c != nil && c.tgCfg != nil {
+		mode = c.tgCfg.EffectiveReplyMode()
+	}
+	switch mode {
+	case config.TelegramReplyModeNever:
+		return false
+	case config.TelegramReplyModeGroupOnly:
+		return !telegramChatIsDirect(chatID, chatType)
+	default:
+		return true
+	}
+}
+
+func telegramChatIsDirect(chatID int64, chatType string) bool {
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "direct", "private":
+		return true
+	case "group", "supergroup", "channel":
+		return false
+	default:
+		// Telegram private chat IDs are positive; groups, supergroups, and
+		// channels use negative IDs. Fall back to the ID sign when an outbound
+		// message did not carry a ChatType (for example tool-originated sends).
+		return chatID > 0
+	}
 }
 
 // StartTyping implements channels.TypingCapable.
@@ -1871,6 +1906,7 @@ func (c *TelegramChannel) notifyMediaDownloadFailure(
 
 	_, err := c.sendChunk(ctx, sendChunkParams{
 		chatID:     message.Chat.ID,
+		chatType:   message.Chat.Type,
 		threadID:   message.MessageThreadID,
 		content:    text,
 		replyToID:  strconv.Itoa(message.MessageID),

@@ -754,6 +754,9 @@ func InitChannelList(channels ChannelsConfig) error {
 			if err := validateChannelStreamingConfig(name, target); err != nil {
 				return err
 			}
+			if err := validateTelegramReplyMode(name, target); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -785,6 +788,22 @@ func applyTelegramStreamingEnvCompat(target any) {
 		if value, err := strconv.Atoi(raw); err == nil {
 			settings.Streaming.MinGrowthChars = value
 		}
+	}
+}
+
+func validateTelegramReplyMode(channelName string, target any) error {
+	settings, ok := target.(*TelegramSettings)
+	if !ok || settings == nil {
+		return nil
+	}
+	switch settings.EffectiveReplyMode() {
+	case TelegramReplyModeAlways, TelegramReplyModeGroupOnly, TelegramReplyModeNever:
+		return nil
+	default:
+		return fmt.Errorf(
+			"channel %q settings.reply_mode %q is invalid: expected always, group_only, or never",
+			channelName, settings.ReplyMode,
+		)
 	}
 }
 

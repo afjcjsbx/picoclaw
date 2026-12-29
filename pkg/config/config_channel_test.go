@@ -305,6 +305,62 @@ func TestInitChannelList_TelegramStreamingEnvCompatibility(t *testing.T) {
 	assert.Equal(t, 0, picoCfg.Streaming.MinGrowthChars)
 }
 
+func TestInitChannelList_TelegramReplyModeValidation(t *testing.T) {
+	tests := []struct {
+		name          string
+		mode          string
+		wantErr       bool
+		wantEffective string
+	}{
+		{name: "default empty", mode: "", wantEffective: TelegramReplyModeAlways},
+		{name: "always", mode: TelegramReplyModeAlways, wantEffective: TelegramReplyModeAlways},
+		{name: "group only", mode: TelegramReplyModeGroupOnly, wantEffective: TelegramReplyModeGroupOnly},
+		{name: "never", mode: TelegramReplyModeNever, wantEffective: TelegramReplyModeNever},
+		{name: "trimmed and case insensitive", mode: " Group_Only ", wantEffective: TelegramReplyModeGroupOnly},
+		{name: "invalid", mode: "sometimes", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channels := ChannelsConfig{
+				"telegram": {
+					Type:     ChannelTelegram,
+					Enabled:  true,
+					Settings: RawNode(`{"token":"telegram-token","reply_mode":"` + tt.mode + `"}`),
+				},
+			}
+			err := InitChannelList(channels)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "reply_mode")
+				return
+			}
+			require.NoError(t, err)
+			decoded, err := channels["telegram"].GetDecoded()
+			require.NoError(t, err)
+			tgCfg := decoded.(*TelegramSettings)
+			assert.Equal(t, tt.wantEffective, tgCfg.EffectiveReplyMode())
+		})
+	}
+}
+
+func TestInitChannelList_TelegramReplyModeEnvOverride(t *testing.T) {
+	t.Setenv("PICOCLAW_CHANNELS_TELEGRAM_REPLY_MODE", "group_only")
+
+	channels := ChannelsConfig{
+		"telegram": {
+			Type:     ChannelTelegram,
+			Enabled:  true,
+			Settings: RawNode(`{"token":"telegram-token"}`),
+		},
+	}
+	require.NoError(t, InitChannelList(channels))
+	decoded, err := channels["telegram"].GetDecoded()
+	require.NoError(t, err)
+	tgCfg := decoded.(*TelegramSettings)
+	assert.Equal(t, TelegramReplyModeGroupOnly, tgCfg.EffectiveReplyMode())
+}
+
 func TestInitChannelList_RejectsNegativeStreamingDeliveryValues(t *testing.T) {
 	tests := []struct {
 		name        string

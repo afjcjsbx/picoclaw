@@ -1815,12 +1815,12 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			// Step 3: Send all chunks with a minimum gap between them so a
 			// long reply does not consume the platform's per-chat budget in
 			// one burst.
+			preserveReply := channelPreservesReplyTargetOnChunks(w.ch)
 			for i, chunk := range chunks {
 				if i > 0 && !waitChunkSpacing(ctx) {
 					return
 				}
-				chunkMsg := msg
-				chunkMsg.Content = chunk
+				chunkMsg := outboundChunkMessage(msg, chunk, i == 0, preserveReply)
 				_, _ = m.sendWithRetry(ctx, name, w, chunkMsg)
 			}
 		case <-w.stop:
@@ -1843,6 +1843,29 @@ func (m *Manager) finalizedStreamActiveForMessage(channelName string, msg bus.Ou
 	}
 	_, active := m.streamActive.Load(streamSuppressionKey(channelName, chatID, msg.SessionKey))
 	return active
+}
+
+// outboundChunkMessage prepares one chunk of a split outbound message. Only
+// the first chunk keeps the reply target unless the channel needs it on every
+// chunk (for example Slack threads).
+func outboundChunkMessage(
+	msg bus.OutboundMessage,
+	content string,
+	first bool,
+	preserveReply bool,
+) bus.OutboundMessage {
+	chunkMsg := msg
+	chunkMsg.Content = content
+	if !first && !preserveReply {
+		chunkMsg.ReplyToMessageID = ""
+		chunkMsg.Context.ReplyToMessageID = ""
+	}
+	return chunkMsg
+}
+
+func channelPreservesReplyTargetOnChunks(ch Channel) bool {
+	provider, ok := ch.(ReplyTargetPreserver)
+	return ok && provider.PreserveReplyTargetOnChunks()
 }
 
 // splitOutboundMessageContent splits regular outbound content by maxLen, but
@@ -2561,12 +2584,12 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 	}
 	chunks := splitOutboundMessageContent(msg, maxLen)
 	if len(chunks) > 1 {
+		preserveReply := channelPreservesReplyTargetOnChunks(w.ch)
 		for i, chunk := range chunks {
 			if i > 0 && !waitChunkSpacing(ctx) {
 				return ctx.Err()
 			}
-			chunkMsg := msg
-			chunkMsg.Content = chunk
+			chunkMsg := outboundChunkMessage(msg, chunk, i == 0, preserveReply)
 			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
 				return fmt.Errorf("send chunk %d/%d to %s:%s: %w",
 					i+1, len(chunks), channelName, outboundMessageChatID(msg), err)

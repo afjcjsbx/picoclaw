@@ -89,6 +89,14 @@ type StreamingCapable interface {
 	BeginStream(ctx context.Context, chatID string) (Streamer, error)
 }
 
+// ReplyTargetPreserver is implemented by channels where ReplyToMessageID is
+// not a visual quote but a continuation target, such as Slack threads. The
+// Manager keeps the reply target on every chunk of a split message only for
+// these channels; other channels receive it on the first chunk alone.
+type ReplyTargetPreserver interface {
+	PreserveReplyTargetOnChunks() bool
+}
+
 // Streamer is defined in pkg/bus to avoid circular imports.
 // This alias keeps channel implementations using channels.Streamer unchanged.
 type Streamer = bus.Streamer

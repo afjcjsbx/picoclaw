@@ -1261,6 +1261,150 @@ func TestSend_HTMLOverflow_WordBoundary(t *testing.T) {
 	assert.True(t, foundFullWord, "The target word should not be split between chunks")
 }
 
+func TestSend_ReplyMode(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      string
+		chatID    string
+		chatType  string
+		wantReply bool
+	}{
+		{
+			name:      "default mode keeps reply in direct chat",
+			mode:      "",
+			chatID:    "12345",
+			chatType:  "direct",
+			wantReply: true,
+		},
+		{
+			name:      "always keeps reply in group",
+			mode:      config.TelegramReplyModeAlways,
+			chatID:    "-1001234567890",
+			chatType:  "group",
+			wantReply: true,
+		},
+		{
+			name:      "group only skips reply in direct chat",
+			mode:      config.TelegramReplyModeGroupOnly,
+			chatID:    "12345",
+			chatType:  "direct",
+			wantReply: false,
+		},
+		{
+			name:      "group only keeps reply in group",
+			mode:      config.TelegramReplyModeGroupOnly,
+			chatID:    "-1001234567890",
+			chatType:  "group",
+			wantReply: true,
+		},
+		{
+			name:      "group only keeps reply in supergroup",
+			mode:      config.TelegramReplyModeGroupOnly,
+			chatID:    "-1001234567890",
+			chatType:  "supergroup",
+			wantReply: true,
+		},
+		{
+			name:      "never skips reply in group",
+			mode:      config.TelegramReplyModeNever,
+			chatID:    "-1001234567890",
+			chatType:  "group",
+			wantReply: false,
+		},
+		{
+			name:      "group only fallback positive chat id is direct",
+			mode:      config.TelegramReplyModeGroupOnly,
+			chatID:    "12345",
+			chatType:  "",
+			wantReply: false,
+		},
+		{
+			name:      "group only fallback negative chat id is group",
+			mode:      config.TelegramReplyModeGroupOnly,
+			chatID:    "-1001234567890",
+			chatType:  "",
+			wantReply: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body []byte
+			caller := &stubCaller{
+				callFn: func(_ context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+					if !strings.Contains(url, "sendMessage") {
+						t.Fatalf("unexpected API call: %s", url)
+					}
+					body = append([]byte(nil), data.BodyRaw...)
+					return successResponse(t), nil
+				},
+			}
+			ch := newTestChannel(t, caller)
+			ch.tgCfg.ReplyMode = tt.mode
+
+			_, err := ch.Send(context.Background(), bus.OutboundMessage{
+				ChatID:           tt.chatID,
+				Content:          "Hello",
+				ReplyToMessageID: "42",
+				Context: bus.InboundContext{
+					Channel:  "telegram",
+					ChatID:   tt.chatID,
+					ChatType: tt.chatType,
+				},
+			})
+			require.NoError(t, err)
+
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(body, &payload))
+			reply, hasReply := payload["reply_parameters"]
+			require.Equal(t, tt.wantReply, hasReply, "reply_parameters presence")
+			if tt.wantReply {
+				replyParams, ok := reply.(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, float64(42), replyParams["message_id"])
+			}
+		})
+	}
+}
+
+func TestSend_MultiChunkReplyOnlyOnFirstMessage(t *testing.T) {
+	var bodies [][]byte
+	caller := &stubCaller{
+		callFn: func(_ context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			if !strings.Contains(url, "sendMessage") {
+				t.Fatalf("unexpected API call: %s", url)
+			}
+			bodies = append(bodies, append([]byte(nil), data.BodyRaw...))
+			return successResponse(t), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+
+	_, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:           "12345",
+		Content:          strings.Repeat("a", 4200),
+		ReplyToMessageID: "42",
+		Context: bus.InboundContext{
+			Channel:  "telegram",
+			ChatID:   "12345",
+			ChatType: "direct",
+		},
+	})
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(bodies), 2)
+
+	for i, body := range bodies {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(body, &payload))
+		_, hasReply := payload["reply_parameters"]
+		if i == 0 {
+			require.True(t, hasReply, "first chunk should reply")
+		} else {
+			require.False(t, hasReply, "chunk %d should not reply", i)
+		}
+	}
+}
+
 func TestSend_NotRunning(t *testing.T) {
 	caller := &stubCaller{
 		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
