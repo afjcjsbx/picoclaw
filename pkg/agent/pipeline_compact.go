@@ -201,6 +201,7 @@ func (p *Pipeline) rebuildAfterCompaction(
 	ts *turnState,
 	exec *turnExecution,
 ) bool {
+	exec.preparedCompactionAttempted = false
 	p.invalidateUsageAnchor(ts)
 	forgetSeenReads(ts.agent, ts.sessionKey)
 	rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)

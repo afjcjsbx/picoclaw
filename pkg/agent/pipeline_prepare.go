@@ -73,15 +73,16 @@ func (p *Pipeline) prepareCompactionBeforeTools(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if exec.preparedCompactionChecked {
+	if exec.preparedCompactionAttempted {
 		return
 	}
-	exec.preparedCompactionChecked = true
-	preparer.StartPreparedCompaction(ctx, &PrepareCompactionRequest{
+	if preparer.StartPreparedCompaction(ctx, &PrepareCompactionRequest{
 		SessionKey:         ts.sessionKey,
 		Protection:         exec.activeProtection(p.Cfg, ts.agent),
 		ActiveTurnMessages: ts.persistedMessagesSnapshot(),
-	})
+	}) {
+		exec.preparedCompactionAttempted = true
+	}
 }
 
 // prepareCompactionAtTurnEnd starts a background summary pass once the
