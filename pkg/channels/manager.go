@@ -1820,7 +1820,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 				if i > 0 && !waitChunkSpacing(ctx) {
 					return
 				}
-				chunkMsg := outboundChunkMessage(msg, chunk, i == 0, preserveReply)
+				chunkMsg := outboundChunkMessage(msg, chunk, i, preserveReply)
 				_, _ = m.sendWithRetry(ctx, name, w, chunkMsg)
 			}
 		case <-w.stop:
@@ -1851,14 +1851,14 @@ func (m *Manager) finalizedStreamActiveForMessage(channelName string, msg bus.Ou
 func outboundChunkMessage(
 	msg bus.OutboundMessage,
 	content string,
-	first bool,
+	chunkIndex int,
 	preserveReply bool,
 ) bus.OutboundMessage {
 	chunkMsg := msg
 	chunkMsg.Content = content
-	if !first && !preserveReply {
-		chunkMsg.ReplyToMessageID = ""
-		chunkMsg.Context.ReplyToMessageID = ""
+	if !preserveReply {
+		chunkMsg.ReplyToMessageID = ReplyTargetForChunk(msg.ReplyToMessageID, chunkIndex)
+		chunkMsg.Context.ReplyToMessageID = ReplyTargetForChunk(msg.Context.ReplyToMessageID, chunkIndex)
 	}
 	return chunkMsg
 }
@@ -2589,7 +2589,7 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 			if i > 0 && !waitChunkSpacing(ctx) {
 				return ctx.Err()
 			}
-			chunkMsg := outboundChunkMessage(msg, chunk, i == 0, preserveReply)
+			chunkMsg := outboundChunkMessage(msg, chunk, i, preserveReply)
 			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
 				return fmt.Errorf("send chunk %d/%d to %s:%s: %w",
 					i+1, len(chunks), channelName, outboundMessageChatID(msg), err)

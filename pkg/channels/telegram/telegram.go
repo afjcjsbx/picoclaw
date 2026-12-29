@@ -365,8 +365,8 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 	// The Manager already splits messages to ≤4000 chars (WithMaxMessageLength),
 	// so msg.Content is guaranteed to be within that limit. We still need to
 	// check if HTML expansion pushes it beyond Telegram's 4096-char API limit.
-	replyToID := msg.ReplyToMessageID
 	var messageIDs []string
+	sentChunks := 0
 	queue := []string{msg.Content}
 	if isToolFeedback && !terminalToolFeedback {
 		queue = []string{channels.InitialAnimatedToolFeedbackContent(toolFeedbackContent)}
@@ -409,7 +409,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 					chatType:      msg.Context.ChatType,
 					threadID:      threadID,
 					content:       content,
-					replyToID:     replyToID,
+					replyToID:     channels.ReplyTargetForChunk(msg.ReplyToMessageID, sentChunks),
 					mdFallback:    chunk,
 					useMarkdownV2: useMarkdownV2,
 					replyMarkup:   chunkMarkup,
@@ -418,7 +418,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 					return nil, err
 				}
 				messageIDs = append(messageIDs, msgID)
-				replyToID = ""
+				sentChunks++
 				continue
 			}
 
@@ -451,7 +451,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			chatType:      msg.Context.ChatType,
 			threadID:      threadID,
 			content:       content,
-			replyToID:     replyToID,
+			replyToID:     channels.ReplyTargetForChunk(msg.ReplyToMessageID, sentChunks),
 			mdFallback:    chunk,
 			useMarkdownV2: useMarkdownV2,
 			replyMarkup:   chunkMarkup,
@@ -460,8 +460,7 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 			return nil, err
 		}
 		messageIDs = append(messageIDs, msgID)
-		// Only the first chunk should be a reply; subsequent chunks are normal messages.
-		replyToID = ""
+		sentChunks++
 	}
 
 	if isToolFeedback && !terminalToolFeedback && len(messageIDs) > 0 {
