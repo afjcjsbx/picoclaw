@@ -504,96 +504,9 @@ func summaryTokensForProvider(provider providers.LLMProvider, summary string) in
 	})
 }
 
-type preparedBlockIdentity struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-type preparedAttachmentIdentity struct {
-	Type        string `json:"type,omitempty"`
-	Ref         string `json:"ref,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Filename    string `json:"filename,omitempty"`
-	ContentType string `json:"content_type,omitempty"`
-}
-
-type preparedToolCallIdentity struct {
-	ID        string         `json:"id"`
-	Type      string         `json:"type,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Function  string         `json:"function,omitempty"`
-	Arguments string         `json:"arguments,omitempty"`
-	Args      map[string]any `json:"args,omitempty"`
-	Extra     any            `json:"extra,omitempty"`
-}
-
-type preparedMessageIdentity struct {
-	Role             string                       `json:"role"`
-	Content          string                       `json:"content"`
-	ModelName        string                       `json:"model_name,omitempty"`
-	ReasoningContent string                       `json:"reasoning_content,omitempty"`
-	ToolCallID       string                       `json:"tool_call_id,omitempty"`
-	Media            []string                     `json:"media,omitempty"`
-	Attachments      []preparedAttachmentIdentity `json:"attachments,omitempty"`
-	SystemParts      []preparedBlockIdentity      `json:"system_parts,omitempty"`
-	ToolCalls        []preparedToolCallIdentity   `json:"tool_calls,omitempty"`
-}
-
-func canonicalPreparedMessage(msg providers.Message) preparedMessageIdentity {
-	out := preparedMessageIdentity{
-		Role:             msg.Role,
-		Content:          msg.Content,
-		ModelName:        msg.ModelName,
-		ReasoningContent: msg.ReasoningContent,
-		ToolCallID:       msg.ToolCallID,
-		Media:            msg.Media,
-	}
-	if len(msg.Attachments) > 0 {
-		out.Attachments = make([]preparedAttachmentIdentity, 0, len(msg.Attachments))
-		for _, attachment := range msg.Attachments {
-			out.Attachments = append(out.Attachments, preparedAttachmentIdentity{
-				Type:        attachment.Type,
-				Ref:         attachment.Ref,
-				URL:         attachment.URL,
-				Filename:    attachment.Filename,
-				ContentType: attachment.ContentType,
-			})
-		}
-	}
-	if len(msg.SystemParts) > 0 {
-		out.SystemParts = make([]preparedBlockIdentity, 0, len(msg.SystemParts))
-		for _, part := range msg.SystemParts {
-			out.SystemParts = append(out.SystemParts, preparedBlockIdentity{
-				Type: part.Type,
-				Text: part.Text,
-			})
-		}
-	}
-	if len(msg.ToolCalls) > 0 {
-		out.ToolCalls = make([]preparedToolCallIdentity, 0, len(msg.ToolCalls))
-		for _, call := range msg.ToolCalls {
-			identity := preparedToolCallIdentity{
-				ID:   call.ID,
-				Type: call.Type,
-				Name: call.Name,
-				Args: call.Arguments,
-			}
-			if call.Function != nil {
-				identity.Function = call.Function.Name
-				identity.Arguments = call.Function.Arguments
-			}
-			if call.ExtraContent != nil {
-				identity.Extra = call.ExtraContent
-			}
-			out.ToolCalls = append(out.ToolCalls, identity)
-		}
-	}
-	return out
-}
-
 // preparedPrefixHash fingerprints the exact messages a prepared summary
-// covers. Unlike promptPrefixHash (which still only hashes lengths), this
-// hashes content so pruning, rewrites or rollbacks invalidate the summary.
+// covers. It hashes the shared normalized message form so every content field
+// is covered and future providers.Message fields are included automatically.
 func preparedPrefixHash(history []providers.Message, end int) [sha256.Size]byte {
 	if end < 0 {
 		end = 0
@@ -603,7 +516,7 @@ func preparedPrefixHash(history []providers.Message, end int) [sha256.Size]byte 
 	}
 	hash := sha256.New()
 	for i := 0; i < end; i++ {
-		payload, err := json.Marshal(canonicalPreparedMessage(history[i]))
+		payload, err := json.Marshal(normalizeMessageForComparison(history[i]))
 		if err != nil {
 			payload = []byte(fmt.Sprintf("%#v", history[i]))
 		}
