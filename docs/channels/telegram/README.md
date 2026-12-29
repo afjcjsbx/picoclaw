@@ -45,7 +45,7 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
 | base_url         | string | No       | Custom Telegram Bot API server URL (e.g. `https://my-bot-api.example.com/bot`). Leave empty to use the official `api.telegram.org` endpoint |
 | proxy            | string | No       | Proxy URL for connecting to the Telegram API (e.g. http://127.0.0.1:7890) |
 | use_markdown_v2 | bool   | No       | Enable Telegram MarkdownV2 formatting                              |
-| reply_mode | string | No       | Reply quote behavior: `always` (default), `group_only` (skip reply quotes in private chats), or `never` |
+| reply_mode       | string | No       | Reply quote behavior: `always` (default), `group_only` (skip reply quotes in private chats), or `never` |
 | media_group_delay_ms | int | No       | Idle delay before processing Telegram media groups/albums. Defaults to 500 ms |
 | streaming.enabled | bool | No | `false` | Enable streaming replies that edit the bot message progressively as the agent generates text |
 | streaming.throttle_seconds | int | No | `0` | Minimum seconds between streaming edits |
