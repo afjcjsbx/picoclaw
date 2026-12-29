@@ -122,6 +122,10 @@ func (p *Pipeline) ExecuteTools(
 		feedback:  newToolFeedbackBatch(al, ts, exec),
 	}
 
+	// Start preparing the next compaction summary before tools run so a long
+	// tool batch can hide the summarization latency from the next LLM call.
+	p.prepareCompactionBeforeTools(turnCtx, ts, exec)
+
 	maxParallel := al.cfg.Agents.Defaults.MaxParallelToolCalls
 	segments := planToolBatch(ts, normalizedToolCalls, maxParallel)
 
@@ -263,13 +267,17 @@ toolLoop:
 			}
 		}
 		if !ts.opts.NoHistory && ts.opts.EnableSummary {
-			// Sized to the agent's own window, like the post-turn compaction in
-			// Finalize: the session outlives the model that served this turn.
-			al.contextManager.Compact(turnCtx, &CompactRequest{
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonSummarize,
-				Budget:     usableContextTokens(ts.agent),
-			})
+			if _, ok := al.contextManager.(CompactionPreparer); ok {
+				p.prepareCompactionAtTurnEnd(ts)
+			} else {
+				// Sized to the agent's own window, like the post-turn compaction in
+				// Finalize: the session outlives the model that served this turn.
+				al.contextManager.Compact(turnCtx, &CompactRequest{
+					SessionKey: ts.sessionKey,
+					Reason:     ContextCompressReasonSummarize,
+					Budget:     usableContextTokens(ts.agent),
+				})
+			}
 			forgetSeenReads(ts.agent, ts.sessionKey)
 		}
 		ts.setPhase(TurnPhaseCompleted)

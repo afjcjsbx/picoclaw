@@ -107,6 +107,50 @@ type CompactionHealthReporter interface {
 	RecordCompactionHealth(ctx context.Context, sessionKey string, outcome CompactionHealthOutcome)
 }
 
+// PrepareCompactionRequest asks a context manager to prepare a compaction
+// summary in the background, without mutating the live session.
+type PrepareCompactionRequest struct {
+	SessionKey string
+	// Protection optionally overrides the agent's head/tail policy (for
+	// example the active model's policy during a tool loop).
+	Protection *ContextProtection
+	// ActiveTurnMessages are the messages persisted by the turn in progress.
+	// They must never be folded into the prepared summary. Empty means the
+	// turn has ended and all history is eligible.
+	ActiveTurnMessages []providers.Message
+}
+
+// PreparedCompactionStatus is the outcome of trying to apply a prepared
+// compaction before an LLM call.
+type PreparedCompactionStatus int
+
+const (
+	// PreparedCompactionNone means no usable prepared summary exists.
+	PreparedCompactionNone PreparedCompactionStatus = iota
+	// PreparedCompactionRunning means a matching preparation pass is still in
+	// progress; the caller may proceed uncompressed when the request fits.
+	PreparedCompactionRunning
+	// PreparedCompactionApplied means the prepared summary was spliced into
+	// the session.
+	PreparedCompactionApplied
+)
+
+// CompactionPreparer is an optional extension implemented by context managers
+// that can summarize a snapshot of the session in the background and later
+// splice that summary when its covered messages are still unchanged.
+type CompactionPreparer interface {
+	// StartPreparedCompaction snapshots the session and starts at most one
+	// background preparation pass for it. It returns true when a new pass was
+	// started.
+	StartPreparedCompaction(ctx context.Context, req *PrepareCompactionRequest) bool
+	// ApplyPreparedCompaction splices a ready prepared summary into the session
+	// when it still matches the current transcript and policy.
+	ApplyPreparedCompaction(ctx context.Context, req *CompactRequest) (PreparedCompactionStatus, error)
+	// CancelPreparedCompaction discards any ready or in-flight prepared
+	// summary for the session.
+	CancelPreparedCompaction(sessionKey string)
+}
+
 // IngestRequest is the input to Ingest.
 type IngestRequest struct {
 	SessionKey string            // session identifier

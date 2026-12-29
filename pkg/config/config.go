@@ -968,6 +968,11 @@ type AgentDefaults struct {
 	// context window, clamped to 2,000-32,000 tokens); 0 disables the token
 	// budget and leaves only the message-count/user-message floors.
 	TailTokenBudget *int `json:"tail_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_TAIL_TOKEN_BUDGET"`
+	// PrepareCompaction prepares the next compaction summary in the background
+	// once the prompt enters the band below summarize_token_percent. nil uses
+	// the default (true); false makes every summary wait until an LLM call
+	// actually needs it.
+	PrepareCompaction *bool `json:"prepare_compaction,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_PREPARE_COMPACTION"`
 }
 
 // AuxiliaryModels sends background LLM work to a dedicated model_list entry

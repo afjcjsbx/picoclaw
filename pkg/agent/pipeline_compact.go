@@ -34,14 +34,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 	toolTokens := EstimateToolDefsTokens(toolDefs)
 	threshold := exec.activeSummarizeThreshold(ts.agent)
 	promptTokensNow := func() (int, bool) {
-		if promptTokens, anchored := p.anchoredPromptTokens(ts, exec, toolTokens); anchored {
-			return promptTokens, true
-		}
-		total := toolTokens
-		for _, m := range exec.messages {
-			total += estimateMessageTokensForProvider(provider, m)
-		}
-		return total, false
+		return p.promptTokensForTurn(ts, exec, provider, toolTokens)
 	}
 
 	var health CompactionHealthReporter
@@ -89,6 +82,65 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 					"threshold":     threshold,
 					"pass":          pass + 1,
 				})
+		}
+
+		if preparer, ok := p.ContextManager.(CompactionPreparer); ok {
+			status, applyErr := preparer.ApplyPreparedCompaction(ctx, &CompactRequest{
+				SessionKey:         ts.sessionKey,
+				Reason:             ContextCompressReasonThreshold,
+				Budget:             exec.activePromptBudget(),
+				Protection:         exec.activeProtection(p.Cfg, ts.agent),
+				ActiveTurnMessages: activeTurnMessageCount(ts, exec),
+			})
+			if applyErr != nil {
+				logger.DebugCF(
+					"agent",
+					"Prepared compaction could not be applied; falling back to synchronous compaction",
+					map[string]any{
+						"session_key": ts.sessionKey,
+						"error":       applyErr.Error(),
+					},
+				)
+			}
+			switch status {
+			case PreparedCompactionApplied:
+				logger.InfoCF("agent", "Applied prepared compaction before LLM call",
+					map[string]any{
+						"session_key":   ts.sessionKey,
+						"prompt_tokens": promptTokens,
+						"threshold":     threshold,
+						"pass":          pass + 1,
+					})
+				attempted = true
+				p.invalidateUsageAnchor(ts)
+				forgetSeenReads(ts.agent, ts.sessionKey)
+				rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
+				if !rebuilt.assembled {
+					// exec.history is stale and lacks this turn's messages: keep the prompt.
+					return
+				}
+				exec.messages = rebuilt.build(rebuilt.stable)
+				exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
+				continue
+			case PreparedCompactionRunning:
+				if !isOverContextBudgetForProvider(
+					provider,
+					exec.contextWindow,
+					exec.messages,
+					toolDefs,
+					exec.maxTokens,
+				) {
+					logger.InfoCF("agent", "Prepared compaction still running; deferring threshold compaction",
+						map[string]any{
+							"session_key":   ts.sessionKey,
+							"prompt_tokens": promptTokens,
+							"threshold":     threshold,
+							"pass":          pass + 1,
+						})
+					return
+				}
+				preparer.CancelPreparedCompaction(ts.sessionKey)
+			}
 		}
 
 		logger.InfoCF("agent", "Prompt reached summarize threshold, compacting before LLM call",

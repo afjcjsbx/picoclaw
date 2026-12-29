@@ -63,6 +63,9 @@ type legacyContextManager struct {
 
 	healthMu sync.Mutex
 	health   map[string]*compactionHealthState
+
+	preparedMu sync.Mutex
+	prepared   map[string]*preparedCompactionEntry
 }
 
 func (m *legacyContextManager) currentTime() time.Time {
@@ -337,6 +340,9 @@ func (m *legacyContextManager) Assemble(ctx context.Context, req *AssembleReques
 }
 
 func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest) error {
+	if m != nil && req != nil && req.Reason != ContextCompressReasonSummarize {
+		m.CancelPreparedCompaction(req.SessionKey)
+	}
 	completed := false
 	if m != nil && m.al != nil && req != nil && req.Reason != ContextCompressReasonManual {
 		m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, channels.CompactionStateRunning)
@@ -502,6 +508,7 @@ func (m *legacyContextManager) Clear(ctx context.Context, sessionKey string) err
 	if agent == nil || agent.Sessions == nil {
 		return fmt.Errorf("sessions not initialized")
 	}
+	m.CancelPreparedCompaction(sessionKey)
 	m.resetCompactionHealth(agent, sessionKey)
 	warnSessionStoreError(sessionKey, "set history", agent.Sessions.SetHistory(ctx, sessionKey, []providers.Message{}))
 	warnSessionStoreError(sessionKey, "set summary", agent.Sessions.SetSummary(ctx, sessionKey, ""))
@@ -640,6 +647,7 @@ func (m *legacyContextManager) forceCompression(
 	sessionKey string,
 	protection *ContextProtection,
 ) (compressionResult, bool) {
+	m.CancelPreparedCompaction(sessionKey)
 	agent := m.al.agentForSession(sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return compressionResult{}, false
