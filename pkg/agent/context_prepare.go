@@ -44,7 +44,6 @@ type preparedCompaction struct {
 // usable summary was produced.
 type preparedCompactionEntry struct {
 	sessionKey string
-	agentID    string
 	startedAt  time.Time
 	done       chan struct{}
 	cancel     context.CancelFunc
@@ -123,7 +122,6 @@ func (m *legacyContextManager) StartPreparedCompaction(
 	passCtx, cancel := context.WithTimeout(context.Background(), preparedCompactionTimeout)
 	entry := &preparedCompactionEntry{
 		sessionKey: req.SessionKey,
-		agentID:    agent.ID,
 		startedAt:  time.Now(),
 		done:       make(chan struct{}),
 		cancel:     cancel,
