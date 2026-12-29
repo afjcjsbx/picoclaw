@@ -647,7 +647,6 @@ func (m *legacyContextManager) forceCompression(
 	sessionKey string,
 	protection *ContextProtection,
 ) (compressionResult, bool) {
-	m.CancelPreparedCompaction(sessionKey)
 	agent := m.al.agentForSession(sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return compressionResult{}, false
