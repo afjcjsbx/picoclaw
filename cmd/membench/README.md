@@ -78,6 +78,10 @@ different provider, endpoint or model.
 Seahorse reserves output tokens, system prompt and tool definitions from this
 window, so the effective history budget is smaller than `--budget`.
 
+`--max-tokens` bounds answer-generation calls. Summarizer calls use the context
+manager's own compaction budget, and the judge is capped separately at 64
+output tokens because its verdict is only a short yes/no reply.
+
 ## Output
 
 - `eval_<mode>_<sample>.json`: per-sample results with every question's answer,

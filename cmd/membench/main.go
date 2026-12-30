@@ -83,7 +83,7 @@ func addEvalFlags(cmd *cobra.Command) {
 	f.StringVar(&flagDataset, "dataset", DatasetLoCoMo, "dataset: locomo or longmemeval_s")
 	f.StringVar(&flagMode, "mode", "all", "modes to run: seahorse, legacy, full, comma-separated list, or all")
 	f.IntVar(&flagBudget, "budget", 4000, "agent context_window token budget for seahorse/legacy modes")
-	f.IntVar(&flagMaxTokens, "max-tokens", 512, "max response tokens per LLM call")
+	f.IntVar(&flagMaxTokens, "max-tokens", 512, "max response tokens for answering model calls")
 	f.IntVar(&flagMaxSamples, "max-samples", 0, "max conversations/samples to evaluate (0 = all)")
 	f.IntVar(&flagLimit, "limit", 0, "max QA questions per sample (0 = all)")
 	f.StringVar(&flagEvalMode, "eval-mode", "llm", "evaluation mode (only llm/judge is supported)")
