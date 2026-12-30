@@ -86,6 +86,10 @@ window, so the effective history budget is smaller than `--budget`.
   `by_category`, `context_tokens`, `tokens_saved_pct`,
   `total_context_tokens` and summarizer token counters.
 
+A new `run`/`eval` clears previous `eval_*.json` and `results.json` files in
+`--out` before starting, so results from different datasets or modes are never
+mixed.
+
 `tokens_saved_pct` is computed from the initial answer call input tokens
 (`context_tokens`) against `full`. When `full` is not part of the run, the
 field is `null` and the table prints `N/A`.

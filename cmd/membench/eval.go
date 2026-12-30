@@ -469,6 +469,33 @@ func applyTokenSavings(aggs map[string]*AggMetrics) {
 	}
 }
 
+// CleanEvalResults removes previous per-sample and aggregated result files
+// from outDir before a new evaluation run, so report/aggregation never mixes
+// samples from different datasets or modes.
+func CleanEvalResults(outDir string) error {
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		isEvalFile := strings.HasPrefix(name, "eval_") && strings.HasSuffix(name, ".json")
+		if name != "results.json" && !isEvalFile {
+			continue
+		}
+		if err := os.Remove(filepath.Join(outDir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 // SaveResults writes per-sample eval results to JSON files.
 func SaveResults(results []EvalResult, outDir string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {

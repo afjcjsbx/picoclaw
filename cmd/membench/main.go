@@ -203,6 +203,10 @@ func runEval(cmd *cobra.Command, args []string) error {
 	log.Printf("Judge model=%s base=%s no-thinking=%v",
 		judgeOpts.Model, judgeOpts.BaseURL, judgeOpts.NoThinking)
 
+	if err := CleanEvalResults(flagOut); err != nil {
+		return fmt.Errorf("clean output dir: %w", err)
+	}
+
 	opts := evalOptions{
 		dataset:           ds.Name(),
 		outDir:            flagOut,

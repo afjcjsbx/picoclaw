@@ -4,12 +4,44 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
+
+func TestCleanEvalResults(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("eval_seahorse_s1.json")
+	mustWrite("eval_full_s1.json")
+	mustWrite("results.json")
+	mustWrite("notes.txt")
+	if err := os.Mkdir(filepath.Join(dir, "eval_dir.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanEvalResults(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []string{"eval_seahorse_s1.json", "eval_full_s1.json", "results.json"} {
+		if _, err := os.Stat(filepath.Join(dir, removed)); !os.IsNotExist(err) {
+			t.Errorf("%s was not removed", removed)
+		}
+	}
+	for _, kept := range []string{"notes.txt", "eval_dir.json"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("%s should have been kept: %v", kept, err)
+		}
+	}
+}
 
 func TestParseModes(t *testing.T) {
 	modes, err := parseModes("all")
