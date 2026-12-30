@@ -30,7 +30,10 @@ full-history raw baseline. It reports:
   conversation with `/compact`, then one isolated workspace copy per question.
 - `legacy`: PicoClaw's legacy context manager with the same token budget.
 - `full`: full-history raw baseline (no compaction or truncation). This is the
-  reference for `tokens_saved_pct`.
+  reference for `tokens_saved_pct`. It requires an answer model whose real
+  provider context window can hold the entire conversation; the evaluator fails
+  the sample if the provider reports a context-length overflow or if compaction
+  is triggered, rather than reporting a compacted history as `full`.
 
 Both answer and judge models must be configured; `--judge-model` defaults to
 `--model`, and the summarizer uses the same agent model.

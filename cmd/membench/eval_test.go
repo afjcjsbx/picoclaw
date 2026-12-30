@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -144,6 +145,64 @@ func (f *fakeProvider) Chat(
 }
 
 func (f *fakeProvider) GetDefaultModel() string { return "fake-model" }
+
+type errorProvider struct {
+	reply string
+	err   error
+}
+
+func (p *errorProvider) Chat(
+	_ context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return &providers.LLMResponse{Content: p.reply}, nil
+}
+
+func (p *errorProvider) GetDefaultModel() string { return "error-model" }
+
+func TestValidateFullBaseline(t *testing.T) {
+	if err := validateFullBaseline(countingSnapshot{}); err != nil {
+		t.Fatalf("healthy baseline rejected: %v", err)
+	}
+	overflow := countingSnapshot{contextOverflows: 1}
+	if err := validateFullBaseline(overflow); err == nil || !strings.Contains(err.Error(), "context window") {
+		t.Fatalf("overflow error = %v, want context window rejection", err)
+	}
+	compacted := countingSnapshot{summarizer: TokenUsage{Requests: 1}}
+	if err := validateFullBaseline(compacted); err == nil || !strings.Contains(err.Error(), "summarization") {
+		t.Fatalf("compaction error = %v, want summarization rejection", err)
+	}
+}
+
+func TestCountingProviderRecordsContextOverflow(t *testing.T) {
+	cp := newCountingProvider(&errorProvider{err: context.DeadlineExceeded}, false)
+	if _, err := cp.Chat(context.Background(), []providers.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "hello"},
+	}, nil, "m", nil); err == nil {
+		t.Fatal("expected error")
+	}
+	if got := cp.snapshot().contextOverflows; got != 0 {
+		t.Fatalf("deadline error counted as context overflow: %d", got)
+	}
+
+	cp = newCountingProvider(&errorProvider{err: errors.New("maximum context length exceeded")}, false)
+	if _, err := cp.Chat(context.Background(), []providers.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "hello"},
+	}, nil, "m", nil); err == nil {
+		t.Fatal("expected error")
+	}
+	if got := cp.snapshot().contextOverflows; got != 1 {
+		t.Fatalf("context overflows = %d, want 1", got)
+	}
+}
 
 func TestCountingProviderSplitsAnswerAndSummarizer(t *testing.T) {
 	fake := &fakeProvider{resp: &providers.LLMResponse{

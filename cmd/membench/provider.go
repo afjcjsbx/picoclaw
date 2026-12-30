@@ -49,13 +49,14 @@ func (u *TokenUsage) add(other TokenUsage) {
 // It therefore instruments the summarizer calls that bypass the session JSONL
 // usage ledger.
 type countingProvider struct {
-	inner         providers.LLMProvider
-	mu            sync.Mutex
-	answer        TokenUsage
-	firstAnswer   TokenUsage
-	summarizer    TokenUsage
-	capturePrompt bool
-	promptText    string
+	inner            providers.LLMProvider
+	mu               sync.Mutex
+	answer           TokenUsage
+	firstAnswer      TokenUsage
+	summarizer       TokenUsage
+	contextOverflows int
+	capturePrompt    bool
+	promptText       string
 }
 
 func newCountingProvider(inner providers.LLMProvider, capturePrompt bool) *countingProvider {
@@ -73,6 +74,11 @@ func (p *countingProvider) Chat(
 ) (*providers.LLMResponse, error) {
 	resp, err := p.inner.Chat(ctx, messages, tools, model, options)
 	if err != nil {
+		if isContextLimitError(err) {
+			p.mu.Lock()
+			p.contextOverflows++
+			p.mu.Unlock()
+		}
 		return resp, err
 	}
 	u := tokenUsageForCall(resp, messages, tools)
@@ -98,21 +104,63 @@ func (p *countingProvider) Chat(
 }
 
 type countingSnapshot struct {
-	answer      TokenUsage
-	firstAnswer TokenUsage
-	summarizer  TokenUsage
-	promptText  string
+	answer           TokenUsage
+	firstAnswer      TokenUsage
+	summarizer       TokenUsage
+	contextOverflows int
+	promptText       string
 }
 
 func (p *countingProvider) snapshot() countingSnapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return countingSnapshot{
-		answer:      p.answer,
-		firstAnswer: p.firstAnswer,
-		summarizer:  p.summarizer,
-		promptText:  p.promptText,
+		answer:           p.answer,
+		firstAnswer:      p.firstAnswer,
+		summarizer:       p.summarizer,
+		contextOverflows: p.contextOverflows,
+		promptText:       p.promptText,
 	}
+}
+
+// isContextLimitError mirrors the provider error classification used by the
+// agent loop's overflow-recovery path.
+func isContextLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"context_length_exceeded",
+		"context window",
+		"context_window",
+		"maximum context length",
+		"token limit",
+		"too many tokens",
+		"max_tokens",
+		"invalidparameter",
+		"prompt is too long",
+		"request too large",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateFullBaseline rejects a full-history baseline sample when the real
+// provider context window forced the agent to compact or trim the history.
+func validateFullBaseline(snap countingSnapshot) error {
+	if snap.contextOverflows > 0 {
+		return fmt.Errorf(
+			"full baseline exceeded the provider context window; refusing to treat compacted/truncated history as full")
+	}
+	if snap.summarizer.Requests > 0 {
+		return fmt.Errorf(
+			"full baseline triggered context summarization; refusing to treat a compacted history as full")
+	}
+	return nil
 }
 
 func isSummarizerCall(messages []providers.Message, tools []providers.ToolDefinition) bool {
@@ -348,6 +396,11 @@ func answerQuestionWithAgent(
 		return nil, err
 	}
 	snap := cp.snapshot()
+	if mode == modeFull {
+		if err := validateFullBaseline(snap); err != nil {
+			return nil, err
+		}
+	}
 	return &agentAnswer{
 		answer:            strings.TrimSpace(reply),
 		answerTokens:      snap.answer,
