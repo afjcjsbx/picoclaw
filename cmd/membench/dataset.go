@@ -101,6 +101,15 @@ func resolveDatasetFiles(path string, hints ...string) ([]string, error) {
 			"no %s dataset JSON files found in %q (pass the dataset file directly with --data)",
 			strings.Join(hints, "/"), path)
 	}
+	if len(files) > 1 {
+		names := make([]string, len(files))
+		for i, file := range files {
+			names[i] = filepath.Base(file)
+		}
+		return nil, fmt.Errorf(
+			"multiple %s dataset JSON files found in %q (%s); pass the dataset file directly with --data",
+			strings.Join(hints, "/"), path, strings.Join(names, ", "))
+	}
 	return files, nil
 }
 

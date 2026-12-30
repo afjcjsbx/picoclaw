@@ -22,7 +22,8 @@ full-history raw baseline. It reports:
   `xiaowu0162/longmemeval-cleaned` (file can be passed directly with `--data`).
   Sessions keep roles, dates and the `Current Date` prompt. The judge uses the
   official per-type prompts (temporal off-by-one, knowledge update,
-  single-session preference, abstention).
+  single-session preference, abstention). If a directory contains more than one
+  matching JSON file, pass the exact dataset file with `--data`.
 
 ## Modes
 

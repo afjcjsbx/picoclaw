@@ -106,6 +106,22 @@ func TestLongMemEvalDatasetLoad(t *testing.T) {
 	}
 }
 
+func TestLongMemEvalDatasetDirRejectsMultipleSMatches(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"longmemeval_s.json", "longmemeval_s_cleaned.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(`[]`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds, err := NewDataset("longmemeval_s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ds.Load(dir); err == nil || !strings.Contains(err.Error(), "multiple longmemeval_s dataset JSON files") {
+		t.Fatalf("Load(dir) error = %v, want multiple-match rejection", err)
+	}
+}
+
 func TestLongMemEvalDatasetDirPrefersSFile(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"longmemeval_oracle.json", "longmemeval_s.json"} {
