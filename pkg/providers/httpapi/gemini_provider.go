@@ -12,6 +12,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 // Type aliases for Gemini wire types defined in pkg/providers/common.
@@ -412,7 +413,11 @@ func parseGeminiResponse(resp *geminiGenerateContentResponse) *LLMResponse {
 				}
 			}
 			if part.FunctionCall != nil {
-				toolCalls = append(toolCalls, buildGeminiToolCall(part))
+				tc := buildGeminiToolCall(part)
+				if strings.TrimSpace(tc.ID) == "" {
+					tc.ID = protocoltypes.FallbackToolCallID(tc, len(toolCalls))
+				}
+				toolCalls = append(toolCalls, tc)
 			}
 		}
 		if candidate.FinishReason != "" {
@@ -483,9 +488,6 @@ func buildGeminiToolCall(part geminiPart) ToolCall {
 		toolCall.ExtraContent = &ExtraContent{
 			Google: &GoogleExtra{ThoughtSignature: thoughtSignature},
 		}
-	}
-	if strings.TrimSpace(toolCall.ID) == "" {
-		toolCall.ID = fmt.Sprintf("call_%s_%d", toolCall.Name, time.Now().UnixNano())
 	}
 
 	return toolCall
