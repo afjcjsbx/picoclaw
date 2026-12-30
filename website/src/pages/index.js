@@ -52,46 +52,6 @@ const CARDS = [
   ['Architecture', 'Agent loop, routing, hooks, runtime events.', '/docs/architecture'],
 ];
 
-// Original pixel-claw mark, coloured with a warm yellow → orange → red ramp.
-const CLAW_COLORS = {
-  Y: '#ffaf01',
-  T: '#ff8204',
-  O: '#ff5229',
-  R: '#e51300',
-  C: '#c4001d',
-};
-
-const CLAW_ROWS = [
-  'YY.........YY',
-  'YYYY.....YYYY',
-  'TTTTT...TTTTT',
-  '.OOOOO.OOOOO.',
-  '..RRRRRRRRR..',
-  '...RRRRRRR...',
-  '....CCCCC....',
-  '.....CCC.....',
-  '......C......',
-];
-
-function PixelClaw({className}) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 13 9"
-      role="img"
-      aria-label="PicoClaw pixel mark"
-      shapeRendering="crispEdges">
-      {CLAW_ROWS.map((row, y) =>
-        row.split('').map((ch, x) =>
-          ch === '.' ? null : (
-            <rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" fill={CLAW_COLORS[ch]} />
-          ),
-        ),
-      )}
-    </svg>
-  );
-}
-
 function PixelArrow({className}) {
   return (
     <svg
@@ -145,7 +105,7 @@ export default function Home() {
               PicoClaw Docs · Open source · Written in Go
             </div>
             <h1 className="pc-hero__title">
-              The featherweight <PixelClaw className="pc-pixel-inline" />
+              The featherweight
               <br />
               AI agent that fits anywhere.
             </h1>
