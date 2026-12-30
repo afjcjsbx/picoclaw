@@ -112,7 +112,7 @@ func RecallHitRate(evidenceIDs []string, conv *Conversation, retrievedContent st
 	turnMap := make(map[string]string, len(conv.Turns))
 	for i := range conv.Turns {
 		if conv.Turns[i].DiaID != "" {
-			turnMap[conv.Turns[i].DiaID] = conv.Turns[i].Text
+			turnMap[NormalizeDiaID(conv.Turns[i].DiaID)] = conv.Turns[i].Text
 		}
 	}
 

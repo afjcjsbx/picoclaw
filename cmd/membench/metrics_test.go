@@ -119,4 +119,15 @@ func TestRecallHitRate(t *testing.T) {
 			t.Errorf("RecallHitRate missing turn = %.4f, want 1.0 (unresolvable excluded)", got)
 		}
 	})
+
+	t.Run("normalizes turn dia ids", func(t *testing.T) {
+		conv := &Conversation{
+			ID:    "normalized",
+			Turns: []Turn{{DiaID: "D30:05", Text: "evidence text"}},
+		}
+		got := RecallHitRate([]string{"D30:5"}, conv, "evidence text")
+		if math.Abs(got-1.0) > 1e-9 {
+			t.Errorf("RecallHitRate normalized dia id = %.4f, want 1.0", got)
+		}
+	})
 }
