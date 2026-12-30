@@ -1,3 +1,5 @@
+//go:build !no_seahorse && !mipsle && !netbsd && !(freebsd && arm)
+
 package main
 
 import (

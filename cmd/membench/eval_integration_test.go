@@ -1,3 +1,5 @@
+//go:build !no_seahorse && !mipsle && !netbsd && !(freebsd && arm)
+
 package main
 
 import (
@@ -12,6 +14,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 type fakeChatRequest struct {
@@ -91,6 +97,26 @@ func newFakeLLMServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &calls
+}
+
+func TestSeahorseModeUsesSeahorseContextManager(t *testing.T) {
+	opts := evalOptions{
+		budget:    4000,
+		maxTokens: 512,
+		answer: LLMClientOptions{
+			Model: "test-model", BaseURL: "http://127.0.0.1:1/v1", APIKey: "k",
+		},
+	}
+	cfg := buildBenchConfig(t.TempDir(), modeSeahorse, opts)
+	msgBus := bus.NewMessageBus()
+	al := agent.NewAgentLoop(cfg, msgBus, &fakeProvider{resp: &providers.LLMResponse{Content: "ok"}})
+	defer func() {
+		al.Close()
+		msgBus.Close()
+	}()
+	if got := al.ContextManagerKind(); got != modeSeahorse {
+		t.Fatalf("seahorse mode context manager = %q, want %q", got, modeSeahorse)
+	}
 }
 
 func TestEvaluateModeEndToEndWithFakeServer(t *testing.T) {

@@ -240,6 +240,16 @@ type preparedSample struct {
 // conversation and (for seahorse/legacy) runs the real context-manager
 // compaction path until no more progress is possible. The resulting workspace
 // is then copied per question so questions never contaminate each other.
+func ensureBenchContextManager(al *agent.AgentLoop, mode string) error {
+	if mode != modeSeahorse {
+		return nil
+	}
+	if al.ContextManagerKind() != modeSeahorse {
+		return fmt.Errorf("seahorse context manager is unavailable; refusing to benchmark the legacy fallback as %q", mode)
+	}
+	return nil
+}
+
 func prepareBaseWorkspace(
 	ctx context.Context,
 	conv *Conversation,
@@ -265,6 +275,11 @@ func prepareBaseWorkspace(
 	cfg := buildBenchConfig(workspace, mode, opts)
 	msgBus := bus.NewMessageBus()
 	al := agent.NewAgentLoop(cfg, msgBus, cp)
+	if err := ensureBenchContextManager(al, mode); err != nil {
+		al.Close()
+		msgBus.Close()
+		return nil, err
+	}
 	if mode != modeFull {
 		for pass := 0; pass < maxPreparePasses; pass++ {
 			reply, err := al.ProcessDirect(ctx, "/compact", sessionKey)
@@ -321,6 +336,11 @@ func answerQuestionWithAgent(
 	cfg := buildBenchConfig(workspace, mode, opts)
 	msgBus := bus.NewMessageBus()
 	al := agent.NewAgentLoop(cfg, msgBus, cp)
+	if err := ensureBenchContextManager(al, mode); err != nil {
+		al.Close()
+		msgBus.Close()
+		return nil, err
+	}
 	reply, err := al.ProcessDirect(ctx, prompt, sessionKey)
 	al.Close()
 	msgBus.Close()

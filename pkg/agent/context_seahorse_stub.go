@@ -15,4 +15,13 @@ func newSeahorseContextManager(_ *AgentLoop) (ContextManager, error) {
 	return nil, fmt.Errorf("seahorse context manager is not available in this build")
 }
 
+// ContextManagerKind reports which context manager is active on this loop.
+// In builds without Seahorse support the legacy manager is always active.
+func (al *AgentLoop) ContextManagerKind() string {
+	if al == nil {
+		return ""
+	}
+	return "legacy"
+}
+
 func logSummarizerReloadTarget(ContextManager, *AgentRegistry, *config.Config) {}
