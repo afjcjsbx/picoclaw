@@ -1,26 +1,23 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"strings"
 	"time"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
-// LLMClient wraps an OpenAI-compatible chat completion endpoint.
+// LLMClient wraps the production provider layer for OpenAI-compatible chat
+// completion endpoints used by the judge.
 type LLMClient struct {
-	BaseURL    string
-	Model      string
-	APIKey     string
-	NoThinking bool // send chat_template_kwargs to disable thinking (llama.cpp specific)
-	MaxRetries int  // max retry attempts for transient errors (0 = no retry)
-	Headers    map[string]string
-	Client     *http.Client
+	provider   providers.LLMProvider
+	model      string
+	noThinking bool
+	maxRetries int // max retry attempts for transient errors (0 = no retry)
 }
 
 // LLMClientOptions configures the LLM client.
@@ -28,71 +25,34 @@ type LLMClientOptions struct {
 	BaseURL    string
 	Model      string
 	APIKey     string
-	Provider   string // provider protocol for the agent loop (default openai)
+	Provider   string // provider protocol (default openai)
 	Timeout    time.Duration
 	NoThinking bool
 	MaxRetries int // max retry attempts (default 3)
-	Headers    map[string]string
 }
 
-// NewLLMClient creates a client for an OpenAI-compatible chat completion API.
-func NewLLMClient(opts LLMClientOptions) *LLMClient {
-	if opts.Timeout == 0 {
+// NewLLMClient creates a client backed by the same provider implementation
+// used by the agent loop, so protocol routing and model-ID normalization match
+// the answer model.
+func NewLLMClient(opts LLMClientOptions) (*LLMClient, error) {
+	if opts.Timeout <= 0 {
 		opts.Timeout = 120 * time.Second
 	}
 	maxRetries := opts.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 3
 	}
-	headers := make(map[string]string, len(opts.Headers))
-	for k, v := range opts.Headers {
-		headers[k] = v
+	cfg := benchModelConfigNamed("membench-judge", opts)
+	provider, modelID, err := providers.CreateProviderFromConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create judge provider: %w", err)
 	}
 	return &LLMClient{
-		BaseURL:    strings.TrimRight(opts.BaseURL, "/"),
-		Model:      opts.Model,
-		APIKey:     opts.APIKey,
-		NoThinking: opts.NoThinking,
-		MaxRetries: maxRetries,
-		Headers:    headers,
-		Client: &http.Client{
-			Timeout: opts.Timeout,
-		},
-	}
-}
-
-func (c *LLMClient) applyHeaders(req *http.Request) {
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	for k, v := range c.Headers {
-		req.Header.Set(k, v)
-	}
-}
-
-type chatRequest struct {
-	Model              string         `json:"model"`
-	Messages           []chatMessage  `json:"messages"`
-	Temperature        float64        `json:"temperature"`
-	MaxTokens          int            `json:"max_tokens"`
-	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"` // llama.cpp
-	Think              *bool          `json:"think,omitempty"`                // Ollama
-	Thinking           map[string]any `json:"thinking,omitempty"`             // GLM (智谱)
-}
-
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content,omitempty"`
-		} `json:"message"`
-	} `json:"choices"`
+		provider:   provider,
+		model:      modelID,
+		noThinking: opts.NoThinking,
+		maxRetries: maxRetries,
+	}, nil
 }
 
 // Complete sends a chat completion request with the legacy defaults (512 max
@@ -113,7 +73,7 @@ func (c *LLMClient) CompleteWithOptions(
 		maxTokens = 512
 	}
 	sysContent := systemPrompt
-	if c.NoThinking {
+	if c.noThinking {
 		// Prepend /no_think tag — works with Ollama /v1 endpoint and
 		// Qwen chat templates where the JSON think field is ignored.
 		if sysContent == "" {
@@ -122,108 +82,79 @@ func (c *LLMClient) CompleteWithOptions(
 			sysContent = "/no_think\n" + sysContent
 		}
 	}
-	messages := []chatMessage{}
+	messages := make([]providers.Message, 0, 2)
 	if sysContent != "" {
-		messages = append(messages, chatMessage{Role: "system", Content: sysContent})
+		messages = append(messages, providers.Message{Role: "system", Content: sysContent})
 	}
-	messages = append(messages, chatMessage{Role: "user", Content: userPrompt})
+	messages = append(messages, providers.Message{Role: "user", Content: userPrompt})
 
-	body := chatRequest{
-		Model:       c.Model,
-		Messages:    messages,
-		Temperature: temperature,
-		MaxTokens:   maxTokens,
-	}
-	if c.NoThinking {
-		// llama.cpp: chat_template_kwargs
-		body.ChatTemplateKwargs = map[string]any{
-			"enable_thinking": false,
-		}
-		// Ollama (0.9+): think field
-		thinkFalse := false
-		body.Think = &thinkFalse
-		// GLM (智谱): thinking field
-		body.Thinking = map[string]any{
-			"type": "disabled",
-		}
+	options := map[string]any{
+		"max_tokens":  maxTokens,
+		"temperature": temperature,
 	}
 
-	jsonBody, err := json.Marshal(body)
-	if err != nil {
-		return "", fmt.Errorf("marshal request: %w", err)
-	}
-
-	endpoint := strings.TrimRight(c.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(jsonBody))
-	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
-	}
-	c.applyHeaders(req)
-
-	var respBody []byte
 	var lastErr error
-	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
+	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
 			backoff := time.Duration(1<<(attempt-1)) * time.Second // 1s, 2s, 4s, ...
-			log.Printf("LLM retry %d/%d after %v: %v", attempt, c.MaxRetries, backoff, lastErr)
+			log.Printf("LLM retry %d/%d after %v: %v", attempt, c.maxRetries, backoff, lastErr)
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			case <-time.After(backoff):
 			}
-			// Rebuild request (body reader is consumed)
-			req, err = http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(jsonBody))
-			if err != nil {
-				return "", fmt.Errorf("create request: %w", err)
+		}
+
+		resp, err := c.provider.Chat(ctx, messages, nil, c.model, options)
+		if err != nil {
+			lastErr = err
+			if !isTransientJudgeError(err) {
+				return "", err
 			}
-			c.applyHeaders(req)
-		}
-
-		var resp *http.Response
-		resp, lastErr = c.Client.Do(req)
-		if lastErr != nil {
-			continue // network/timeout error → retry
-		}
-
-		respBody, lastErr = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if lastErr != nil {
 			continue
 		}
-
-		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
-			continue // rate limit or server error → retry
+		if resp == nil {
+			return "", fmt.Errorf("empty LLM response")
 		}
-		if resp.StatusCode != 200 {
-			return "", fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
+		content := strings.TrimSpace(resp.Content)
+		// Strip any residual thinking blocks.
+		thinkEnd := "</" + "think>"
+		if idx := strings.Index(content, thinkEnd); idx >= 0 {
+			content = strings.TrimSpace(content[idx+len(thinkEnd):])
 		}
-
-		lastErr = nil
-		break
+		// Fallback: GLM/DeepSeek put thinking output in reasoning_content when thinking is enabled.
+		if content == "" && resp.ReasoningContent != "" {
+			content = strings.TrimSpace(resp.ReasoningContent)
+		}
+		if content == "" {
+			return "", fmt.Errorf("empty LLM response")
+		}
+		return content, nil
 	}
 	if lastErr != nil {
-		return "", fmt.Errorf("after %d retries: %w", c.MaxRetries, lastErr)
+		if c.maxRetries > 0 {
+			return "", fmt.Errorf("after %d retries: %w", c.maxRetries, lastErr)
+		}
+		return "", lastErr
 	}
+	return "", fmt.Errorf("empty LLM response")
+}
 
-	var chatResp chatResponse
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return "", fmt.Errorf("parse response: %w", err)
+func isTransientJudgeError(err error) bool {
+	if err == nil {
+		return false
 	}
-	if len(chatResp.Choices) == 0 {
-		return "", fmt.Errorf("no choices in response")
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
-	content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
-	// Strip any residual <think>...</think> blocks
-	if idx := strings.Index(content, "</think>"); idx >= 0 {
-		content = strings.TrimSpace(content[idx+len("</think>"):])
+	classified := providers.ClassifyError(err, "", "")
+	if classified == nil {
+		return false
 	}
-	// Fallback: GLM/DeepSeek put thinking output in reasoning_content when thinking is enabled
-	if content == "" && chatResp.Choices[0].Message.ReasoningContent != "" {
-		content = strings.TrimSpace(chatResp.Choices[0].Message.ReasoningContent)
+	switch classified.Reason {
+	case providers.FailoverRateLimit, providers.FailoverTimeout, providers.FailoverOverloaded, providers.FailoverNetwork:
+		return true
+	default:
+		return false
 	}
-	if content == "" {
-		return "", fmt.Errorf("empty LLM response")
-	}
-	return content, nil
 }

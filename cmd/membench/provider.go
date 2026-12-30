@@ -209,12 +209,16 @@ func noThinkingExtraBody(noThinking bool) map[string]any {
 }
 
 func benchModelConfig(opts LLMClientOptions) *config.ModelConfig {
+	return benchModelConfigNamed(benchModelAlias, opts)
+}
+
+func benchModelConfigNamed(modelName string, opts LLMClientOptions) *config.ModelConfig {
 	provider := strings.TrimSpace(opts.Provider)
 	if provider == "" {
 		provider = "openai"
 	}
 	mc := &config.ModelConfig{
-		ModelName: benchModelAlias,
+		ModelName: modelName,
 		Provider:  provider,
 		Model:     opts.Model,
 		APIBase:   opts.BaseURL,

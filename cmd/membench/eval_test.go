@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
@@ -259,18 +260,20 @@ func TestCountingProviderFallsBackToEstimator(t *testing.T) {
 
 func TestOpenCodeGoJudgeOptions(t *testing.T) {
 	oldModel, oldProvider, oldBase, oldKey := flagModel, flagProvider, flagAPIBase, flagAPIKey
-	oldJudgeModel, oldJudgeBase, oldJudgeKey := flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey
+	oldJudgeModel, oldJudgeProvider, oldJudgeBase, oldJudgeKey :=
+		flagJudgeModel, flagJudgeProvider, flagJudgeAPIBase, flagJudgeAPIKey
 	oldTimeout, oldRetries := flagTimeout, flagRetries
 	t.Cleanup(func() {
 		flagModel, flagProvider, flagAPIBase, flagAPIKey = oldModel, oldProvider, oldBase, oldKey
-		flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey = oldJudgeModel, oldJudgeBase, oldJudgeKey
+		flagJudgeModel, flagJudgeProvider, flagJudgeAPIBase, flagJudgeAPIKey =
+			oldJudgeModel, oldJudgeProvider, oldJudgeBase, oldJudgeKey
 		flagTimeout, flagRetries = oldTimeout, oldRetries
 	})
 	flagModel = "glm-5.3-flash"
 	flagProvider = "opencode-go"
 	flagAPIBase = "https://opencode.ai/inference/go"
 	flagAPIKey = "k"
-	flagJudgeModel, flagJudgeAPIBase, flagJudgeAPIKey = "", "", ""
+	flagJudgeModel, flagJudgeProvider, flagJudgeAPIBase, flagJudgeAPIKey = "", "", "", ""
 	flagTimeout, flagRetries = 120, 3
 
 	opts, err := buildLLMOptions()
@@ -281,15 +284,39 @@ func TestOpenCodeGoJudgeOptions(t *testing.T) {
 		t.Errorf("answer opts = %+v", opts)
 	}
 	judge := buildJudgeLLMOptions(opts)
-	if judge.Model != "glm-5.3-flash" {
-		t.Errorf("judge model = %q, want glm-5.3-flash", judge.Model)
+	if judge.Provider != "opencode-go" || judge.Model != "glm-5.3-flash" {
+		t.Errorf("judge = %+v, want inherited opencode-go/glm-5.3-flash", judge)
 	}
-	if judge.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
-		t.Errorf("judge base = %q", judge.BaseURL)
+	if judge.BaseURL != "https://opencode.ai/inference/go" {
+		t.Errorf("judge base = %q, want unmodified answer base", judge.BaseURL)
 	}
-	if judge.Headers["x-opencode-session"] == "" {
-		t.Errorf("judge missing x-opencode-session header: %+v", judge.Headers)
+
+	// Explicit judge provider/base/model/key override the answer settings.
+	flagJudgeProvider = "openai"
+	flagJudgeAPIBase = "http://judge.local/v1"
+	flagJudgeModel = "judge-model"
+	flagJudgeAPIKey = "judge-key"
+	judge = buildJudgeLLMOptions(opts)
+	if judge.Provider != "openai" || judge.BaseURL != "http://judge.local/v1" ||
+		judge.Model != "judge-model" || judge.APIKey != "judge-key" {
+		t.Errorf("judge override = %+v", judge)
 	}
+
+	// Model IDs are normalized through the same provider factory as the agent.
+	client, err := NewLLMClient(LLMClientOptions{
+		Provider: "opencode-go",
+		Model:    "opencode-go/glm-5.3-flash",
+		BaseURL:  "https://opencode.ai/inference/go",
+		APIKey:   "k",
+		Timeout:  time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLLMClient: %v", err)
+	}
+	if client.model != "glm-5.3-flash" {
+		t.Errorf("judge model ID = %q, want normalized glm-5.3-flash", client.model)
+	}
+
 	mc := benchModelConfig(opts)
 	if mc.Provider != "opencode-go" || mc.APIBase != "https://opencode.ai/inference/go" {
 		t.Errorf("model config = %+v", mc)

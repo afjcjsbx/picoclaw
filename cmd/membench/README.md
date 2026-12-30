@@ -66,10 +66,11 @@ go run ./cmd/membench report --out build/memout
 ```
 
 The provider protocol can be selected with `--provider` (for example
-`opencode-go`, with `--api-base https://opencode.ai/inference/go`); the judge
-client uses the same OpenAI-compatible chat endpoint and session header for
-that provider. Use `--judge-api-base` / `--judge-api-key` / `--judge-model` to
-score with a different endpoint or model.
+`opencode-go`, with `--api-base https://opencode.ai/inference/go`). The judge
+uses the same production provider layer, including model-ID normalization,
+protocol routing and session headers. Use `--judge-provider`,
+`--judge-api-base`, `--judge-api-key` and `--judge-model` to score with a
+different provider, endpoint or model.
 
 `--budget` sets the agent `context_window` for `seahorse` and `legacy` modes.
 Seahorse reserves output tokens, system prompt and tool definitions from this

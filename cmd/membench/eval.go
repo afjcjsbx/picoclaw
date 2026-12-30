@@ -114,7 +114,10 @@ func evaluateMode(
 	if err != nil {
 		return nil, err
 	}
-	judgeClient := NewLLMClient(opts.judge)
+	judgeClient, err := NewLLMClient(opts.judge)
+	if err != nil {
+		return nil, err
+	}
 	capturePrompt := dsName == DatasetLoCoMo
 
 	evalOne := func(conv *Conversation) (*EvalResult, error) {

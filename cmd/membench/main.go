@@ -31,6 +31,7 @@ var (
 	flagTimeout           int
 	flagRetries           int
 	flagJudgeModel        string
+	flagJudgeProvider     string
 	flagJudgeAPIBase      string
 	flagJudgeAPIKey       string
 	flagConcurrency       int
@@ -108,6 +109,7 @@ func addEvalFlags(cmd *cobra.Command) {
 	f.IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
 	f.IntVar(&flagRetries, "retries", 3, "max retry attempts for transient LLM errors (timeout/5xx/429)")
 	f.StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
+	f.StringVar(&flagJudgeProvider, "judge-provider", "", "provider protocol for judge scoring (defaults to --provider)")
 	f.StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
 	f.StringVar(&flagJudgeAPIKey, "judge-api-key", "", "API key for judge model (defaults to --api-key)")
 	f.IntVar(&flagConcurrency, "concurrency", 1, "number of concurrent QA evaluations per sample")
@@ -295,6 +297,9 @@ func buildLLMOptions() (LLMClientOptions, error) {
 
 func buildJudgeLLMOptions(answer LLMClientOptions) LLMClientOptions {
 	judge := answer
+	if strings.TrimSpace(flagJudgeProvider) != "" {
+		judge.Provider = strings.ToLower(strings.TrimSpace(flagJudgeProvider))
+	}
 	if flagJudgeModel != "" {
 		judge.Model = flagJudgeModel
 	}
@@ -303,22 +308,6 @@ func buildJudgeLLMOptions(answer LLMClientOptions) LLMClientOptions {
 	}
 	if flagJudgeAPIKey != "" {
 		judge.APIKey = flagJudgeAPIKey
-	}
-	// OpenCode Go exposes chat-completions models (including glm-5.3-flash)
-	// under {api_base}/openai/v1 and requires a session header on every call.
-	// The agent provider handles this itself; the judge LLMClient needs the
-	// resolved path and header supplied here.
-	if strings.EqualFold(judge.Provider, "opencode-go") {
-		base := strings.TrimRight(judge.BaseURL, "/")
-		if !strings.HasSuffix(base, "/openai/v1") {
-			judge.BaseURL = base + "/openai/v1"
-		}
-		if judge.Headers == nil {
-			judge.Headers = map[string]string{}
-		}
-		if _, ok := judge.Headers["x-opencode-session"]; !ok {
-			judge.Headers["x-opencode-session"] = "picoclaw-membench-judge"
-		}
 	}
 	return judge
 }
