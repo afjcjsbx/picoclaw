@@ -41,6 +41,11 @@ func messageText(raw json.RawMessage) string {
 
 func newFakeLLMServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
+	return newFakeLLMServerFailingOn(t, "")
+}
+
+func newFakeLLMServerFailingOn(t *testing.T, failSubstring string) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -55,6 +60,10 @@ func newFakeLLMServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 			joined.WriteByte('\n')
 		}
 		promptText := joined.String()
+		if failSubstring != "" && strings.Contains(promptText, failSubstring) {
+			http.Error(w, "simulated sample failure", http.StatusBadRequest)
+			return
+		}
 		promptTokens := len(promptText) / 4
 		if promptTokens < 1 {
 			promptTokens = 1
@@ -116,6 +125,49 @@ func TestSeahorseModeUsesSeahorseContextManager(t *testing.T) {
 	}()
 	if got := al.ContextManagerKind(); got != modeSeahorse {
 		t.Fatalf("seahorse mode context manager = %q, want %q", got, modeSeahorse)
+	}
+}
+
+func TestEvaluateModeContinuesAfterSampleFailure(t *testing.T) {
+	server, _ := newFakeLLMServerFailingOn(t, "POISON_SAMPLE")
+	base := server.URL + "/v1"
+	opts := evalOptions{
+		dataset:           DatasetLoCoMo,
+		budget:            4000,
+		maxTokens:         512,
+		concurrency:       1,
+		sampleConcurrency: 2,
+		answer: LLMClientOptions{
+			BaseURL: base, Model: "test-model", APIKey: "k",
+			Timeout: 10 * time.Second, MaxRetries: 0,
+		},
+		judge: LLMClientOptions{
+			BaseURL: base, Model: "test-model", APIKey: "k",
+			Timeout: 10 * time.Second, MaxRetries: 0,
+		},
+	}
+	makeConv := func(id, text string) Conversation {
+		return Conversation{
+			ID: id,
+			Turns: []Turn{
+				{Role: "user", Text: text, CreatedAt: time.Date(2023, 5, 8, 13, 56, 0, 0, time.UTC)},
+			},
+			Questions: []Question{{
+				ID: id + ":q0", Text: "What is the answer?", PromptText: "What is the answer?",
+				GoldAnswer: "Paris", Category: "1",
+			}},
+		}
+	}
+	convs := []Conversation{
+		makeConv("good", "A normal conversation."),
+		makeConv("bad", "POISON_SAMPLE causes a failing request."),
+	}
+	results, err := evaluateMode(context.Background(), DatasetLoCoMo, convs, modeFull, opts)
+	if err == nil || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("evaluateMode error = %v, want failure for bad sample", err)
+	}
+	if len(results) != 1 || results[0].SampleID != "good" {
+		t.Fatalf("results = %+v, want only the good sample", results)
 	}
 }
 

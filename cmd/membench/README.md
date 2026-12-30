@@ -90,6 +90,10 @@ A new `run`/`eval` clears previous `eval_*.json` and `results.json` files in
 `--out` before starting, so results from different datasets or modes are never
 mixed.
 
+If a sample fails, the evaluator logs the error and continues with the other
+samples and modes, still saving and printing the results collected so far; the
+command exits non-zero at the end to signal the failed samples.
+
 `tokens_saved_pct` is computed from the initial answer call input tokens
 (`context_tokens`) against `full`. When `full` is not part of the run, the
 field is `null` and the table prints `N/A`.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -222,22 +223,34 @@ func runEval(cmd *cobra.Command, args []string) error {
 	}
 
 	ctx := context.Background()
-	var allResults []EvalResult
+	var (
+		allResults []EvalResult
+		evalErrs   []error
+	)
 	for _, mode := range modes {
 		log.Printf("Evaluating mode=%s", mode)
 		results, err := evaluateMode(ctx, ds.Name(), convs, mode, opts)
 		if err != nil {
-			return fmt.Errorf("evaluate mode %s: %w", mode, err)
+			wrapped := fmt.Errorf("evaluate mode %s: %w", mode, err)
+			log.Printf("WARN: %v", wrapped)
+			evalErrs = append(evalErrs, wrapped)
 		}
 		allResults = append(allResults, results...)
 	}
-	if err := SaveResults(allResults, flagOut); err != nil {
-		return fmt.Errorf("save results: %w", err)
+	if len(allResults) > 0 {
+		if err := SaveResults(allResults, flagOut); err != nil {
+			return fmt.Errorf("save results: %w", err)
+		}
+		if err := SaveAggregated(allResults, flagOut); err != nil {
+			return fmt.Errorf("save aggregated: %w", err)
+		}
+		PrintComparison(allResults)
+	} else if len(evalErrs) == 0 {
+		PrintComparison(allResults)
 	}
-	if err := SaveAggregated(allResults, flagOut); err != nil {
-		return fmt.Errorf("save aggregated: %w", err)
+	if len(evalErrs) > 0 {
+		return errors.Join(evalErrs...)
 	}
-	PrintComparison(allResults)
 	return nil
 }
 

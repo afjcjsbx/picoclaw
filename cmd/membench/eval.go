@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -159,20 +160,19 @@ func evaluateMode(
 		sampleConc = 1
 	}
 	out := make([]*EvalResult, len(convs))
+	sampleErrs := make([]error, len(convs))
 	if sampleConc == 1 {
 		for ci := range convs {
 			res, err := evalOne(&convs[ci])
 			if err != nil {
-				return nil, err
+				log.Printf("WARN: sample failed: %v", err)
+				sampleErrs[ci] = err
+				continue
 			}
 			out[ci] = res
 		}
 	} else {
-		var (
-			wg       sync.WaitGroup
-			errMu    sync.Mutex
-			firstErr error
-		)
+		var wg sync.WaitGroup
 		sem := make(chan struct{}, sampleConc)
 		for ci := range convs {
 			wg.Add(1)
@@ -182,20 +182,14 @@ func evaluateMode(
 				defer func() { <-sem }()
 				res, err := evalOne(&convs[idx])
 				if err != nil {
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					errMu.Unlock()
+					log.Printf("WARN: sample failed: %v", err)
+					sampleErrs[idx] = err
 					return
 				}
 				out[idx] = res
 			}(ci)
 		}
 		wg.Wait()
-		if firstErr != nil {
-			return nil, firstErr
-		}
 	}
 	results := make([]EvalResult, 0, len(convs))
 	for _, res := range out {
@@ -203,7 +197,13 @@ func evaluateMode(
 			results = append(results, *res)
 		}
 	}
-	return results, nil
+	var failed []error
+	for _, err := range sampleErrs {
+		if err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return results, errors.Join(failed...)
 }
 
 func evaluateQuestions(
