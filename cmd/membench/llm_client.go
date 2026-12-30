@@ -55,12 +55,6 @@ func NewLLMClient(opts LLMClientOptions) (*LLMClient, error) {
 	}, nil
 }
 
-// Complete sends a chat completion request with the legacy defaults (512 max
-// tokens, temperature 0.1) and returns the assistant's reply.
-func (c *LLMClient) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
-	return c.CompleteWithOptions(ctx, systemPrompt, userPrompt, 512, 0.1)
-}
-
 // CompleteWithOptions sends a chat completion request with an explicit output
 // budget and sampling temperature. It is used by the evaluation judge.
 func (c *LLMClient) CompleteWithOptions(
