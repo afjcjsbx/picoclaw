@@ -50,17 +50,20 @@ type AgentInstance struct {
 	MaxInlineResultRunes  int
 	ToolTurnBudgetRunes   int
 	SummarizeTokenPercent int
-	LoopDetection         config.LoopDetectionConfig
-	Provider              providers.LLMProvider
-	Sessions              session.SessionStore
-	ContextBuilder        *ContextBuilder
-	Tools                 *tools.ToolRegistry
-	Definition            AgentContextDefinition
-	Subagents             *config.SubagentsConfig
-	SkillsFilter          []string
-	MCPServerAllowlist    map[string]struct{}
-	Candidates            []providers.FallbackCandidate
-	ImageCandidates       []providers.FallbackCandidate
+	// PrepareCompaction enables background preparation of the next compaction
+	// summary when the prompt approaches the summarize threshold.
+	PrepareCompaction  bool
+	LoopDetection      config.LoopDetectionConfig
+	Provider           providers.LLMProvider
+	Sessions           session.SessionStore
+	ContextBuilder     *ContextBuilder
+	Tools              *tools.ToolRegistry
+	Definition         AgentContextDefinition
+	Subagents          *config.SubagentsConfig
+	SkillsFilter       []string
+	MCPServerAllowlist map[string]struct{}
+	Candidates         []providers.FallbackCandidate
+	ImageCandidates    []providers.FallbackCandidate
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
@@ -317,6 +320,10 @@ func NewAgentInstance(
 	if summarizeTokenPercent == 0 {
 		summarizeTokenPercent = 75
 	}
+	prepareCompaction := true
+	if defaults.PrepareCompaction != nil {
+		prepareCompaction = *defaults.PrepareCompaction
+	}
 
 	protection := resolveContextProtection(defaults, limits.contextWindow, limits.maxTokens)
 
@@ -426,6 +433,7 @@ func NewAgentInstance(
 		RunBudget:             runBudget,
 		RunBudgetWarnAfter:    runBudgetWarnAfter,
 		SummarizeTokenPercent: summarizeTokenPercent,
+		PrepareCompaction:     prepareCompaction,
 		Protection:            protection,
 		LoopDetection:         defaults.LoopDetection.Normalized(),
 		Sessions:              sessions,
