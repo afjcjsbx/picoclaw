@@ -107,3 +107,11 @@ field is `null` and the table prints `N/A`.
 case-insensitive whitespace token-overlap F1; it does not apply the official
 LoCoMo punctuation, article and stemming normalization, so compare it only
 within this harness rather than with published LoCoMo F1 numbers.
+
+## Migration notes
+
+- The `membench ingest` subcommand was removed: `run`/`eval` now seed and
+  prepare workspaces automatically.
+- The token-retrieval `--eval-mode token` was removed; only LLM-judge
+  evaluation (`llm` / `judge`) is supported.
+- `--mode all` now runs `seahorse`, `legacy` and `full`.
