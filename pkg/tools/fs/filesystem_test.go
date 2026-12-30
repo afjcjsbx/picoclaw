@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"unicode/utf8"
@@ -1141,6 +1142,44 @@ func TestHostRW_Write(t *testing.T) {
 	content, err = os.ReadFile(testFile)
 	assert.NoError(t, err)
 	assert.Equal(t, newData, content)
+}
+
+// TestSandboxFs_WriteFile_Concurrent verifies concurrent writes to the same
+// target do not collide on temporary file names.
+func TestSandboxFs_WriteFile_Concurrent(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		workspace := t.TempDir()
+		sf := &sandboxFs{workspace: workspace}
+		const relPath = "sub/concurrent.txt"
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 32)
+		for i := 0; i < 32; i++ {
+			wg.Add(1)
+			go func(n int) {
+				defer wg.Done()
+				if err := sf.WriteFile(relPath, []byte{byte('A' + n%26)}); err != nil {
+					errs <- err
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+
+		for err := range errs {
+			t.Errorf("round %d: concurrent write error: %v", round, err)
+		}
+
+		got, err := os.ReadFile(filepath.Join(workspace, relPath))
+		assert.NoError(t, err)
+		assert.Len(t, got, 1)
+
+		entries, err := os.ReadDir(filepath.Join(workspace, "sub"))
+		assert.NoError(t, err)
+		for _, e := range entries {
+			assert.Equal(t, "concurrent.txt", e.Name(), "unexpected leftover temp file")
+		}
+	}
 }
 
 // TestRootRW_Write verifies the rootRW.Write helper function

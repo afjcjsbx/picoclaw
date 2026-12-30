@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,54 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
+
+func TestWriteSnapshot_Concurrent(t *testing.T) {
+	for round := 0; round < 3; round++ {
+		dir := t.TempDir()
+		outputPath := filepath.Join(dir, "snapshot.tar.gz")
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 24)
+		for i := 0; i < 24; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				plan := &backupPlan{manifest: Manifest{
+					Format:        "picoclaw-backup",
+					FormatVersion: 1,
+					CreatedAt:     time.Now().UTC(),
+					Home:          "/tmp/home",
+					Platform:      "test",
+				}}
+				if err := writeSnapshot(outputPath, plan, CreateOptions{}); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+
+		for err := range errs {
+			t.Errorf("round %d: concurrent snapshot error: %v", round, err)
+		}
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "directory should contain only the final archive")
+		require.Equal(t, "snapshot.tar.gz", entries[0].Name())
+
+		f, err := os.Open(outputPath)
+		require.NoError(t, err)
+		gz, err := gzip.NewReader(f)
+		require.NoError(t, err)
+		tr := tar.NewReader(gz)
+		hdr, err := tr.Next()
+		require.NoError(t, err)
+		require.Equal(t, ManifestName, hdr.Name)
+		require.NoError(t, gz.Close())
+		require.NoError(t, f.Close())
+	}
+}
 
 func TestCreateRestoreRoundTrip(t *testing.T) {
 	source := newTestInstallation(t)

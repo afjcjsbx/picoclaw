@@ -316,11 +316,13 @@ func writeSnapshot(outputPath string, plan *backupPlan, opts CreateOptions) (ret
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
-	tmpPath := fmt.Sprintf("%s.tmp-%d-%d", outputPath, os.Getpid(), time.Now().UnixNano())
-	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	// CreateTemp guarantees a unique name even when concurrent snapshots race
+	// within the same process.
+	file, err := os.CreateTemp(filepath.Dir(outputPath), filepath.Base(outputPath)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temporary output: %w", err)
 	}
+	tmpPath := file.Name()
 	defer func() {
 		if retErr != nil {
 			_ = file.Close()

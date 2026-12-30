@@ -15,7 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
@@ -1898,6 +1898,29 @@ func (h *hostFs) Open(path string) (fs.File, error) {
 	return f, nil
 }
 
+// sandboxTempSeq distinguishes temporary files created by concurrent writers
+// in this process; O_EXCL handles collisions across processes or stale files.
+var sandboxTempSeq atomic.Uint64
+
+// createTempInRoot creates a uniquely named temporary file in dir under root.
+func createTempInRoot(root *os.Root, dir string) (string, *os.File, error) {
+	for attempt := 0; attempt < 100; attempt++ {
+		name := fmt.Sprintf(".tmp-%d-%d", os.Getpid(), sandboxTempSeq.Add(1))
+		relPath := name
+		if dir != "." && dir != "/" && dir != "" {
+			relPath = filepath.Join(dir, name)
+		}
+		f, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return relPath, f, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, fmt.Errorf("could not allocate unique temporary file in %s", dir)
+}
+
 // sandboxFs is a sandboxed fileSystem that operates within a strictly defined workspace using os.Root.
 type sandboxFs struct {
 	workspace string
@@ -1957,11 +1980,8 @@ func (r *sandboxFs) WriteFile(path string, data []byte) error {
 
 		// Use atomic write pattern with explicit sync for flash storage reliability.
 		// Using 0o600 (owner read/write only) for secure default permissions.
-		tmpRelPath := fmt.Sprintf(".tmp-%d-%d", os.Getpid(), time.Now().UnixNano())
-
-		tmpFile, err := root.OpenFile(tmpRelPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		tmpRelPath, tmpFile, err := createTempInRoot(root, dir)
 		if err != nil {
-			root.Remove(tmpRelPath)
 			return fmt.Errorf("failed to open temp file: %w", err)
 		}
 
@@ -1990,7 +2010,11 @@ func (r *sandboxFs) WriteFile(path string, data []byte) error {
 		}
 
 		// Sync directory to ensure rename is durable
-		if dirFile, err := root.Open("."); err == nil {
+		openDir := dir
+		if openDir == "." || openDir == "/" || openDir == "" {
+			openDir = "."
+		}
+		if dirFile, err := root.Open(openDir); err == nil {
 			_ = dirFile.Sync()
 			_ = dirFile.Close()
 		}
