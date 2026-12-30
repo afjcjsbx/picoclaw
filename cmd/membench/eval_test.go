@@ -323,6 +323,33 @@ func TestOpenCodeGoJudgeOptions(t *testing.T) {
 	}
 }
 
+func TestBuildLLMOptionsRejectsZeroRetries(t *testing.T) {
+	oldModel, oldRetries := flagModel, flagRetries
+	oldProvider, oldBase, oldTimeout := flagProvider, flagAPIBase, flagTimeout
+	t.Cleanup(func() {
+		flagModel, flagRetries = oldModel, oldRetries
+		flagProvider, flagAPIBase, flagTimeout = oldProvider, oldBase, oldTimeout
+	})
+	flagModel = "test-model"
+	flagRetries = 0
+	flagProvider, flagAPIBase, flagTimeout = "", "", 120
+	if _, err := buildLLMOptions(); err == nil || !strings.Contains(err.Error(), "--retries must be >= 1") {
+		t.Fatalf("buildLLMOptions error = %v, want retry validation error", err)
+	}
+}
+
+func TestBuildBenchConfigPropagatesRetries(t *testing.T) {
+	opts := evalOptions{
+		budget:    4000,
+		maxTokens: 512,
+		answer:    LLMClientOptions{Model: "test-model", BaseURL: "http://127.0.0.1:1/v1", MaxRetries: 5},
+	}
+	cfg := buildBenchConfig(t.TempDir(), modeSeahorse, opts)
+	if got := cfg.Agents.Defaults.MaxLLMRetries; got != 5 {
+		t.Fatalf("MaxLLMRetries = %d, want 5", got)
+	}
+}
+
 func TestBuildBenchConfigModes(t *testing.T) {
 	opts := evalOptions{
 		budget:    4000,

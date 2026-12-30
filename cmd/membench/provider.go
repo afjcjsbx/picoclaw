@@ -254,6 +254,9 @@ func buildBenchConfig(workspace, mode string, opts evalOptions) *config.Config {
 	cfg.Agents.Defaults.Provider = "openai"
 	cfg.Agents.Defaults.MaxTokens = opts.maxTokens
 	cfg.Agents.Defaults.ContextWindow = opts.budget
+	if opts.answer.MaxRetries > 0 {
+		cfg.Agents.Defaults.MaxLLMRetries = opts.answer.MaxRetries
+	}
 	cfg.Agents.Defaults.MaxToolIterations = benchMaxToolIters
 	cfg.Agents.Defaults.Temperature = float64Ptr(0)
 	cfg.Agents.Defaults.Memory = config.MemoryConfig{}

@@ -36,7 +36,8 @@ full-history raw baseline. It reports:
   is triggered, rather than reporting a compacted history as `full`.
 
 Both answer and judge models must be configured; `--judge-model` defaults to
-`--model`, and the summarizer uses the same agent model.
+`--model`, and the summarizer uses the same agent model. `--retries` (>= 1)
+sets the transient-error retry budget for answer, summarizer and judge calls.
 
 ## Usage
 

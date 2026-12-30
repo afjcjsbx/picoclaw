@@ -107,7 +107,7 @@ func addEvalFlags(cmd *cobra.Command) {
 		"disable thinking mode via chat_template_kwargs / think / thinking fields",
 	)
 	f.IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
-	f.IntVar(&flagRetries, "retries", 3, "max retry attempts for transient LLM errors (timeout/5xx/429)")
+	f.IntVar(&flagRetries, "retries", 3, "max retry attempts (>=1) for transient LLM errors (timeout/5xx/429)")
 	f.StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
 	f.StringVar(&flagJudgeProvider, "judge-provider", "", "provider protocol for judge scoring (defaults to --provider)")
 	f.StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
@@ -283,6 +283,9 @@ func buildLLMOptions() (LLMClientOptions, error) {
 	}
 	if flagTimeout <= 0 {
 		return LLMClientOptions{}, fmt.Errorf("--timeout must be > 0, got %d", flagTimeout)
+	}
+	if flagRetries <= 0 {
+		return LLMClientOptions{}, fmt.Errorf("--retries must be >= 1, got %d", flagRetries)
 	}
 	return LLMClientOptions{
 		BaseURL:    base,
