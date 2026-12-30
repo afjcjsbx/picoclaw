@@ -36,6 +36,13 @@ full-history raw baseline. It reports:
   the sample if the provider reports a context-length overflow or if compaction
   is triggered, rather than reporting a compacted history as `full`.
 
+Methodology note: `seahorse` exposes `short_grep`/`short_expand` through the real
+Seahorse context manager, while `legacy` and `full` run with all tools disabled.
+Accuracy differences therefore include the retrieval-tool capability, not only
+context management. `tokens_saved_pct` compares only the initial answer call;
+the total answer-phase tokens (including tool iterations) are reported
+separately as `answer_context_tokens`.
+
 Both answer and judge models must be configured; `--judge-model` defaults to
 `--model`, and the summarizer uses the same agent model. `--retries` (>= 1)
 sets the transient-error retry budget for answer, summarizer and judge calls.
