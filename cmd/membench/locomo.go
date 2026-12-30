@@ -113,6 +113,7 @@ func locomoSampleToConversation(sample *locomoSampleJSON) (Conversation, error) 
 		}
 		dateRaw := rawJSONString(sample.Conversation[sessionName+"_date_time"])
 		createdAt := parseSessionDate(dateRaw)
+		sessionHasTurns := false
 		for ti, turn := range turns {
 			if turn.Text == "" && turn.BlipCaption == "" {
 				continue
@@ -143,7 +144,7 @@ func locomoSampleToConversation(sample *locomoSampleJSON) (Conversation, error) 
 				created = created.Add(time.Duration(ti) * time.Second)
 			}
 			dateLabel := ""
-			if ti == 0 {
+			if !sessionHasTurns {
 				dateLabel = dateRaw
 			}
 			conv.Turns = append(conv.Turns, Turn{
@@ -154,6 +155,7 @@ func locomoSampleToConversation(sample *locomoSampleJSON) (Conversation, error) 
 				DiaID:     turn.DiaID,
 				DateLabel: dateLabel,
 			})
+			sessionHasTurns = true
 		}
 	}
 

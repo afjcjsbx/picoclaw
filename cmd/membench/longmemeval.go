@@ -66,6 +66,7 @@ func longMemEvalInstanceToConversation(inst *longMemEvalInstance) (Conversation,
 	for si, session := range inst.HaystackSessions {
 		dateRaw := strings.TrimSpace(inst.HaystackDates[si])
 		createdAt := parseSessionDate(dateRaw)
+		sessionHasTurns := false
 		for ti, msg := range session {
 			content := rawMessageContent(msg.Content)
 			if content == "" {
@@ -80,7 +81,7 @@ func longMemEvalInstanceToConversation(inst *longMemEvalInstance) (Conversation,
 				created = created.Add(time.Duration(ti) * time.Second)
 			}
 			dateLabel := ""
-			if ti == 0 {
+			if !sessionHasTurns {
 				dateLabel = dateRaw
 			}
 			conv.Turns = append(conv.Turns, Turn{
@@ -89,6 +90,7 @@ func longMemEvalInstanceToConversation(inst *longMemEvalInstance) (Conversation,
 				CreatedAt: created,
 				DateLabel: dateLabel,
 			})
+			sessionHasTurns = true
 		}
 	}
 

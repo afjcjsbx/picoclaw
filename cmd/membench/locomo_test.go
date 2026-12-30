@@ -84,6 +84,28 @@ func TestGoldAnswerString(t *testing.T) {
 	}
 }
 
+func TestLocomoDateLabelOnFirstNonEmptyTurn(t *testing.T) {
+	sample := &locomoSampleJSON{
+		SampleID: "conv-empty-first",
+		Conversation: map[string]json.RawMessage{
+			"speaker_a":           json.RawMessage(`"A"`),
+			"speaker_b":           json.RawMessage(`"B"`),
+			"session_1_date_time": json.RawMessage(`"1:56 pm on 8 May, 2023"`),
+			"session_1":           json.RawMessage(`[{"speaker":"A","dia_id":"D1:1","text":""},{"speaker":"A","dia_id":"D1:2","text":"hello"}]`),
+		},
+	}
+	conv, err := locomoSampleToConversation(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(conv.Turns))
+	}
+	if conv.Turns[0].DateLabel != "1:56 pm on 8 May, 2023" {
+		t.Errorf("DateLabel = %q, want session date", conv.Turns[0].DateLabel)
+	}
+}
+
 func TestLocomoSessionNames(t *testing.T) {
 	conv := map[string]json.RawMessage{
 		"session_2":           {},

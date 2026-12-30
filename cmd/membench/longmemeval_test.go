@@ -106,6 +106,32 @@ func TestLongMemEvalDatasetLoad(t *testing.T) {
 	}
 }
 
+func TestLongMemEvalDateLabelOnFirstNonEmptyMessage(t *testing.T) {
+	inst := &longMemEvalInstance{
+		QuestionID:   "q-empty-first",
+		QuestionType: "single-session-user",
+		Question:     "What?",
+		Answer:       json.RawMessage(`"yes"`),
+		HaystackDates: []string{
+			"2023/04/10 (Mon) 17:50",
+		},
+		HaystackSessions: [][]longMemEvalMessage{{
+			{Role: "user", Content: json.RawMessage(`""`)},
+			{Role: "user", Content: json.RawMessage(`"hello"`)},
+		}},
+	}
+	conv, err := longMemEvalInstanceToConversation(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(conv.Turns))
+	}
+	if conv.Turns[0].DateLabel != "2023/04/10 (Mon) 17:50" {
+		t.Errorf("DateLabel = %q, want session date", conv.Turns[0].DateLabel)
+	}
+}
+
 func TestLongMemEvalDatasetDirRejectsMultipleSMatches(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"longmemeval_s.json", "longmemeval_s_cleaned.json"} {
