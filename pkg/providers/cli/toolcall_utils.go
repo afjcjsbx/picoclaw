@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 // buildCLIToolsPrompt creates the tool definitions section for a CLI provider system prompt.
@@ -106,4 +108,17 @@ func NormalizeToolCall(tc ToolCall) ToolCall {
 	}
 
 	return normalized
+}
+
+// NormalizeToolCalls normalizes every call and resolves call ids for a turn:
+// blank ids get the deterministic fallback from protocoltypes, duplicate ids
+// get a deterministic "_d<n>" suffix. The same id is then used for the stored
+// assistant message and every matching tool result.
+func NormalizeToolCalls(toolCalls []ToolCall) []ToolCall {
+	out := make([]ToolCall, 0, len(toolCalls))
+	for _, tc := range toolCalls {
+		out = append(out, NormalizeToolCall(tc))
+	}
+	protocoltypes.EnsureToolCallIDs(out)
+	return out
 }

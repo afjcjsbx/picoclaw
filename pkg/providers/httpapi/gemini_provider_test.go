@@ -796,8 +796,9 @@ func TestGeminiProvider_ChatStreamCoalescesToolCallWithoutWireID(t *testing.T) {
 		t.Fatalf("ToolCalls len = %d, want 1", len(resp.ToolCalls))
 	}
 	tc := resp.ToolCalls[0]
-	if tc.ID != "search#1" {
-		t.Fatalf("ToolCall ID = %q, want %q", tc.ID, "search#1")
+	// Deterministic fallback id pinned to the first (coalesced) part; no clock.
+	if tc.ID != "call_search_a739d5182710" {
+		t.Fatalf("ToolCall ID = %q, want %q", tc.ID, "call_search_a739d5182710")
 	}
 	if tc.Name != "search" {
 		t.Fatalf("ToolCall Name = %q, want %q", tc.Name, "search")
@@ -1159,5 +1160,54 @@ func TestGeminiProvider_ChatAllowsMissingAPIKeyForCustomAPIBase(t *testing.T) {
 	}
 	if resp.Content != "ok" {
 		t.Fatalf("Content = %q, want %q", resp.Content, "ok")
+	}
+}
+
+func TestGeminiProvider_ChatFallsBackToDeterministicCallID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{
+					"parts": []any{
+						map[string]any{
+							"functionCall": map[string]any{
+								"name": "search",
+								"args": map[string]any{"q": "hello"},
+							},
+						},
+					},
+				},
+				"finishReason": "STOP",
+			}},
+		})
+	}))
+	defer server.Close()
+
+	provider := NewGeminiProvider("test-key", server.URL, "", "", 0, nil, nil)
+	chat := func() *LLMResponse {
+		resp, err := provider.Chat(
+			t.Context(),
+			[]Message{{Role: "user", Content: "hello"}},
+			nil,
+			"gemini-2.5-flash",
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("Chat() error = %v", err)
+		}
+		if len(resp.ToolCalls) != 1 {
+			t.Fatalf("ToolCalls len = %d, want 1", len(resp.ToolCalls))
+		}
+		return resp
+	}
+
+	first := chat()
+	second := chat()
+	if first.ToolCalls[0].ID != second.ToolCalls[0].ID {
+		t.Fatalf("fallback id is not deterministic: %q != %q", first.ToolCalls[0].ID, second.ToolCalls[0].ID)
+	}
+	if !strings.HasPrefix(first.ToolCalls[0].ID, "call_search_") {
+		t.Fatalf("fallback id = %q, want call_search_ prefix", first.ToolCalls[0].ID)
 	}
 }

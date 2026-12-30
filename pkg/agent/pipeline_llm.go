@@ -876,11 +876,10 @@ func (p *Pipeline) CallLLM(
 	}
 	cancelConfiguredStreamingLLM(turnCtx, exec)
 
-	// Tool-call path: normalize and prepare for tool execution
-	exec.normalizedToolCalls = make([]providers.ToolCall, 0, len(exec.response.ToolCalls))
-	for _, tc := range exec.response.ToolCalls {
-		exec.normalizedToolCalls = append(exec.normalizedToolCalls, cliprovider.NormalizeToolCall(tc))
-	}
+	// Tool-call path: normalize and prepare for tool execution. Missing and
+	// duplicate call ids are resolved here, once, so the stored assistant
+	// message, every tool result and replay all agree on the same ids.
+	exec.normalizedToolCalls = cliprovider.NormalizeToolCalls(exec.response.ToolCalls)
 
 	toolNames := make([]string, 0, len(exec.normalizedToolCalls))
 	for _, tc := range exec.normalizedToolCalls {
