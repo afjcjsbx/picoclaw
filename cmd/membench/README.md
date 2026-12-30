@@ -98,3 +98,8 @@ command exits non-zero at the end to signal the failed samples.
 `tokens_saved_pct` is computed from the initial answer call input tokens
 (`context_tokens`) against `full`. When `full` is not part of the run, the
 field is `null` and the table prints `N/A`.
+
+`accuracy_pct` comes from the LLM judge. `f1` / `token_f1` is a diagnostic
+case-insensitive whitespace token-overlap F1; it does not apply the official
+LoCoMo punctuation, article and stemming normalization, so compare it only
+within this harness rather than with published LoCoMo F1 numbers.
