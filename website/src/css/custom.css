@@ -1,7 +1,7 @@
 /*
  * PicoClaw docs theme: warm off-white / steel-black surfaces, 1px grid
- * borders, mono uppercase labels, tight display type and a pixel
- * yellow→orange→red accent ramp. All code, SVGs and assets are original.
+ * borders, mono uppercase labels, tight display type and a cobalt blue
+ * accent ramp shared with the web UI. All code, SVGs and assets are original.
  */
 
 /* ------------------------------------------------------------------ */
@@ -18,7 +18,7 @@
   --pc-text: #1c1c1f;
   --pc-text-2: #34343a;
   --pc-muted: #6d6d78;
-  --pc-link: #b83a00;
+  --pc-link: #1d4ed8;
 
   --pc-action-bg: #101013;
   --pc-action-fg: #fafaf4;
@@ -28,8 +28,8 @@
   --pc-invert-fg: #fafaf4;
   --pc-invert-muted: #a1a1aa;
 
-  --pc-orange: #ff5229;
-  --pc-tangerine: #ff8204;
+  --pc-orange: #2563eb;
+  --pc-tangerine: #1d4ed8;
   --pc-yellow: #ffaf01;
   --pc-red: #e51300;
   --pc-crimson: #c4001d;
@@ -40,13 +40,13 @@
   --pc-font-mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Infima / Docusaurus mapping */
-  --ifm-color-primary: #c23700;
-  --ifm-color-primary-dark: #ad3100;
-  --ifm-color-primary-darker: #9e2d00;
-  --ifm-color-primary-darkest: #7a2300;
-  --ifm-color-primary-light: #d8460b;
-  --ifm-color-primary-lighter: #e14b0e;
-  --ifm-color-primary-lightest: #f57a44;
+  --ifm-color-primary: #2563eb;
+  --ifm-color-primary-dark: #1d4ed8;
+  --ifm-color-primary-darker: #1e40af;
+  --ifm-color-primary-darkest: #1e3a8a;
+  --ifm-color-primary-light: #3b82f6;
+  --ifm-color-primary-lighter: #60a5fa;
+  --ifm-color-primary-lightest: #93c5fd;
 
   --ifm-background-color: var(--pc-bg);
   --ifm-background-surface-color: var(--pc-surface);
@@ -90,7 +90,7 @@
   --ifm-footer-background-color: var(--pc-invert-bg);
   --ifm-footer-color: #c9c9c4;
   --ifm-footer-link-color: #f2f1e8;
-  --ifm-footer-link-hover-color: #ff9b73;
+  --ifm-footer-link-hover-color: #93c5fd;
   --ifm-footer-title-color: var(--pc-invert-muted);
 
   --ifm-color-emphasis-0: var(--pc-bg);
@@ -128,7 +128,7 @@ html[data-theme='dark'] {
   --pc-text: #fafaf4;
   --pc-text-2: #e8e6dc;
   --pc-muted: #a1a1aa;
-  --pc-link: #ff9b73;
+  --pc-link: #93c5fd;
 
   --pc-action-bg: #f1f1f3;
   --pc-action-fg: #1a1a1e;
@@ -138,13 +138,16 @@ html[data-theme='dark'] {
   --pc-invert-fg: #fafaf4;
   --pc-invert-muted: #a1a1aa;
 
-  --ifm-color-primary: #ff8e61;
-  --ifm-color-primary-dark: #ff7a48;
-  --ifm-color-primary-darker: #ff6d38;
-  --ifm-color-primary-darkest: #ff5229;
-  --ifm-color-primary-light: #ffa07a;
-  --ifm-color-primary-lighter: #ffad8c;
-  --ifm-color-primary-lightest: #ffcdb8;
+  --pc-orange: #60a5fa;
+  --pc-tangerine: #93c5fd;
+
+  --ifm-color-primary: #60a5fa;
+  --ifm-color-primary-dark: #3b82f6;
+  --ifm-color-primary-darker: #2563eb;
+  --ifm-color-primary-darkest: #1d4ed8;
+  --ifm-color-primary-light: #93c5fd;
+  --ifm-color-primary-lighter: #bfdbfe;
+  --ifm-color-primary-lightest: #dbeafe;
 
   --ifm-background-color: var(--pc-bg);
   --ifm-background-surface-color: var(--pc-surface);
@@ -152,7 +155,7 @@ html[data-theme='dark'] {
   --ifm-font-color-secondary: var(--pc-muted);
   --ifm-heading-color: var(--pc-text);
   --ifm-link-color: var(--pc-link);
-  --ifm-link-hover-color: #ffb99c;
+  --ifm-link-hover-color: #bfdbfe;
   --ifm-code-background: var(--pc-surface-2);
   --ifm-menu-color: var(--pc-text-2);
   --ifm-menu-color-active: var(--pc-text);
@@ -209,7 +212,7 @@ body {
 }
 
 ::selection {
-  background: rgba(255, 82, 41, 0.24);
+  background: rgba(37, 99, 235, 0.24);
 }
 
 h1,
@@ -328,7 +331,7 @@ kbd {
 .navbar .navbar__search-input:focus {
   outline: none;
   border-color: var(--pc-orange);
-  box-shadow: 0 0 0 2px rgba(255, 82, 41, 0.18);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
   background-color: var(--pc-bg);
 }
 
@@ -941,7 +944,7 @@ kbd {
 }
 
 .footer__link-item:hover {
-  color: #ff9b73;
+  color: #93c5fd;
   text-decoration: none;
 }
 
@@ -980,7 +983,6 @@ kbd {
 }
 
 .pc-hero__frame {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -988,25 +990,6 @@ kbd {
   min-height: 560px;
   padding: clamp(3.5rem, 7vw, 6rem) clamp(1rem, 4vw, 3rem) clamp(3rem, 5vw, 4.25rem);
   text-align: center;
-}
-
-.pc-hero__frame::before,
-.pc-hero__frame::after {
-  content: '';
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  background: var(--pc-orange);
-}
-
-.pc-hero__frame::before {
-  top: -3px;
-  left: -3px;
-}
-
-.pc-hero__frame::after {
-  bottom: -3px;
-  right: -3px;
 }
 
 .pc-eyebrow {
@@ -1039,14 +1022,6 @@ kbd {
   line-height: 1.02;
   letter-spacing: -0.03em;
   color: var(--pc-text);
-}
-
-.pc-pixel-inline {
-  display: inline-block;
-  width: 1.07em;
-  height: 0.74em;
-  margin: 0 0.12em;
-  vertical-align: -0.02em;
 }
 
 .pc-hero__lead {
