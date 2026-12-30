@@ -243,9 +243,16 @@ func TestAggregateCountsJudgeFailuresAsIncorrect(t *testing.T) {
 		Mode:     modeSeahorse,
 		SampleID: "s1",
 		QAResults: []QAResult{
-			{Category: "1", Correct: &yes, TokenF1: 1, Tokens: QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}}},
-			{Category: "1", Correct: nil, TokenF1: 0, JudgeError: "judge timed out",
-				Tokens: QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}}},
+			{
+				Category: "1",
+				Correct:  &yes,
+				TokenF1:  1,
+				Tokens:   QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}},
+			},
+			{
+				Category: "1", Correct: nil, TokenF1: 0, JudgeError: "judge timed out",
+				Tokens: QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}},
+			},
 		},
 	}}
 	agg := aggregateResults(results)[modeSeahorse]

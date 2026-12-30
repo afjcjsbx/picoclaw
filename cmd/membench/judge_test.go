@@ -25,7 +25,10 @@ func TestParseJudgeVerdict(t *testing.T) {
 		{"Answer yes or no only.", nil},
 		{"Is the model response correct? Answer yes or no only. yes", nil},
 		{"The answer is not yes, so no", nil},
-		{"I will give you a question, a correct answer, and a response. Please answer yes if the response contains the correct answer. Otherwise, answer no.", nil},
+		{
+			"I will give you a question, a correct answer, and a response. Please answer yes if the response contains the correct answer. Otherwise, answer no.",
+			nil,
+		},
 	}
 	for _, tt := range tests {
 		got := parseJudgeVerdict(tt.raw)

@@ -146,7 +146,10 @@ func isTransientJudgeError(err error) bool {
 		return false
 	}
 	switch classified.Reason {
-	case providers.FailoverRateLimit, providers.FailoverTimeout, providers.FailoverOverloaded, providers.FailoverNetwork:
+	case providers.FailoverRateLimit,
+		providers.FailoverTimeout,
+		providers.FailoverOverloaded,
+		providers.FailoverNetwork:
 		return true
 	default:
 		return false

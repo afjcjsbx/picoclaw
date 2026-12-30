@@ -143,7 +143,10 @@ func TestLongMemEvalDatasetDirRejectsMultipleSMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ds.Load(dir); err == nil || !strings.Contains(err.Error(), "multiple longmemeval_s dataset JSON files") {
+	if _, err := ds.Load(
+		dir,
+	); err == nil ||
+		!strings.Contains(err.Error(), "multiple longmemeval_s dataset JSON files") {
 		t.Fatalf("Load(dir) error = %v, want multiple-match rejection", err)
 	}
 }

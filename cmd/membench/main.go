@@ -110,7 +110,12 @@ func addEvalFlags(cmd *cobra.Command) {
 	f.IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
 	f.IntVar(&flagRetries, "retries", 3, "max retry attempts (>=1) for transient LLM errors (timeout/5xx/429)")
 	f.StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
-	f.StringVar(&flagJudgeProvider, "judge-provider", "", "provider protocol for judge scoring (defaults to --provider)")
+	f.StringVar(
+		&flagJudgeProvider,
+		"judge-provider",
+		"",
+		"provider protocol for judge scoring (defaults to --provider)",
+	)
 	f.StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
 	f.StringVar(&flagJudgeAPIKey, "judge-api-key", "", "API key for judge model (defaults to --api-key)")
 	f.IntVar(&flagConcurrency, "concurrency", 1, "number of concurrent QA evaluations per sample")

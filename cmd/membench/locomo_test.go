@@ -91,7 +91,9 @@ func TestLocomoDateLabelOnFirstNonEmptyTurn(t *testing.T) {
 			"speaker_a":           json.RawMessage(`"A"`),
 			"speaker_b":           json.RawMessage(`"B"`),
 			"session_1_date_time": json.RawMessage(`"1:56 pm on 8 May, 2023"`),
-			"session_1":           json.RawMessage(`[{"speaker":"A","dia_id":"D1:1","text":""},{"speaker":"A","dia_id":"D1:2","text":"hello"}]`),
+			"session_1": json.RawMessage(
+				`[{"speaker":"A","dia_id":"D1:1","text":""},{"speaker":"A","dia_id":"D1:2","text":"hello"}]`,
+			),
 		},
 	}
 	conv, err := locomoSampleToConversation(sample)

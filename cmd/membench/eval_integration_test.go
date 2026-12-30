@@ -196,14 +196,29 @@ func TestEvaluateLegacyModeConcurrentQuestions(t *testing.T) {
 			role = "assistant"
 		}
 		conv.Turns = append(conv.Turns, Turn{
-			Role:      role,
-			Text:      fmt.Sprintf("legacy turn number %d: synthetic message with enough words to trigger compaction", i),
+			Role: role,
+			Text: fmt.Sprintf(
+				"legacy turn number %d: synthetic message with enough words to trigger compaction",
+				i,
+			),
 			CreatedAt: start.Add(time.Duration(i) * time.Minute),
 		})
 	}
 	conv.Questions = []Question{
-		{ID: "legacy:q0", Text: "What is the answer?", PromptText: "What is the answer?", GoldAnswer: "Paris", Category: "1"},
-		{ID: "legacy:q1", Text: "What is the second?", PromptText: "What is the second?", GoldAnswer: "Paris", Category: "2"},
+		{
+			ID:         "legacy:q0",
+			Text:       "What is the answer?",
+			PromptText: "What is the answer?",
+			GoldAnswer: "Paris",
+			Category:   "1",
+		},
+		{
+			ID:         "legacy:q1",
+			Text:       "What is the second?",
+			PromptText: "What is the second?",
+			GoldAnswer: "Paris",
+			Category:   "2",
+		},
 	}
 	results, err := evaluateMode(context.Background(), DatasetLoCoMo, []Conversation{conv}, modeLegacy, opts)
 	if err != nil {

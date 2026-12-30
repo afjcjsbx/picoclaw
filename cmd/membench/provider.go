@@ -331,7 +331,10 @@ func ensureBenchContextManager(al *agent.AgentLoop, mode string) error {
 		return nil
 	}
 	if al.ContextManagerKind() != modeSeahorse {
-		return fmt.Errorf("seahorse context manager is unavailable; refusing to benchmark the legacy fallback as %q", mode)
+		return fmt.Errorf(
+			"seahorse context manager is unavailable; refusing to benchmark the legacy fallback as %q",
+			mode,
+		)
 	}
 	return nil
 }
