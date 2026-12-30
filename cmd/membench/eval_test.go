@@ -297,6 +297,61 @@ func TestCountingProviderSplitsAnswerAndSummarizer(t *testing.T) {
 	}
 }
 
+func TestTokenUsageHandlesPartialProviderUsage(t *testing.T) {
+	tests := []struct {
+		name        string
+		usage       *providers.UsageInfo
+		wantInput   bool
+		wantOutput  bool
+		wantMissing int
+	}{
+		{
+			name:        "missing prompt tokens",
+			usage:       &providers.UsageInfo{CompletionTokens: 10},
+			wantInput:   true,
+			wantOutput:  true,
+			wantMissing: 1,
+		},
+		{
+			name:        "prompt only with total",
+			usage:       &providers.UsageInfo{PromptTokens: 100, TotalTokens: 120},
+			wantInput:   true,
+			wantOutput:  true,
+			wantMissing: 0,
+		},
+		{
+			name:        "total only",
+			usage:       &providers.UsageInfo{TotalTokens: 50},
+			wantInput:   true,
+			wantOutput:  true,
+			wantMissing: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cp := newCountingProvider(&fakeProvider{
+				resp: &providers.LLMResponse{Content: "ok", Usage: tt.usage},
+			}, false)
+			if _, err := cp.Chat(context.Background(), []providers.Message{
+				{Role: "system", Content: "sys"},
+				{Role: "user", Content: "hello"},
+			}, nil, "m", nil); err != nil {
+				t.Fatal(err)
+			}
+			snap := cp.snapshot()
+			if tt.wantInput && snap.answer.InputTokens <= 0 {
+				t.Errorf("InputTokens = %d, want > 0", snap.answer.InputTokens)
+			}
+			if tt.wantOutput && snap.answer.OutputTokens <= 0 {
+				t.Errorf("OutputTokens = %d, want > 0", snap.answer.OutputTokens)
+			}
+			if snap.answer.MissingUsage != tt.wantMissing {
+				t.Errorf("MissingUsage = %d, want %d", snap.answer.MissingUsage, tt.wantMissing)
+			}
+		})
+	}
+}
+
 func TestCountingProviderFallsBackToEstimator(t *testing.T) {
 	fake := &fakeProvider{resp: &providers.LLMResponse{Content: "answer text"}}
 	cp := newCountingProvider(fake, false)

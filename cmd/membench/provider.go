@@ -167,6 +167,29 @@ func isSummarizerCall(messages []providers.Message, tools []providers.ToolDefini
 	return len(tools) == 0 && len(messages) == 1 && messages[0].Role == "user"
 }
 
+func estimateInputTokens(messages []providers.Message, tools []providers.ToolDefinition) int {
+	total := 0
+	for _, m := range messages {
+		total += tokenizer.EstimateMessageTokensWithOptions(
+			m, tokenizer.EstimateOptions{IncludeReasoning: true})
+	}
+	return total + tokenizer.EstimateToolDefsTokens(tools)
+}
+
+func estimateOutputTokens(resp *providers.LLMResponse) int {
+	if resp == nil {
+		return 0
+	}
+	content := resp.Content
+	if content == "" {
+		content = resp.ReasoningContent
+	}
+	if content == "" {
+		return 0
+	}
+	return tokenizer.EstimateMessageTokens(providers.Message{Content: content})
+}
+
 func tokenUsageForCall(
 	resp *providers.LLMResponse,
 	messages []providers.Message,
@@ -175,25 +198,33 @@ func tokenUsageForCall(
 	u := TokenUsage{Requests: 1}
 	if resp != nil && resp.Usage != nil &&
 		(resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 || resp.Usage.TotalTokens > 0) {
-		u.InputTokens = resp.Usage.PromptTokens
-		u.OutputTokens = resp.Usage.CompletionTokens
-		u.CacheReadTokens = resp.Usage.CacheReadTokens
-		if u.InputTokens == 0 && u.OutputTokens == 0 {
-			u.InputTokens = resp.Usage.TotalTokens
+		usage := resp.Usage
+		u.InputTokens = usage.PromptTokens
+		u.OutputTokens = usage.CompletionTokens
+		u.CacheReadTokens = usage.CacheReadTokens
+		if u.InputTokens <= 0 && usage.TotalTokens > 0 && u.OutputTokens > 0 &&
+			usage.TotalTokens >= u.OutputTokens {
+			u.InputTokens = usage.TotalTokens - u.OutputTokens
+		}
+		if u.OutputTokens <= 0 && usage.TotalTokens > 0 && u.InputTokens > 0 &&
+			usage.TotalTokens >= u.InputTokens {
+			u.OutputTokens = usage.TotalTokens - u.InputTokens
+		}
+		if u.InputTokens <= 0 {
+			u.InputTokens = estimateInputTokens(messages, tools)
+			u.MissingUsage = 1
+		}
+		if u.OutputTokens <= 0 {
+			u.OutputTokens = estimateOutputTokens(resp)
+			u.MissingUsage = 1
 		}
 		return u
 	}
 	// Fallback: estimate with the shared tokenizer so a provider that omits
 	// usage does not silently report zero context tokens.
 	u.MissingUsage = 1
-	for _, m := range messages {
-		u.InputTokens += tokenizer.EstimateMessageTokensWithOptions(
-			m, tokenizer.EstimateOptions{IncludeReasoning: true})
-	}
-	u.InputTokens += tokenizer.EstimateToolDefsTokens(tools)
-	if resp != nil {
-		u.OutputTokens = tokenizer.EstimateMessageTokens(providers.Message{Content: resp.Content})
-	}
+	u.InputTokens = estimateInputTokens(messages, tools)
+	u.OutputTokens = estimateOutputTokens(resp)
 	return u
 }
 
