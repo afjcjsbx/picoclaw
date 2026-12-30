@@ -205,6 +205,31 @@ func TestCountingProviderRecordsContextOverflow(t *testing.T) {
 	}
 }
 
+func TestAggregateCountsJudgeFailuresAsIncorrect(t *testing.T) {
+	yes := true
+	results := []EvalResult{{
+		Mode:     modeSeahorse,
+		SampleID: "s1",
+		QAResults: []QAResult{
+			{Category: "1", Correct: &yes, TokenF1: 1, Tokens: QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}}},
+			{Category: "1", Correct: nil, TokenF1: 0, JudgeError: "judge timed out",
+				Tokens: QATokens{Answer: TokenUsage{Requests: 1, InputTokens: 100}}},
+		},
+	}}
+	agg := aggregateResults(results)[modeSeahorse]
+	if agg.TotalQuestions != 2 || agg.JudgedQuestions != 1 || agg.JudgeFailures != 1 {
+		t.Fatalf("counts = total=%d judged=%d failures=%d, want 2/1/1",
+			agg.TotalQuestions, agg.JudgedQuestions, agg.JudgeFailures)
+	}
+	if agg.AccuracyPct != 50 {
+		t.Fatalf("accuracy = %.2f, want 50 (judge failure counted incorrect)", agg.AccuracyPct)
+	}
+	cat := agg.ByCategory["1"]
+	if cat == nil || cat.AccuracyPct != 50 || cat.JudgeFailures != 1 {
+		t.Fatalf("category = %+v, want 50%% with 1 judge failure", cat)
+	}
+}
+
 func TestCountingProviderSplitsAnswerAndSummarizer(t *testing.T) {
 	fake := &fakeProvider{resp: &providers.LLMResponse{
 		Content: "ok",

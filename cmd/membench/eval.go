@@ -52,6 +52,7 @@ type QAResult struct {
 	GoldAnswer   string   `json:"gold_answer"`
 	Answer       string   `json:"answer"`
 	JudgeRaw     string   `json:"judge_raw,omitempty"`
+	JudgeError   string   `json:"judge_error,omitempty"`
 	Correct      *bool    `json:"correct"`
 	IsAbstention bool     `json:"is_abstention,omitempty"`
 	TokenF1      float64  `json:"token_f1"`
@@ -75,6 +76,7 @@ type CatMetrics struct {
 	HitRate       *float64 `json:"hit_rate,omitempty"`
 	QuestionCount int      `json:"question_count"`
 	JudgedCount   int      `json:"judged_questions"`
+	JudgeFailures int      `json:"judge_failures"`
 	CorrectCount  int      `json:"correct_questions"`
 }
 
@@ -86,6 +88,7 @@ type AggMetrics struct {
 	ByCategory              map[string]*CatMetrics `json:"by_category"`
 	TotalQuestions          int                    `json:"total_questions"`
 	JudgedQuestions         int                    `json:"judged_questions"`
+	JudgeFailures           int                    `json:"judge_failures"`
 	CorrectQuestions        int                    `json:"correct_questions"`
 	ContextTokens           int                    `json:"context_tokens"`
 	AnswerContextTokens     int                    `json:"answer_context_tokens"`
@@ -249,7 +252,9 @@ func evaluateQuestions(
 		}
 
 		correct, judgeRaw, judgeErr := judgeAnswer(ctx, judgeClient, dsName, q, answer.answer)
+		judgeErrMsg := ""
 		if judgeErr != nil {
+			judgeErrMsg = judgeErr.Error()
 			log.Printf("WARN: judge failed for %s %s: %v (raw=%q)", mode, q.ID, judgeErr, judgeRaw)
 		}
 
@@ -266,6 +271,7 @@ func evaluateQuestions(
 			GoldAnswer:   q.GoldAnswer,
 			Answer:       answer.answer,
 			JudgeRaw:     judgeRaw,
+			JudgeError:   judgeErrMsg,
 			Correct:      correct,
 			IsAbstention: q.IsAbstention,
 			TokenF1:      TokenOverlapF1(answer.answer, q.GoldAnswer),
@@ -311,11 +317,11 @@ func aggregateQAResults(qaResults []QAResult, prepSummarizer TokenUsage) AggMetr
 	agg := AggMetrics{ByCategory: map[string]*CatMetrics{}}
 
 	type catAccum struct {
-		total, judged, correct int
-		f1Sum                  float64
-		f1Count                int
-		hitSum                 float64
-		hitCount               int
+		total, judged, failures, correct int
+		f1Sum                            float64
+		f1Count                          int
+		hitSum                           float64
+		hitCount                         int
 	}
 	cats := map[string]*catAccum{}
 	var (
@@ -344,6 +350,9 @@ func aggregateQAResults(qaResults []QAResult, prepSummarizer TokenUsage) AggMetr
 				agg.CorrectQuestions++
 				acc.correct++
 			}
+		} else {
+			agg.JudgeFailures++
+			acc.failures++
 		}
 		f1Sum += qr.TokenF1
 		f1Count++
@@ -366,8 +375,10 @@ func aggregateQAResults(qaResults []QAResult, prepSummarizer TokenUsage) AggMetr
 	}
 
 	agg.TotalContextTokens = agg.AnswerContextTokens + agg.SummarizerContextTokens
-	if agg.JudgedQuestions > 0 {
-		agg.AccuracyPct = float64(agg.CorrectQuestions) / float64(agg.JudgedQuestions) * 100
+	if agg.TotalQuestions > 0 {
+		// Judge failures count as incorrect so a failing judge cannot inflate
+		// accuracy by shrinking the denominator.
+		agg.AccuracyPct = float64(agg.CorrectQuestions) / float64(agg.TotalQuestions) * 100
 	}
 	if f1Count > 0 {
 		agg.F1 = f1Sum / float64(f1Count)
@@ -380,10 +391,11 @@ func aggregateQAResults(qaResults []QAResult, prepSummarizer TokenUsage) AggMetr
 		cm := &CatMetrics{
 			QuestionCount: acc.total,
 			JudgedCount:   acc.judged,
+			JudgeFailures: acc.failures,
 			CorrectCount:  acc.correct,
 		}
-		if acc.judged > 0 {
-			cm.AccuracyPct = float64(acc.correct) / float64(acc.judged) * 100
+		if acc.total > 0 {
+			cm.AccuracyPct = float64(acc.correct) / float64(acc.total) * 100
 		}
 		if acc.f1Count > 0 {
 			cm.F1 = acc.f1Sum / float64(acc.f1Count)
@@ -561,6 +573,9 @@ func PrintComparison(results []EvalResult) {
 			agg.TotalContextTokens,
 			agg.SummarizerContextTokens,
 		)
+		if agg.JudgeFailures > 0 {
+			fmt.Printf("  judge failures (%s): %d (counted as incorrect)\n", mode, agg.JudgeFailures)
+		}
 	}
 
 	for _, mode := range modes {
@@ -579,6 +594,9 @@ func PrintComparison(results []EvalResult) {
 			extra := ""
 			if cm.HitRate != nil {
 				extra = fmt.Sprintf("  hit=%.2f%%", *cm.HitRate*100)
+			}
+			if cm.JudgeFailures > 0 {
+				extra += fmt.Sprintf("  judge_failures=%d", cm.JudgeFailures)
 			}
 			fmt.Printf("  %-32s %7.2f%%  (%d/%d, n=%d)%s\n",
 				cat, cm.AccuracyPct, cm.CorrectCount, cm.JudgedCount, cm.QuestionCount, extra)

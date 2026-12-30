@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var judgeVerdictRe = regexp.MustCompile(`\b(yes|no)\b`)
@@ -34,11 +35,27 @@ func judgeAnswer(
 
 func parseJudgeVerdict(raw string) *bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
-	m := judgeVerdictRe.FindStringSubmatch(lower)
-	if len(m) != 2 {
+	matches := judgeVerdictRe.FindAllStringIndex(lower, -1)
+	if len(matches) == 0 {
 		return nil
 	}
-	v := m[1] == "yes"
+	first := lower[matches[0][0]:matches[0][1]]
+	distinct := map[string]bool{}
+	for _, m := range matches {
+		distinct[lower[m[0]:m[1]]] = true
+	}
+	if len(distinct) == 1 {
+		v := first == "yes"
+		return &v
+	}
+	// If the response mentions both yes and no, trust it only when the first
+	// word is a leading verdict (for example "Yes, ..." / "**No.**"), not an
+	// echoed rubric such as "Answer yes or no only".
+	prefix := lower[:matches[0][0]]
+	if strings.IndexFunc(prefix, unicode.IsLetter) >= 0 {
+		return nil
+	}
+	v := first == "yes"
 	return &v
 }
 
