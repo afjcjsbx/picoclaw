@@ -383,6 +383,68 @@ func TestExtractPostImageKeys(t *testing.T) {
 	}
 }
 
+func TestExtractPostAttachments(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    []postAttachment
+	}{
+		{
+			name:    "empty content",
+			content: "",
+			want:    nil,
+		},
+		{
+			name:    "invalid JSON",
+			content: "not json",
+			want:    nil,
+		},
+		{
+			name:    "post without files",
+			content: `{"title":"","content":[[{"tag":"text","text":"hello"}]]}`,
+			want:    nil,
+		},
+		{
+			name:    "single attachment",
+			content: `{"title":"","content":[[{"tag":"text","text":"Check this"}]],"files":[{"file_key":"file_test","file_name":"sample.xlsx","is_folder":false}]}`,
+			want:    []postAttachment{{FileKey: "file_test", FileName: "sample.xlsx"}},
+		},
+		{
+			name:    "skips folders and empty keys",
+			content: `{"files":[{"file_key":"file_dir","file_name":"folder","is_folder":true},{"file_key":"","file_name":"empty.xlsx","is_folder":false},{"file_key":"file_ok","file_name":"report.pdf","is_folder":false}]}`,
+			want:    []postAttachment{{FileKey: "file_ok", FileName: "report.pdf"}},
+		},
+		{
+			name:    "deduplicates file keys",
+			content: `{"files":[{"file_key":"file_dup","file_name":"a.xlsx"},{"file_key":"file_dup","file_name":"a.xlsx"}]}`,
+			want:    []postAttachment{{FileKey: "file_dup", FileName: "a.xlsx"}},
+		},
+		{
+			name:    "multiple attachments preserve order",
+			content: `{"files":[{"file_key":"file_1","file_name":"a.pdf"},{"file_key":"file_2","file_name":"b.xlsx"}]}`,
+			want: []postAttachment{
+				{FileKey: "file_1", FileName: "a.pdf"},
+				{FileKey: "file_2", FileName: "b.xlsx"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractPostAttachments(tt.content)
+			if len(got) != len(tt.want) {
+				t.Errorf("extractPostAttachments() = %v, want %v", got, tt.want)
+				return
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Errorf("extractPostAttachments()[%d] = %v, want %v", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestExtractCardImageKeys(t *testing.T) {
 	tests := []struct {
 		name             string
