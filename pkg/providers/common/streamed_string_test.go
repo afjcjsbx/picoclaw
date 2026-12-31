@@ -315,6 +315,42 @@ func TestNewJSONRequest_StreamedBodyHasExactLengthAndReplays(t *testing.T) {
 	}
 }
 
+func TestNewJSONRequest_ReplaysStreamedBodyOn307And308(t *testing.T) {
+	v := map[string]any{"messages": SerializeMessages(bigMessages())}
+	want, _ := body(t, v)
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var gotBody []byte
+		var gotLen int64
+		var chunked bool
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotLen, chunked = r.ContentLength, len(r.TransferEncoding) > 0
+			gotBody, _ = io.ReadAll(r.Body)
+		}))
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Redirect(w, r, target.URL, status)
+		}))
+
+		req, err := NewJSONRequest(context.Background(), http.MethodPost, redirect.URL, v, WithStreamedStrings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := redirect.Client().Do(req)
+		if err != nil {
+			redirect.Close()
+			target.Close()
+			t.Fatalf("status %d: %v", status, err)
+		}
+		_ = resp.Body.Close()
+		redirect.Close()
+		target.Close()
+		if chunked || gotLen != int64(len(want)) || !bytes.Equal(gotBody, want) {
+			t.Fatalf("status %d: target saw chunked=%v length=%d (want %d), body equal=%v",
+				status, chunked, gotLen, len(want), bytes.Equal(gotBody, want))
+		}
+	}
+}
+
 func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 	v := map[string]any{"s": b64(100 << 10)}
 	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings())
