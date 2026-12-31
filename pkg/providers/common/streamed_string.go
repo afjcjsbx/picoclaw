@@ -29,7 +29,6 @@ var (
 		return hex.EncodeToString(b[:])
 	})
 	streamedSerial atomic.Uint64
-	streamedType   = reflect.TypeFor[*StreamedString]()
 
 	// streamedSafe marks the bytes json.Encoder would copy verbatim: base64,
 	// plus the punctuation of a data URL header. No quote, backslash, control,
@@ -42,89 +41,21 @@ var (
 	}()
 )
 
-// StreamedString is a large base64 payload (a data URL, or the data of an
-// input_audio part) that NewJSONRequest writes to the wire in chunks.
-//
-// json.Encoder.Encode is not incremental: a 20 MiB string costs another 20 MiB
-// buffer while it is encoded. Here the request is encoded around the string,
-// which is then written straight from where it already lives, so the extra
-// copy never exists and the exact Content-Length is known up front.
-//
-// Anything that encodes a StreamedString without going through NewJSONRequest
-// (json.Marshal in a test, a debug dump) still gets the plain string.
-type StreamedString struct {
-	s      string
-	id     uint64
-	stream bool // true only on the private copy made for one skeleton encoding
+type streamedBlob struct {
+	placeholder string
+	s           string
 }
 
-// NewStreamedString returns s wrapped for streaming when it is big and needs no
-// JSON escaping, and s itself otherwise.
-func NewStreamedString(s string) any {
+func streamedSafeString(s string) bool {
 	if len(s) < streamedStringMin {
-		return s
+		return false
 	}
 	for i := 0; i < len(s); i++ {
 		if !streamedSafe[s[i]] {
-			return s
+			return false
 		}
 	}
-	return &StreamedString{s: s, id: streamedSerial.Add(1)}
-}
-
-// placeholder is the JSON string (quotes included) the skeleton carries in the
-// blob's place. The per-process random nonce keeps request content from ever
-// forging it.
-func (b *StreamedString) placeholder() string {
-	return `"~pico-stream:` + streamedNonce() + ":" + strconv.FormatUint(b.id, 10) + `~"`
-}
-
-func (b *StreamedString) MarshalJSON() ([]byte, error) {
-	if b.stream {
-		return []byte(b.placeholder()), nil
-	}
-	return json.Marshal(b.s)
-}
-
-// collectStreamed appends every *StreamedString reachable from v that
-// json would encode.
-func collectStreamed(v reflect.Value, depth int, out []*StreamedString) []*StreamedString {
-	if depth > streamedMaxDepth {
-		return out
-	}
-	switch v.Kind() {
-	case reflect.Interface:
-		if !v.IsNil() {
-			out = collectStreamed(v.Elem(), depth+1, out)
-		}
-	case reflect.Pointer:
-		if v.IsNil() {
-			return out
-		}
-		if v.Type() == streamedType {
-			return append(out, v.Interface().(*StreamedString))
-		}
-		out = collectStreamed(v.Elem(), depth+1, out)
-	case reflect.Map:
-		for it := v.MapRange(); it.Next(); {
-			out = collectStreamed(it.Value(), depth+1, out)
-		}
-	case reflect.Slice, reflect.Array:
-		switch v.Type().Elem().Kind() {
-		case reflect.Interface, reflect.Map, reflect.Slice, reflect.Array, reflect.Pointer, reflect.Struct:
-			for i := 0; i < v.Len(); i++ {
-				out = collectStreamed(v.Index(i), depth+1, out)
-			}
-		}
-	case reflect.Struct:
-		t := v.Type()
-		for i := 0; i < v.NumField(); i++ {
-			if t.Field(i).IsExported() {
-				out = collectStreamed(v.Field(i), depth+1, out)
-			}
-		}
-	}
-	return out
+	return true
 }
 
 type visitKey struct {
@@ -133,144 +64,178 @@ type visitKey struct {
 	ptr  uintptr
 }
 
-// cloneForStreaming rebuilds the containers of v with private copies of the
-// StreamedStrings in replacements. Shared values in v are never mutated, so
-// concurrent encodings (and a plain json.Marshal) stay independent.
+// cloneForStreaming rebuilds the containers of v with each large, escape-free
+// string replaced by a placeholder, recording the real string in blobs. It
+// returns the original v and false when no string needs streaming.
+//
+// The traversal mirrors how encoding/json reaches values: exported struct
+// fields and map values (never keys, whose sort order must not change).
 func cloneForStreaming(
 	v reflect.Value,
-	replacements map[*StreamedString]*StreamedString,
 	active map[visitKey]bool,
 	depth int,
-) reflect.Value {
+	blobs *[]streamedBlob,
+) (reflect.Value, bool) {
 	if !v.IsValid() || depth > streamedMaxDepth {
-		return v
+		return v, false
 	}
 	switch v.Kind() {
 	case reflect.Interface:
 		if v.IsNil() {
-			return v
+			return v, false
 		}
-		elem := cloneForStreaming(v.Elem(), replacements, active, depth+1)
+		elem, changed := cloneForStreaming(v.Elem(), active, depth+1, blobs)
+		if !changed {
+			return v, false
+		}
 		out := reflect.New(v.Type()).Elem()
 		out.Set(elem)
-		return out
+		return out, true
 	case reflect.Pointer:
 		if v.IsNil() {
-			return v
-		}
-		if v.Type() == streamedType {
-			b := v.Interface().(*StreamedString)
-			if r, ok := replacements[b]; ok {
-				return reflect.ValueOf(r)
-			}
+			return v, false
 		}
 		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
 		if active[key] {
-			return v
+			return v, false
 		}
 		active[key] = true
-		elem := cloneForStreaming(v.Elem(), replacements, active, depth+1)
+		elem, changed := cloneForStreaming(v.Elem(), active, depth+1, blobs)
 		delete(active, key)
+		if !changed {
+			return v, false
+		}
 		out := reflect.New(v.Type().Elem())
 		out.Elem().Set(elem)
-		return out
+		return out, true
 	case reflect.Map:
 		if v.IsNil() {
-			return v
+			return v, false
 		}
 		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
 		if active[key] {
-			return v
+			return v, false
 		}
 		active[key] = true
 		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		changed := false
 		for it := v.MapRange(); it.Next(); {
-			out.SetMapIndex(it.Key(), cloneForStreaming(it.Value(), replacements, active, depth+1))
+			value, valueChanged := cloneForStreaming(it.Value(), active, depth+1, blobs)
+			out.SetMapIndex(it.Key(), value)
+			changed = changed || valueChanged
 		}
 		delete(active, key)
-		return out
+		if !changed {
+			return v, false
+		}
+		return out, true
 	case reflect.Slice:
 		if v.IsNil() || v.Len() == 0 || v.Type().Elem().Kind() == reflect.Uint8 {
-			return v
+			return v, false
 		}
 		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
 		if active[key] {
-			return v
+			return v, false
 		}
 		active[key] = true
 		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		changed := false
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(cloneForStreaming(v.Index(i), replacements, active, depth+1))
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, depth+1, blobs)
+			out.Index(i).Set(elem)
+			changed = changed || elemChanged
 		}
 		delete(active, key)
-		return out
+		if !changed {
+			return v, false
+		}
+		return out, true
 	case reflect.Array:
 		out := reflect.New(v.Type()).Elem()
+		changed := false
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(cloneForStreaming(v.Index(i), replacements, active, depth+1))
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, depth+1, blobs)
+			out.Index(i).Set(elem)
+			changed = changed || elemChanged
 		}
-		return out
+		if !changed {
+			return v, false
+		}
+		return out, true
 	case reflect.Struct:
 		out := reflect.New(v.Type()).Elem()
 		out.Set(v)
+		changed := false
 		t := v.Type()
 		for i := 0; i < v.NumField(); i++ {
 			if !t.Field(i).IsExported() {
 				continue
 			}
-			out.Field(i).Set(cloneForStreaming(v.Field(i), replacements, active, depth+1))
+			field, fieldChanged := cloneForStreaming(v.Field(i), active, depth+1, blobs)
+			if fieldChanged {
+				out.Field(i).Set(field)
+				changed = true
+			}
 		}
-		return out
+		if !changed {
+			return v, false
+		}
+		return out, true
+	case reflect.String:
+		s := v.String()
+		if !streamedSafeString(s) {
+			return v, false
+		}
+		placeholder := `~pico-stream:` + streamedNonce() + ":" +
+			strconv.FormatUint(streamedSerial.Add(1), 10) + `~`
+		*blobs = append(*blobs, streamedBlob{placeholder: placeholder, s: s})
+		return reflect.ValueOf(placeholder).Convert(v.Type()), true
 	default:
-		return v
+		return v, false
 	}
 }
 
 // jsonBody encodes v as a request body and returns its exact length, or -1
 // when it is not known up front.
 //
-// With no StreamedString inside, it is NewStreamingJSONReader's pipe. With
-// some, v is encoded once with a placeholder per blob, and the body is the
+// With no large escape-free string inside, it is NewStreamingJSONReader's pipe.
+// Otherwise v is encoded once with a placeholder per blob, and the body is the
 // skeleton's pieces interleaved with the blobs themselves, so the payload is
 // never copied. If a placeholder cannot be located exactly once, it falls back
 // to the pipe, which encodes the real strings.
 func jsonBody(v any) (io.ReadCloser, int64) {
-	blobs := collectStreamed(reflect.ValueOf(v), 0, nil)
-	if len(blobs) == 0 {
+	var blobs []streamedBlob
+	skeletonValue, changed := cloneForStreaming(
+		reflect.ValueOf(v),
+		make(map[visitKey]bool),
+		0,
+		&blobs,
+	)
+	if !changed || len(blobs) == 0 {
 		return pipeJSON(v), -1
 	}
 
-	replacements := make(map[*StreamedString]*StreamedString, len(blobs))
-	for _, b := range blobs {
-		replacements[b] = &StreamedString{s: b.s, id: b.id, stream: true}
-	}
-	skeletonValue := cloneForStreaming(
-		reflect.ValueOf(v),
-		replacements,
-		make(map[visitKey]bool),
-		0,
-	).Interface()
 	var skeleton bytes.Buffer
-	err := json.NewEncoder(&skeleton).Encode(skeletonValue)
+	err := json.NewEncoder(&skeleton).Encode(skeletonValue.Interface())
 	if err != nil {
 		return pipeJSON(v), -1 // the pipe reports the error on first read
 	}
 
 	type cut struct {
 		from, to int // the placeholder's text between its quotes
-		blob     *StreamedString
+		blob     streamedBlob
 	}
 	data := skeleton.Bytes()
 	cuts := make([]cut, 0, len(blobs))
 	length := int64(len(data))
 	for _, b := range blobs {
-		ph := []byte(b.placeholder())
+		ph := []byte(`"` + b.placeholder + `"`)
 		i := bytes.Index(data, ph)
 		if i < 0 || bytes.Contains(data[i+len(ph):], ph) {
 			return pipeJSON(v), -1
 		}
 		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, b})
-		length += int64(len(b.s) - (len(ph) - 2))
+		length += int64(len(b.s) - len(b.placeholder))
 	}
 	slices.SortFunc(cuts, func(a, b cut) int { return a.from - b.from })
 

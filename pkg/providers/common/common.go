@@ -225,7 +225,7 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 				parts = append(parts, map[string]any{
 					"type": "image_url",
 					"image_url": map[string]any{
-						"url": NewStreamedString(mediaURL),
+						"url": mediaURL,
 					},
 				})
 				continue
@@ -235,7 +235,7 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 				parts = append(parts, map[string]any{
 					"type": "input_audio",
 					"input_audio": map[string]any{
-						"data":   NewStreamedString(data),
+						"data":   data,
 						"format": format,
 					},
 				})
@@ -710,8 +710,8 @@ func AsInt(v any) (int, bool) {
 // still encodes the whole value into its internal buffer and hands it to the
 // pipe in a single Write, which returns only once the HTTP transport has read
 // it all. So pipeJSON alone saves one payload-sized copy, not a body that is
-// never fully materialized. Large base64 strings wrapped with NewStreamedString
-// go further: they are written from where they already live (see jsonBody).
+// never fully materialized. Large escape-free strings go further: they are
+// written from where they already live (see jsonBody).
 //
 // The HTTP transport closes the returned reader once the request is sent, which
 // unblocks the producer goroutine if it is still writing.
@@ -750,9 +750,9 @@ func pipeJSON(v any) io.ReadCloser {
 // redirects. GetBody restores both by re-encoding v for each replay; v must not
 // be mutated while the request is in flight.
 //
-// When v carries StreamedStrings the length is known, so the request is sent
-// with an exact Content-Length instead, which also suits gateways that reject
-// chunked uploads.
+// When v carries large escape-free strings the length is known, so the request
+// is sent with an exact Content-Length instead, which also suits gateways that
+// reject chunked uploads.
 //
 // If the request cannot be built, the body is closed so the encoder goroutine
 // does not stay blocked on a pipe nobody will ever read.

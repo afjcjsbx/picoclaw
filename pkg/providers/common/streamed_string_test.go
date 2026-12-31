@@ -40,7 +40,7 @@ func body(t *testing.T, v any) ([]byte, int64) {
 	return data, n
 }
 
-func TestStreamedString_BodyMatchesPlainEncoding(t *testing.T) {
+func TestStreamedBody_BodyMatchesPlainEncoding(t *testing.T) {
 	v := map[string]any{
 		"model":    "m",
 		"messages": SerializeMessages(bigMessages()),
@@ -48,7 +48,6 @@ func TestStreamedString_BodyMatchesPlainEncoding(t *testing.T) {
 	}
 	got, n := body(t, v)
 
-	// Unarmed, a StreamedString encodes as its plain string: the reference body.
 	var want bytes.Buffer
 	if err := json.NewEncoder(&want).Encode(v); err != nil {
 		t.Fatal(err)
@@ -64,40 +63,47 @@ func TestStreamedString_BodyMatchesPlainEncoding(t *testing.T) {
 	}
 }
 
-func TestSerializeMessages_StreamsOnlyLargeSafeStrings(t *testing.T) {
+func TestStreamedBody_StreamsOnlyLargeEscapeFreeStrings(t *testing.T) {
 	big := "data:image/png;base64," + b64(100<<10)
 	hostile := "data:image/png;base64," + b64(100<<10) + `"},{"x":"`
-	out := SerializeMessages([]Message{{Role: "user", Media: []string{
-		big, "data:image/png;base64,AAAA", hostile,
-	}}})
+	small := "data:image/png;base64,AAAA"
+	out := SerializeMessages([]Message{{Role: "user", Media: []string{big, small, hostile}}})
 	parts := out[0].(map[string]any)["content"].([]map[string]any)
 	url := func(i int) any { return parts[i]["image_url"].(map[string]any)["url"] }
 
-	if _, ok := url(0).(*StreamedString); !ok {
-		t.Errorf("large base64 data URL should be streamed, got %T", url(0))
+	if s, ok := url(0).(string); !ok || s != big {
+		t.Errorf("SerializeMessages must keep plain strings, got %T", url(0))
 	}
-	if s, ok := url(1).(string); !ok || s != "data:image/png;base64,AAAA" {
+	if s, ok := url(1).(string); !ok || s != small {
 		t.Errorf("small data URL must stay a plain string, got %T", url(1))
 	}
-	if _, ok := url(2).(string); !ok {
-		t.Errorf("a string that needs escaping must stay plain, got %T", url(2))
+	if s, ok := url(2).(string); !ok || s != hostile {
+		t.Errorf("escapable data URL must stay a plain string, got %T", url(2))
+	}
+
+	if got, n := body(t, map[string]any{"messages": out}); n != int64(len(got)) {
+		t.Errorf("large safe string was not streamed: length = %d", n)
+	}
+	plain := SerializeMessages([]Message{{Role: "user", Media: []string{small, hostile}}})
+	if _, n := body(t, map[string]any{"messages": plain}); n != -1 {
+		t.Errorf("plain-only request should stay on the pipe, length = %d", n)
 	}
 }
 
-func TestStreamedString_PlainMarshalIsUnaffected(t *testing.T) {
+func TestSerializeMessages_PlainMarshalIsUnaffected(t *testing.T) {
 	big := "data:image/png;base64," + b64(100<<10)
 	data, err := json.Marshal(SerializeMessages([]Message{{Role: "user", Media: []string{big}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), big) || strings.Contains(string(data), "pico-stream") {
-		t.Fatal("json.Marshal outside NewJSONRequest must produce the real string")
+		t.Fatal("json.Marshal must produce the real string, never a placeholder")
 	}
 }
 
-func TestStreamedString_ConcurrentEncodingsAreIndependent(t *testing.T) {
+func TestStreamedBody_ConcurrentEncodingsAreIndependent(t *testing.T) {
 	big := b64(100 << 10)
-	v := map[string]any{"blob": NewStreamedString(big), "n": 1}
+	v := map[string]any{"blob": big, "n": 1}
 
 	var wg sync.WaitGroup
 	errs := make(chan string, 32)
@@ -134,10 +140,10 @@ func TestStreamedString_ConcurrentEncodingsAreIndependent(t *testing.T) {
 	}
 }
 
-func TestStreamedString_ForgedPlaceholderInContentIsHarmless(t *testing.T) {
+func TestStreamedBody_ForgedPlaceholderInContentIsHarmless(t *testing.T) {
 	v := map[string]any{
 		"text": `"~pico-stream:0000000000000000:1~"`,
-		"blob": NewStreamedString(b64(100 << 10)),
+		"blob": b64(100 << 10),
 	}
 	got, n := body(t, v)
 	var decoded map[string]string
@@ -150,16 +156,23 @@ func TestStreamedString_ForgedPlaceholderInContentIsHarmless(t *testing.T) {
 	}
 }
 
-func TestStreamedString_FallsBackWhenPlaceholderIsNotUnique(t *testing.T) {
-	blob := NewStreamedString(b64(100 << 10)) // the same blob twice: its placeholder appears twice
-	v := map[string]any{"a": blob, "b": blob}
+type duplicatingString struct{ S string }
+
+func (d duplicatingString) MarshalJSON() ([]byte, error) {
+	quoted, err := json.Marshal(d.S)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(`{"a":` + string(quoted) + `,"b":` + string(quoted) + `}`), nil
+}
+
+func TestStreamedBody_FallsBackWhenPlaceholderIsNotUnique(t *testing.T) {
+	big := b64(100 << 10)
+	v := map[string]any{"dup": duplicatingString{S: big}}
 	got, n := body(t, v)
-	var decoded map[string]string
-	if err := json.Unmarshal(
-		got,
-		&decoded,
-	); err != nil || decoded["a"] != b64(100<<10) ||
-		decoded["b"] != decoded["a"] {
+	var decoded map[string]map[string]string
+	if err := json.Unmarshal(got, &decoded); err != nil ||
+		decoded["dup"]["a"] != big || decoded["dup"]["b"] != big {
 		t.Fatalf("fallback body is wrong (err=%v)", err)
 	}
 	if n != -1 {
@@ -167,8 +180,8 @@ func TestStreamedString_FallsBackWhenPlaceholderIsNotUnique(t *testing.T) {
 	}
 }
 
-func TestStreamedString_EncodeErrorStillReachesReader(t *testing.T) {
-	v := map[string]any{"blob": NewStreamedString(b64(100 << 10)), "bad": make(chan int)}
+func TestStreamedBody_EncodeErrorStillReachesReader(t *testing.T) {
+	v := map[string]any{"blob": b64(100 << 10), "bad": make(chan int)}
 	if _, err := io.ReadAll(NewStreamingJSONReader(v)); err == nil ||
 		!strings.Contains(err.Error(), "serializing request body") {
 		t.Fatalf("err = %v", err)
@@ -226,7 +239,7 @@ func TestNewJSONRequest_NoStreamedStringKeepsChunkedPipe(t *testing.T) {
 }
 
 // The point of the change: the encoder no longer holds a second copy.
-func TestStreamedString_DoesNotCopyThePayload(t *testing.T) {
+func TestStreamedBody_DoesNotCopyThePayload(t *testing.T) {
 	const payload = 20 << 20
 	data := "data:image/png;base64," + b64(payload)
 	v := map[string]any{"messages": SerializeMessages([]Message{{Role: "user", Content: "q", Media: []string{data}}})}
