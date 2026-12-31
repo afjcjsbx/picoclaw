@@ -3252,6 +3252,7 @@ func TestProviderChat_OpenAIInlineAudioUsesChatCompletions(t *testing.T) {
 		t.Fatalf("request paths = %v, want %v", paths, want)
 	}
 }
+
 // A large image reaches the endpoint intact, with a Content-Length instead of
 // chunked transfer encoding.
 func TestProviderChat_LargeImageIsSentWithContentLength(t *testing.T) {
