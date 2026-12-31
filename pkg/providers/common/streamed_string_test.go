@@ -11,21 +11,20 @@ import (
 	"strings"
 	"sync"
 	"testing"
-)
 
-// b64 returns a base64-alphabet string of about n bytes.
-func b64(n int) string { return strings.Repeat("QUJD", n/4) }
+	"github.com/afjcjsbx/picoclaw/pkg/providers/internal/providerstest"
+)
 
 func bigMessages() []Message {
 	return []Message{
 		{Role: "system", Content: `system "quoted" <b>&</b> é ` + " "},
 		{Role: "user", Content: "look", Media: []string{
-			"data:image/png;base64," + b64(200<<10),
-			"data:audio/wav;base64," + b64(100<<10),
-			"data:image/jpeg;base64," + b64(1000), // below the threshold: stays a plain string
+			"data:image/png;base64," + providerstest.Base64(200<<10),
+			"data:audio/wav;base64," + providerstest.Base64(100<<10),
+			"data:image/jpeg;base64," + providerstest.Base64(1000), // below the threshold: stays a plain string
 		}},
 		{Role: "assistant", Content: "ok"},
-		{Role: "user", Content: "again", Media: []string{"data:image/png;base64," + b64(80<<10)}},
+		{Role: "user", Content: "again", Media: []string{"data:image/png;base64," + providerstest.Base64(80<<10)}},
 	}
 }
 
@@ -64,8 +63,8 @@ func TestStreamedBody_BodyMatchesPlainEncoding(t *testing.T) {
 }
 
 func TestStreamedBody_StreamsOnlyLargeEscapeFreeStrings(t *testing.T) {
-	big := "data:image/png;base64," + b64(100<<10)
-	hostile := "data:image/png;base64," + b64(100<<10) + `"},{"x":"`
+	big := "data:image/png;base64," + providerstest.Base64(100<<10)
+	hostile := "data:image/png;base64," + providerstest.Base64(100<<10) + `"},{"x":"`
 	small := "data:image/png;base64,AAAA"
 	out := SerializeMessages([]Message{{Role: "user", Media: []string{big, small, hostile}}})
 	parts := out[0].(map[string]any)["content"].([]map[string]any)
@@ -117,7 +116,7 @@ func TestStreamedBody_RejectsStringsNeedingEscaping(t *testing.T) {
 }
 
 func TestStreamedBody_StreamsStringsAtAnyNestingDepth(t *testing.T) {
-	big := b64(100 << 10)
+	big := providerstest.Base64(100 << 10)
 	var v any = map[string]any{"s": big}
 	for range 64 {
 		v = map[string]any{"nested": v}
@@ -136,7 +135,7 @@ func TestStreamedBody_StreamsStringsAtAnyNestingDepth(t *testing.T) {
 }
 
 func TestStreamedBody_CycleFallsBackAndReportsError(t *testing.T) {
-	v := map[string]any{"s": b64(100 << 10)}
+	v := map[string]any{"s": providerstest.Base64(100 << 10)}
 	v["self"] = v
 	r, n := jsonBody(v)
 	defer r.Close()
@@ -150,7 +149,7 @@ func TestStreamedBody_CycleFallsBackAndReportsError(t *testing.T) {
 }
 
 func TestSerializeMessages_PlainMarshalIsUnaffected(t *testing.T) {
-	big := "data:image/png;base64," + b64(100<<10)
+	big := "data:image/png;base64," + providerstest.Base64(100<<10)
 	data, err := json.Marshal(SerializeMessages([]Message{{Role: "user", Media: []string{big}}}))
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +160,7 @@ func TestSerializeMessages_PlainMarshalIsUnaffected(t *testing.T) {
 }
 
 func TestStreamedBody_ConcurrentEncodingsAreIndependent(t *testing.T) {
-	big := b64(100 << 10)
+	big := providerstest.Base64(100 << 10)
 	v := map[string]any{"blob": big, "n": 1}
 
 	var wg sync.WaitGroup
@@ -200,7 +199,7 @@ func TestStreamedBody_ConcurrentEncodingsAreIndependent(t *testing.T) {
 }
 
 func TestStreamedBody_StreamsLargeInputAudioData(t *testing.T) {
-	audioData := b64(100 << 10)
+	audioData := providerstest.Base64(100 << 10)
 	audioURL := "data:audio/ogg;base64," + audioData
 	v := map[string]any{
 		"messages": SerializeMessages([]Message{{Role: "user", Content: "hi", Media: []string{audioURL}}}),
@@ -232,14 +231,14 @@ func TestStreamedBody_StreamsLargeInputAudioData(t *testing.T) {
 func TestStreamedBody_ForgedPlaceholderInContentIsHarmless(t *testing.T) {
 	v := map[string]any{
 		"text": `"~pico-stream:0000000000000000:1~"`,
-		"blob": b64(100 << 10),
+		"blob": providerstest.Base64(100 << 10),
 	}
 	got, n := body(t, v)
 	var decoded map[string]string
 	if err := json.Unmarshal(got, &decoded); err != nil {
 		t.Fatalf("body is not valid JSON: %v", err)
 	}
-	if decoded["blob"] != b64(100<<10) || decoded["text"] != `"~pico-stream:0000000000000000:1~"` ||
+	if decoded["blob"] != providerstest.Base64(100<<10) || decoded["text"] != `"~pico-stream:0000000000000000:1~"` ||
 		n != int64(len(got)) {
 		t.Fatal("forged placeholder text altered the body")
 	}
@@ -256,7 +255,7 @@ func (d duplicatingString) MarshalJSON() ([]byte, error) {
 }
 
 func TestStreamedBody_FallsBackWhenPlaceholderIsNotUnique(t *testing.T) {
-	big := b64(100 << 10)
+	big := providerstest.Base64(100 << 10)
 	v := map[string]any{"dup": duplicatingString{S: big}}
 	got, n := body(t, v)
 	var decoded map[string]map[string]string
@@ -270,7 +269,7 @@ func TestStreamedBody_FallsBackWhenPlaceholderIsNotUnique(t *testing.T) {
 }
 
 func TestStreamedBody_EncodeErrorStillReachesReader(t *testing.T) {
-	v := map[string]any{"blob": b64(100 << 10), "bad": make(chan int)}
+	v := map[string]any{"blob": providerstest.Base64(100 << 10), "bad": make(chan int)}
 	if _, err := io.ReadAll(NewStreamingJSONReader(v)); err == nil ||
 		!strings.Contains(err.Error(), "serializing request body") {
 		t.Fatalf("err = %v", err)
@@ -352,7 +351,7 @@ func TestNewJSONRequest_ReplaysStreamedBodyOn307And308(t *testing.T) {
 }
 
 func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
-	v := map[string]any{"s": b64(100 << 10)}
+	v := map[string]any{"s": providerstest.Base64(100 << 10)}
 	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings())
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +362,7 @@ func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 		t.Fatalf("initial ContentLength = %d, want a known length", first)
 	}
 
-	v["s"] = b64(80 << 10)
+	v["s"] = providerstest.Base64(80 << 10)
 	replay, err := req.GetBody()
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +393,7 @@ func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 }
 
 func TestNewJSONRequest_DefaultDoesNotStreamLargeStrings(t *testing.T) {
-	big := b64(100 << 10)
+	big := providerstest.Base64(100 << 10)
 	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid",
 		map[string]any{"s": big})
 	if err != nil {
@@ -455,7 +454,7 @@ func TestNewJSONRequest_NoStreamedStringKeepsChunkedPipe(t *testing.T) {
 // The point of the change: the encoder no longer holds a second copy.
 func TestStreamedBody_DoesNotCopyThePayload(t *testing.T) {
 	const payload = 20 << 20
-	data := "data:image/png;base64," + b64(payload)
+	data := "data:image/png;base64," + providerstest.Base64(payload)
 	v := map[string]any{"messages": SerializeMessages([]Message{{Role: "user", Content: "q", Media: []string{data}}})}
 
 	runtime.GC()

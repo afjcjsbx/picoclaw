@@ -17,6 +17,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/internal/providerstest"
 	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -3256,7 +3257,7 @@ func TestProviderChat_OpenAIInlineAudioUsesChatCompletions(t *testing.T) {
 // A large image reaches the endpoint intact, with a Content-Length instead of
 // chunked transfer encoding.
 func TestProviderChat_LargeImageIsSentWithContentLength(t *testing.T) {
-	dataURL := "data:image/png;base64," + strings.Repeat("QUJD", 60<<10)
+	dataURL := "data:image/png;base64," + providerstest.Base64(100<<10)
 	var (
 		chunked bool
 		length  int64
