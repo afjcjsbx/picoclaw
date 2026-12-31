@@ -199,6 +199,36 @@ func TestStreamedBody_ConcurrentEncodingsAreIndependent(t *testing.T) {
 	}
 }
 
+func TestStreamedBody_StreamsLargeInputAudioData(t *testing.T) {
+	audioData := b64(100 << 10)
+	audioURL := "data:audio/ogg;base64," + audioData
+	v := map[string]any{
+		"messages": SerializeMessages([]Message{{Role: "user", Content: "hi", Media: []string{audioURL}}}),
+	}
+	got, n := body(t, v)
+	if n != int64(len(got)) {
+		t.Fatalf("large input_audio data was not streamed: length = %d", n)
+	}
+	var decoded struct {
+		Messages []struct {
+			Content []struct {
+				Type       string `json:"type"`
+				InputAudio struct {
+					Data   string `json:"data"`
+					Format string `json:"format"`
+				} `json:"input_audio"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(got, &decoded); err != nil {
+		t.Fatalf("body is not valid JSON: %v", err)
+	}
+	part := decoded.Messages[0].Content[1]
+	if part.Type != "input_audio" || part.InputAudio.Data != audioData || part.InputAudio.Format != "ogg" {
+		t.Fatalf("audio part did not survive intact")
+	}
+}
+
 func TestStreamedBody_ForgedPlaceholderInContentIsHarmless(t *testing.T) {
 	v := map[string]any{
 		"text": `"~pico-stream:0000000000000000:1~"`,
