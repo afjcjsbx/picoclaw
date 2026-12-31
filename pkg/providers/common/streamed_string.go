@@ -205,13 +205,13 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 		&blobs,
 	)
 	if !changed || len(blobs) == 0 {
-		return pipeJSON(v), -1
+		return NewStreamingJSONReader(v), -1
 	}
 
 	var skeleton bytes.Buffer
 	err := json.NewEncoder(&skeleton).Encode(skeletonValue.Interface())
 	if err != nil {
-		return pipeJSON(v), -1 // the pipe reports the error on first read
+		return NewStreamingJSONReader(v), -1 // the pipe reports the error on first read
 	}
 
 	type cut struct {
@@ -225,7 +225,7 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 		ph := []byte(`"` + b.placeholder + `"`)
 		i := bytes.Index(data, ph)
 		if i < 0 || bytes.Contains(data[i+len(ph):], ph) {
-			return pipeJSON(v), -1
+			return NewStreamingJSONReader(v), -1
 		}
 		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, b})
 		length += int64(len(b.s) - len(b.placeholder))

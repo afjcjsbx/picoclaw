@@ -260,7 +260,7 @@ func TestNewJSONRequest_StreamedBodyHasExactLengthAndReplays(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, srv.URL, v)
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, srv.URL, v, WithStreamedStrings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestNewJSONRequest_StreamedBodyHasExactLengthAndReplays(t *testing.T) {
 
 func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 	v := map[string]any{"s": b64(100 << 10)}
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v)
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,6 +324,28 @@ func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 	}
 	if req.ContentLength != 0 || !json.Valid(got) {
 		t.Fatalf("fallback replay ContentLength = %d, valid=%v", req.ContentLength, json.Valid(got))
+	}
+}
+
+func TestNewJSONRequest_DefaultDoesNotStreamLargeStrings(t *testing.T) {
+	big := b64(100 << 10)
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid",
+		map[string]any{"s": big})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	if req.ContentLength != 0 {
+		t.Fatalf("default ContentLength = %d, want 0 (chunked pipe)", req.ContentLength)
+	}
+	replay, err := req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(replay)
+	_ = replay.Close()
+	if err != nil || !bytes.Contains(got, []byte(big)) || req.ContentLength != 0 {
+		t.Fatalf("default replay differs (err=%v, ContentLength=%d)", err, req.ContentLength)
 	}
 }
 
