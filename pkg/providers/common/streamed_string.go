@@ -18,10 +18,6 @@ import (
 // encoder's copy is noise, and small requests keep the exact pre-existing path.
 const streamedStringMin = 64 << 10
 
-// streamedMaxDepth bounds the walk for blobs; a blob nested deeper is still
-// sent, just encoded normally.
-const streamedMaxDepth = 32
-
 var (
 	streamedNonce = sync.OnceValue(func() string {
 		var b [8]byte
@@ -72,10 +68,9 @@ type visitKey struct {
 func cloneForStreaming(
 	v reflect.Value,
 	active map[visitKey]bool,
-	depth int,
 	blobs *[]streamedBlob,
 ) (reflect.Value, bool) {
-	if !v.IsValid() || depth > streamedMaxDepth {
+	if !v.IsValid() {
 		return v, false
 	}
 	switch v.Kind() {
@@ -83,7 +78,7 @@ func cloneForStreaming(
 		if v.IsNil() {
 			return v, false
 		}
-		elem, changed := cloneForStreaming(v.Elem(), active, depth+1, blobs)
+		elem, changed := cloneForStreaming(v.Elem(), active, blobs)
 		if !changed {
 			return v, false
 		}
@@ -99,7 +94,7 @@ func cloneForStreaming(
 			return v, false
 		}
 		active[key] = true
-		elem, changed := cloneForStreaming(v.Elem(), active, depth+1, blobs)
+		elem, changed := cloneForStreaming(v.Elem(), active, blobs)
 		delete(active, key)
 		if !changed {
 			return v, false
@@ -119,7 +114,7 @@ func cloneForStreaming(
 		out := reflect.MakeMapWithSize(v.Type(), v.Len())
 		changed := false
 		for it := v.MapRange(); it.Next(); {
-			value, valueChanged := cloneForStreaming(it.Value(), active, depth+1, blobs)
+			value, valueChanged := cloneForStreaming(it.Value(), active, blobs)
 			out.SetMapIndex(it.Key(), value)
 			changed = changed || valueChanged
 		}
@@ -140,7 +135,7 @@ func cloneForStreaming(
 		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		changed := false
 		for i := 0; i < v.Len(); i++ {
-			elem, elemChanged := cloneForStreaming(v.Index(i), active, depth+1, blobs)
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, blobs)
 			out.Index(i).Set(elem)
 			changed = changed || elemChanged
 		}
@@ -153,7 +148,7 @@ func cloneForStreaming(
 		out := reflect.New(v.Type()).Elem()
 		changed := false
 		for i := 0; i < v.Len(); i++ {
-			elem, elemChanged := cloneForStreaming(v.Index(i), active, depth+1, blobs)
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, blobs)
 			out.Index(i).Set(elem)
 			changed = changed || elemChanged
 		}
@@ -170,7 +165,7 @@ func cloneForStreaming(
 			if !t.Field(i).IsExported() {
 				continue
 			}
-			field, fieldChanged := cloneForStreaming(v.Field(i), active, depth+1, blobs)
+			field, fieldChanged := cloneForStreaming(v.Field(i), active, blobs)
 			if fieldChanged {
 				out.Field(i).Set(field)
 				changed = true
@@ -207,7 +202,6 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 	skeletonValue, changed := cloneForStreaming(
 		reflect.ValueOf(v),
 		make(map[visitKey]bool),
-		0,
 		&blobs,
 	)
 	if !changed || len(blobs) == 0 {

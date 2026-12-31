@@ -116,6 +116,39 @@ func TestStreamedBody_RejectsStringsNeedingEscaping(t *testing.T) {
 	}
 }
 
+func TestStreamedBody_StreamsStringsAtAnyNestingDepth(t *testing.T) {
+	big := b64(100 << 10)
+	var v any = map[string]any{"s": big}
+	for range 64 {
+		v = map[string]any{"nested": v}
+	}
+	got, n := body(t, v)
+	if n != int64(len(got)) {
+		t.Fatalf("deeply nested string was not streamed: length = %d", n)
+	}
+	var want bytes.Buffer
+	if err := json.NewEncoder(&want).Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Bytes()) {
+		t.Fatal("deeply nested streamed body differs from the plain encoding")
+	}
+}
+
+func TestStreamedBody_CycleFallsBackAndReportsError(t *testing.T) {
+	v := map[string]any{"s": b64(100 << 10)}
+	v["self"] = v
+	r, n := jsonBody(v)
+	defer r.Close()
+	if n != -1 {
+		t.Fatalf("cyclic request length = %d, want -1", n)
+	}
+	if _, err := io.ReadAll(r); err == nil ||
+		!strings.Contains(err.Error(), "serializing request body") {
+		t.Fatalf("cyclic request err = %v", err)
+	}
+}
+
 func TestSerializeMessages_PlainMarshalIsUnaffected(t *testing.T) {
 	big := "data:image/png;base64," + b64(100<<10)
 	data, err := json.Marshal(SerializeMessages([]Message{{Role: "user", Media: []string{big}}}))
