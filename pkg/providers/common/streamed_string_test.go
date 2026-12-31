@@ -380,14 +380,39 @@ func TestNewJSONRequest_DefaultDoesNotStreamLargeStrings(t *testing.T) {
 }
 
 func TestNewJSONRequest_NoStreamedStringKeepsChunkedPipe(t *testing.T) {
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid",
-		map[string]any{"a": "b"})
+	v := map[string]any{"a": "b"}
+	var want bytes.Buffer
+	if err := json.NewEncoder(&want).Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	var gotBody []byte
+	var serverSawChunked bool
+	var serverContentLength int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverSawChunked = len(r.TransferEncoding) > 0
+		serverContentLength = r.ContentLength
+		gotBody, _ = io.ReadAll(r.Body)
+	}))
+	defer srv.Close()
+
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, srv.URL, v)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer req.Body.Close()
 	if req.ContentLength != 0 {
 		t.Fatalf("ContentLength = %d, want 0 (unknown) for the pipe path", req.ContentLength)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !serverSawChunked || serverContentLength != -1 {
+		t.Fatalf("server saw chunked=%v ContentLength=%d, want chunked with unknown length",
+			serverSawChunked, serverContentLength)
+	}
+	if !bytes.Equal(gotBody, want.Bytes()) {
+		t.Fatal("chunked pipe body differs from plain encoding")
 	}
 }
 
