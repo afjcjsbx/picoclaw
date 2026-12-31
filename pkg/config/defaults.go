@@ -564,6 +564,12 @@ func defaultChannels() ChannelsConfig {
 		},
 		"dingtalk": map[string]any{},
 		"slack":    map[string]any{},
+		"mattermost": map[string]any{
+			"group_trigger": map[string]any{"mention_only": true},
+			"settings": map[string]any{
+				"base_url": "http://localhost:8065",
+			},
+		},
 		"matrix": map[string]any{
 			"group_trigger": map[string]any{"mention_only": true},
 			"placeholder":   map[string]any{"enabled": true, "text": []string{"Thinking... 💭"}},

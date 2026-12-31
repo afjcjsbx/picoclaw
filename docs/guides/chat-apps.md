@@ -8,7 +8,7 @@ title: "Chat Apps Configuration"
 
 ## 💬 Chat Apps
 
-Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk, LINE, WeCom, Feishu, Slack, IRC, OneBot, MQTT, MaixCam, or Pico (native protocol)
+Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk, LINE, WeCom, Feishu, Slack, Mattermost, IRC, OneBot, MQTT, MaixCam, or Pico (native protocol)
 
 > **Note**: Channels that rely on HTTP callbacks share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Socket/stream-based channels such as Feishu, DingTalk, and WeCom do not rely on the shared webhook server for inbound delivery.
 
@@ -19,6 +19,7 @@ Talk to your picoclaw through Telegram, Discord, WhatsApp, Matrix, QQ, DingTalk,
 | **WhatsApp**         | ⭐ Easy            | Native (QR scan) or Bridge URL                        | [Docs](#whatsapp)                                                                                                |
 | **Weixin**           | ⭐ Easy            | Native QR scan (Tencent iLink API)                    | [Docs](#weixin)                                                                            |
 | **Slack**            | ⭐ Easy            | **Socket Mode** (no public IP needed), enterprise     | [Docs](../channels/slack/)                                                                             |
+| **Mattermost**       | ⭐ Easy            | WebSocket events + REST API v4, self-hosted           | [Docs](../channels/mattermost/)                                                                        |
 | **Matrix**           | ⭐⭐ Medium        | Federated protocol, self-hosting supported            | [Docs](../channels/matrix/)                                                                            |
 | **QQ**               | ⭐⭐ Medium        | Official bot API, Chinese community                   | [Docs](../channels/qq/)                                                                                |
 | **DingTalk**         | ⭐⭐ Medium        | Stream mode (no public IP needed), enterprise         | [Docs](../channels/dingtalk/)                                                                          |
@@ -594,6 +595,48 @@ For full options, see [Feishu Channel Configuration Guide](../channels/feishu/).
 ```bash
 picoclaw gateway
 ```
+
+</details>
+
+<a id="mattermost"></a>
+<details>
+<summary><b>Mattermost</b></summary>
+
+**1. Create a bot account**
+
+- In Mattermost open **System Console → Integrations → Bot Accounts** (or use `mmctl bot create`)
+- Create a bot, copy its **Access Token**, and add the bot to the team/channels it should use
+
+**2. Configure**
+
+```json
+{
+  "channel_list": {
+    "mattermost": {
+      "enabled": true,
+      "type": "mattermost",
+      "allow_from": ["YOUR_MATTERMOST_USER_ID"],
+      "group_trigger": {
+        "mention_only": true
+      },
+      "settings": {
+        "base_url": "https://chat.example.com",
+        "bot_token": "YOUR_MATTERMOST_BOT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+> Put `bot_token` in `.security.yml` instead of `config.json`. No public webhook is required: PicoClaw connects to the Mattermost WebSocket and uses the REST API v4.
+
+**3. Run**
+
+```bash
+picoclaw gateway
+```
+
+> See the [Mattermost channel guide](../channels/mattermost/README.md) for fields, environment variables, target formats, and security notes.
 
 </details>
 

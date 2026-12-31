@@ -50,6 +50,7 @@ const sidebars = {
         d('channels/telegram/README', 'Telegram'),
         d('channels/discord/README', 'Discord'),
         d('channels/slack/README', 'Slack'),
+        d('channels/mattermost/README', 'Mattermost'),
         d('channels/matrix/README', 'Matrix'),
         d('channels/deltachat/README', 'Delta Chat'),
         d('channels/line/README', 'LINE'),

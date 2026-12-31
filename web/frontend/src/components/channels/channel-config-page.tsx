@@ -199,6 +199,8 @@ function isConfigured(
       return hasValue("token")
     case "slack":
       return hasValue("bot_token")
+    case "mattermost":
+      return hasValue("base_url") && hasValue("bot_token")
     case "feishu":
       return hasValue("app_id") && hasValue("app_secret")
     case "dingtalk":
@@ -246,6 +248,8 @@ function getRequiredFieldKeys(channelName: string): string[] {
       return ["token"]
     case "slack":
       return ["bot_token"]
+    case "mattermost":
+      return ["base_url", "bot_token"]
     case "feishu":
       return ["app_id", "app_secret"]
     case "dingtalk":

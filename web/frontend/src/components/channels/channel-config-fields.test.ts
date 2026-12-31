@@ -30,3 +30,14 @@ describe("A2A channel config", () => {
     )
   })
 })
+
+describe("Mattermost channel config", () => {
+  it("initializes secret editor state for bot_token", () => {
+    const edit = buildEditConfig("mattermost", {
+      base_url: "http://localhost:8065",
+    })
+
+    expect(edit._bot_token).toBe("")
+    expect(edit.bot_token).toBe("")
+  })
+})

@@ -1353,6 +1353,14 @@ type SlackSettings struct {
 	AppToken SecureString `json:"app_token,omitzero" yaml:"app_token,omitempty" env:"PICOCLAW_CHANNELS_SLACK_APP_TOKEN"`
 }
 
+// MattermostSettings configures the self-hosted Mattermost channel.
+// Inbound events arrive over the Mattermost WebSocket API and replies use
+// the REST API v4 at base_url.
+type MattermostSettings struct {
+	BaseURL  string       `json:"base_url"           yaml:"-"                   env:"PICOCLAW_CHANNELS_MATTERMOST_BASE_URL"`
+	BotToken SecureString `json:"bot_token,omitzero" yaml:"bot_token,omitempty" env:"PICOCLAW_CHANNELS_MATTERMOST_BOT_TOKEN"`
+}
+
 type MatrixSettings struct {
 	Homeserver         string       `json:"homeserver"                     yaml:"-"                      env:"PICOCLAW_CHANNELS_MATRIX_HOMESERVER"`
 	UserID             string       `json:"user_id"                        yaml:"-"                      env:"PICOCLAW_CHANNELS_MATRIX_USER_ID"`

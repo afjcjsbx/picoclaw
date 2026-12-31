@@ -638,6 +638,7 @@
       "telegram": "Telegram",
       "discord": "Discord",
       "slack": "Slack",
+      "mattermost": "Mattermost",
       "feishu": "飞书",
       "dingtalk": "钉钉",
       "line": "LINE",

@@ -27,6 +27,7 @@ const (
 	ChannelWeCom          = "wecom"
 	ChannelDingTalk       = "dingtalk"
 	ChannelSlack          = "slack"
+	ChannelMattermost     = "mattermost"
 	ChannelMatrix         = "matrix"
 	ChannelDeltaChat      = "deltachat"
 	ChannelLINE           = "line"
@@ -665,6 +666,7 @@ var channelSettingsFactory = map[string]any{
 	ChannelWeCom:          (WeComSettings{}),
 	ChannelDingTalk:       (DingTalkSettings{}),
 	ChannelSlack:          (SlackSettings{}),
+	ChannelMattermost:     (MattermostSettings{}),
 	ChannelMatrix:         (MatrixSettings{}),
 	ChannelDeltaChat:      (DeltaChatSettings{}),
 	ChannelLINE:           (LINESettings{}),
