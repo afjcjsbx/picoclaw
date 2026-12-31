@@ -29,17 +29,16 @@ var (
 		return hex.EncodeToString(b[:])
 	})
 	streamedSerial atomic.Uint64
-
-	// streamedSafe marks the bytes json.Encoder would copy verbatim: base64,
-	// plus the punctuation of a data URL header. No quote, backslash, control,
-	// HTML or non-ASCII byte, so the raw text is also its JSON string body.
-	streamedSafe = func() (t [256]bool) {
-		for _, c := range "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=:;,.-_" {
-			t[c] = true
-		}
-		return t
-	}()
 )
+
+// streamedSafeByte reports whether encoding/json copies c verbatim inside a
+// JSON string with HTML escaping enabled. Printable ASCII other than the quote,
+// backslash and HTML-escaped bytes is safe; control, non-ASCII, U+2028/U+2029
+// and invalid UTF-8 are rejected.
+func streamedSafeByte(c byte) bool {
+	return c >= 0x20 && c < 0x7f &&
+		c != '"' && c != '\\' && c != '<' && c != '>' && c != '&'
+}
 
 type streamedBlob struct {
 	placeholder string
@@ -51,7 +50,7 @@ func streamedSafeString(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		if !streamedSafe[s[i]] {
+		if !streamedSafeByte(s[i]) {
 			return false
 		}
 	}

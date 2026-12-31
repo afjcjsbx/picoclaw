@@ -90,6 +90,32 @@ func TestStreamedBody_StreamsOnlyLargeEscapeFreeStrings(t *testing.T) {
 	}
 }
 
+func TestStreamedBody_WiderSafeHeaderAndBase64Characters(t *testing.T) {
+	big := "data:image/svg+xml;charset=utf-8;name=a@b?c[1]!$'()*^|%20~,base64," +
+		strings.Repeat("QUJD+/=", 20<<10)
+	got, n := body(t, map[string]any{"s": big})
+	if n != int64(len(got)) {
+		t.Fatalf("safe header characters were not streamed: length = %d", n)
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal(got, &decoded); err != nil || decoded["s"] != big {
+		t.Fatalf("streamed body changed the string (err=%v)", err)
+	}
+}
+
+func TestStreamedBody_RejectsStringsNeedingEscaping(t *testing.T) {
+	for _, bad := range []string{"<", ">", "&", `"`, `\`, "\t", "\x01", "é", "\u2028"} {
+		s := strings.Repeat("A", 100<<10) + bad
+		got, n := body(t, map[string]any{"s": s})
+		if n != -1 {
+			t.Errorf("string with %q was streamed (length = %d)", bad, n)
+		}
+		if !json.Valid(got) {
+			t.Errorf("body for %q is not valid JSON", bad)
+		}
+	}
+}
+
 func TestSerializeMessages_PlainMarshalIsUnaffected(t *testing.T) {
 	big := "data:image/png;base64," + b64(100<<10)
 	data, err := json.Marshal(SerializeMessages([]Message{{Role: "user", Media: []string{big}}}))
