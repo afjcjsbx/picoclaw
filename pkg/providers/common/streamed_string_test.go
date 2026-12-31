@@ -285,6 +285,48 @@ func TestNewJSONRequest_StreamedBodyHasExactLengthAndReplays(t *testing.T) {
 	}
 }
 
+func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
+	v := map[string]any{"s": b64(100 << 10)}
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	first := req.ContentLength
+	if first <= 0 {
+		t.Fatalf("initial ContentLength = %d, want a known length", first)
+	}
+
+	v["s"] = b64(80 << 10)
+	replay, err := req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(replay)
+	_ = replay.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.ContentLength != int64(len(got)) || req.ContentLength == first {
+		t.Fatalf("ContentLength = %d after replay of %d bytes (first %d)",
+			req.ContentLength, len(got), first)
+	}
+
+	v["s"] = "small"
+	replay, err = req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(replay)
+	_ = replay.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.ContentLength != 0 || !json.Valid(got) {
+		t.Fatalf("fallback replay ContentLength = %d, valid=%v", req.ContentLength, json.Valid(got))
+	}
+}
+
 func TestNewJSONRequest_NoStreamedStringKeepsChunkedPipe(t *testing.T) {
 	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid",
 		map[string]any{"a": "b"})

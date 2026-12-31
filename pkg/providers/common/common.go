@@ -767,7 +767,12 @@ func NewJSONRequest(ctx context.Context, method, endpoint string, v any) (*http.
 		req.ContentLength = length
 	}
 	req.GetBody = func() (io.ReadCloser, error) {
-		replay, _ := jsonBody(v)
+		replay, replayLength := jsonBody(v)
+		if replayLength >= 0 {
+			req.ContentLength = replayLength
+		} else {
+			req.ContentLength = 0 // unknown length: the transport chunks it
+		}
 		return replay, nil
 	}
 	return req, nil
