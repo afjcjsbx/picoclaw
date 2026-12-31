@@ -783,7 +783,9 @@ func (p *Provider) shouldRetryWithoutReasoning(body map[string]any, model string
 func (p *Provider) sendChatRequest(
 	ctx context.Context, body map[string]any, stream bool, options map[string]any,
 ) (*http.Response, error) {
-	req, err := common.NewJSONRequest(ctx, http.MethodPost, p.apiBase+"/chat/completions", body, common.WithStreamedStrings())
+	req, err := common.NewJSONRequest(
+		ctx, http.MethodPost, p.apiBase+"/chat/completions", body, common.WithStreamedStrings(),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

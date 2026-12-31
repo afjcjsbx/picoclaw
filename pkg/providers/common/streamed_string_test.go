@@ -178,12 +178,12 @@ func TestStreamedBody_ConcurrentEncodingsAreIndependent(t *testing.T) {
 					return
 				}
 				var decoded map[string]any
-				if err := json.Unmarshal(got, &decoded); err != nil || decoded["blob"] != big {
+				if decodeErr := json.Unmarshal(got, &decoded); decodeErr != nil || decoded["blob"] != big {
 					errs <- "streamed body has wrong blob"
 					return
 				}
-				plain, err := json.Marshal(v)
-				if err != nil || !bytes.Contains(plain, []byte(big)) ||
+				plain, plainErr := json.Marshal(v)
+				if plainErr != nil || !bytes.Contains(plain, []byte(big)) ||
 					bytes.Contains(plain, []byte("pico-stream")) {
 					errs <- "plain json.Marshal saw a placeholder"
 					return
@@ -352,7 +352,9 @@ func TestNewJSONRequest_ReplaysStreamedBodyOn307And308(t *testing.T) {
 
 func TestNewJSONRequest_GetBodyUpdatesContentLength(t *testing.T) {
 	v := map[string]any{"s": providerstest.Base64(100 << 10)}
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings())
+	req, err := NewJSONRequest(
+		context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings(),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
