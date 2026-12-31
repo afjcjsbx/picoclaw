@@ -3,6 +3,10 @@ package feishu
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
@@ -104,6 +108,80 @@ func TestExtractContent(t *testing.T) {
 				t.Errorf("extractContent(%q, %q) = %q, want %q", tt.messageType, tt.rawContent, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDownloadInboundMediaPostAttachments(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc(tenantTokenPath, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"code": 0, "tenant_access_token": "t", "expire": 7200})
+	})
+	mux.HandleFunc("/open-apis/im/v1/messages/om_post/resources/", func(w http.ResponseWriter, r *http.Request) {
+		key := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		switch key {
+		case "img_1":
+			if got := r.URL.Query().Get("type"); got != "image" {
+				t.Errorf("resource type for image = %q, want image", got)
+			}
+			w.Header().Set("Content-Disposition", `attachment; filename="photo.jpg"`)
+			_, _ = w.Write([]byte("img-data"))
+		case "file_sheet":
+			if got := r.URL.Query().Get("type"); got != "file" {
+				t.Errorf("resource type for file = %q, want file", got)
+			}
+			w.Header().Set("Content-Disposition", `attachment; filename="sample.xlsx"`)
+			_, _ = w.Write([]byte("xlsx-data"))
+		default:
+			t.Errorf("unexpected resource download for %q", key)
+			http.NotFound(w, r)
+		}
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := newLarkClient("app", "secret", false)
+	client.baseURL = server.URL
+	c := &FeishuChannel{client: client}
+	store := media.NewFileMediaStore()
+	ctx := context.Background()
+	scope := channels.BuildMediaScope("feishu", "oc_chat", "om_post")
+	defer func() { _ = store.ReleaseAll(scope) }()
+
+	rawContent := `{
+		"title": "",
+		"content": [[{"tag": "text", "text": "Check this workbook"}, {"tag": "img", "image_key": "img_1"}]],
+		"content_v2": [[{"tag": "text", "text": "Check this workbook"}]],
+		"files": [
+			{"file_key": "file_sheet", "file_name": "sample.xlsx", "is_folder": false},
+			{"file_key": "file_folder", "file_name": "folder", "is_folder": true},
+			{"file_key": "", "file_name": "empty.xlsx", "is_folder": false}
+		]
+	}`
+
+	refs := c.downloadInboundMedia(ctx, "oc_chat", "om_post", msgTypePost, rawContent, store)
+	if len(refs) != 2 {
+		t.Fatalf("downloadInboundMedia() returned %d refs, want 2 (image + attachment): %v", len(refs), refs)
+	}
+
+	got := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		path, meta, err := store.ResolveWithMeta(ref)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", ref, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %q: %v", ref, err)
+		}
+		got[meta.Filename] = string(data)
+	}
+
+	if got["photo.jpg"] != "img-data" {
+		t.Errorf("image content = %q, want img-data", got["photo.jpg"])
+	}
+	if got["sample.xlsx"] != "xlsx-data" {
+		t.Errorf("attachment content = %q, want xlsx-data", got["sample.xlsx"])
 	}
 }
 
