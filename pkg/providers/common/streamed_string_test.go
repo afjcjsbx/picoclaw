@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -91,6 +92,45 @@ func TestStreamedString_PlainMarshalIsUnaffected(t *testing.T) {
 	}
 	if !strings.Contains(string(data), big) || strings.Contains(string(data), "pico-stream") {
 		t.Fatal("json.Marshal outside NewJSONRequest must produce the real string")
+	}
+}
+
+func TestStreamedString_ConcurrentEncodingsAreIndependent(t *testing.T) {
+	big := b64(100 << 10)
+	v := map[string]any{"blob": NewStreamedString(big), "n": 1}
+
+	var wg sync.WaitGroup
+	errs := make(chan string, 32)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				r, n := jsonBody(v)
+				got, err := io.ReadAll(r)
+				_ = r.Close()
+				if err != nil || n != int64(len(got)) {
+					errs <- "streamed body failed"
+					return
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal(got, &decoded); err != nil || decoded["blob"] != big {
+					errs <- "streamed body has wrong blob"
+					return
+				}
+				plain, err := json.Marshal(v)
+				if err != nil || !bytes.Contains(plain, []byte(big)) ||
+					bytes.Contains(plain, []byte("pico-stream")) {
+					errs <- "plain json.Marshal saw a placeholder"
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
 	}
 }
 

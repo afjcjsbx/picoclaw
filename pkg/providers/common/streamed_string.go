@@ -53,9 +53,9 @@ var (
 // Anything that encodes a StreamedString without going through NewJSONRequest
 // (json.Marshal in a test, a debug dump) still gets the plain string.
 type StreamedString struct {
-	s     string
-	id    uint64
-	armed atomic.Bool // set only while NewJSONRequest encodes the skeleton
+	s      string
+	id     uint64
+	stream bool // true only on the private copy made for one skeleton encoding
 }
 
 // NewStreamedString returns s wrapped for streaming when it is big and needs no
@@ -80,7 +80,7 @@ func (b *StreamedString) placeholder() string {
 }
 
 func (b *StreamedString) MarshalJSON() ([]byte, error) {
-	if b.armed.Load() {
+	if b.stream {
 		return []byte(b.placeholder()), nil
 	}
 	return json.Marshal(b.s)
@@ -127,6 +127,105 @@ func collectStreamed(v reflect.Value, depth int, out []*StreamedString) []*Strea
 	return out
 }
 
+type visitKey struct {
+	kind reflect.Kind
+	typ  reflect.Type
+	ptr  uintptr
+}
+
+// cloneForStreaming rebuilds the containers of v with private copies of the
+// StreamedStrings in replacements. Shared values in v are never mutated, so
+// concurrent encodings (and a plain json.Marshal) stay independent.
+func cloneForStreaming(
+	v reflect.Value,
+	replacements map[*StreamedString]*StreamedString,
+	active map[visitKey]bool,
+	depth int,
+) reflect.Value {
+	if !v.IsValid() || depth > streamedMaxDepth {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		elem := cloneForStreaming(v.Elem(), replacements, active, depth+1)
+		out := reflect.New(v.Type()).Elem()
+		out.Set(elem)
+		return out
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		if v.Type() == streamedType {
+			b := v.Interface().(*StreamedString)
+			if r, ok := replacements[b]; ok {
+				return reflect.ValueOf(r)
+			}
+		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v
+		}
+		active[key] = true
+		elem := cloneForStreaming(v.Elem(), replacements, active, depth+1)
+		delete(active, key)
+		out := reflect.New(v.Type().Elem())
+		out.Elem().Set(elem)
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v
+		}
+		active[key] = true
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			out.SetMapIndex(it.Key(), cloneForStreaming(it.Value(), replacements, active, depth+1))
+		}
+		delete(active, key)
+		return out
+	case reflect.Slice:
+		if v.IsNil() || v.Len() == 0 || v.Type().Elem().Kind() == reflect.Uint8 {
+			return v
+		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v
+		}
+		active[key] = true
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneForStreaming(v.Index(i), replacements, active, depth+1))
+		}
+		delete(active, key)
+		return out
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneForStreaming(v.Index(i), replacements, active, depth+1))
+		}
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		t := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			if !t.Field(i).IsExported() {
+				continue
+			}
+			out.Field(i).Set(cloneForStreaming(v.Field(i), replacements, active, depth+1))
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // jsonBody encodes v as a request body and returns its exact length, or -1
 // when it is not known up front.
 //
@@ -141,14 +240,18 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 		return pipeJSON(v), -1
 	}
 
+	replacements := make(map[*StreamedString]*StreamedString, len(blobs))
 	for _, b := range blobs {
-		b.armed.Store(true)
+		replacements[b] = &StreamedString{s: b.s, id: b.id, stream: true}
 	}
+	skeletonValue := cloneForStreaming(
+		reflect.ValueOf(v),
+		replacements,
+		make(map[visitKey]bool),
+		0,
+	).Interface()
 	var skeleton bytes.Buffer
-	err := json.NewEncoder(&skeleton).Encode(v)
-	for _, b := range blobs {
-		b.armed.Store(false)
-	}
+	err := json.NewEncoder(&skeleton).Encode(skeletonValue)
 	if err != nil {
 		return pipeJSON(v), -1 // the pipe reports the error on first read
 	}
