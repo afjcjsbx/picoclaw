@@ -27,7 +27,7 @@ func TestMessagesForProvider(t *testing.T) {
 	if err := os.WriteFile(path, []byte("png-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := common.FileMediaRef("image/png", path)
+	ref := common.NewFileMediaRef("image/png", path)
 	msgs := []Message{{Role: "user", Media: []string{ref}}}
 
 	if got := MessagesForProvider(fileMediaProvider{}, msgs); got[0].Media[0] != ref {

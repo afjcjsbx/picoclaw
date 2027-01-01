@@ -267,7 +267,7 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 		if mediaFileTooLarge(localPath, info.Size(), opts.maxSize) {
 			return ""
 		}
-		return common.FileMediaRef(mime, localPath)
+		return common.NewFileMediaRef(mime, localPath)
 	}
 	return encodeFileToDataURL(localPath, mime, info, opts.maxSize)
 }

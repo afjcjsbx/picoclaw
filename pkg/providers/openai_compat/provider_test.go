@@ -3314,8 +3314,8 @@ func TestProvider_FileMediaIsStreamedFromDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages := []Message{{Role: "user", Content: "look", Media: []string{
-		common.FileMediaRef("image/png", imagePath),
-		common.FileMediaRef("video/mp4", videoPath),
+		common.NewFileMediaRef("image/png", imagePath),
+		common.NewFileMediaRef("video/mp4", videoPath),
 	}}}
 
 	var (

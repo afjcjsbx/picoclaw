@@ -34,9 +34,9 @@ func dataURL(mime string, content []byte) string {
 
 func TestFileMediaRef_RoundTrip(t *testing.T) {
 	for _, path := range []string{"/tmp/a b/c.png", `C:\media\c.png`, "/tmp/with:colon/x.png"} {
-		mime, got, ok := ParseFileMediaRef(FileMediaRef("image/png", path))
-		if !ok || mime != "image/png" || got != path {
-			t.Errorf("%q round-tripped to (%q, %q, %v)", path, mime, got, ok)
+		ref, ok := ParseFileMediaRef(NewFileMediaRef("image/png", path))
+		if !ok || ref.MIME != "image/png" || ref.Path != path {
+			t.Errorf("%q round-tripped to (%q, %q, %v)", path, ref.MIME, ref.Path, ok)
 		}
 	}
 	for _, bad := range []string{
@@ -44,7 +44,7 @@ func TestFileMediaRef_RoundTrip(t *testing.T) {
 		FileMediaScheme + "image/png", FileMediaScheme + ":/p",
 		FileMediaScheme + "image/png:/etc/passwd", // unsigned: must never be trusted
 	} {
-		if _, _, ok := ParseFileMediaRef(bad); ok {
+		if _, ok := ParseFileMediaRef(bad); ok {
 			t.Errorf("%q must not parse", bad)
 		}
 	}
@@ -56,7 +56,7 @@ func TestFileMediaRef_RoundTrip(t *testing.T) {
 func TestSerializeMessages_UnsafeMIMEFileMediaIsSkipped(t *testing.T) {
 	path, _ := writeMedia(t, "a.png", 10)
 	for _, mime := range []string{`image/png","x":"y`, "image/png\n", "image/é"} {
-		ref := FileMediaRef(mime, path)
+		ref := NewFileMediaRef(mime, path)
 		v := map[string]any{"messages": SerializeMessages(
 			[]Message{{Role: "user", Content: "q", Media: []string{ref}}})}
 		data, _ := body(t, v)
@@ -106,7 +106,7 @@ func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path, content := writeMedia(t, tc.name, tc.size)
 			viaFile, n := body(t, map[string]any{"messages": SerializeMessages(
-				[]Message{{Role: "user", Content: "q", Media: []string{FileMediaRef(tc.mime, path)}}})})
+				[]Message{{Role: "user", Content: "q", Media: []string{NewFileMediaRef(tc.mime, path)}}})})
 			viaURL, _ := body(t, map[string]any{"messages": SerializeMessages(
 				[]Message{{Role: "user", Content: "q", Media: []string{dataURL(tc.mime, content)}}})})
 
@@ -154,8 +154,8 @@ func TestSerializeMessages_VideoDataURLBecomesVideoPart(t *testing.T) {
 func TestSerializeMessages_UnusableFileMediaIsSkipped(t *testing.T) {
 	path, _ := writeMedia(t, "x.bin", 10)
 	out := SerializeMessages([]Message{{Role: "user", Content: "q", Media: []string{
-		FileMediaRef("image/png", filepath.Join(t.TempDir(), "missing.png")),
-		FileMediaRef("application/pdf", path),
+		NewFileMediaRef("image/png", filepath.Join(t.TempDir(), "missing.png")),
+		NewFileMediaRef("application/pdf", path),
 	}}})
 	if parts := out[0].(map[string]any)["content"].([]map[string]any); len(parts) != 1 {
 		t.Fatalf("want only the text part, got %d parts", len(parts))
@@ -165,7 +165,7 @@ func TestSerializeMessages_UnusableFileMediaIsSkipped(t *testing.T) {
 func TestStreamedFile_PlainMarshalIsUnaffected(t *testing.T) {
 	path, content := writeMedia(t, "a.png", 5000)
 	data, err := json.Marshal(
-		SerializeMessages([]Message{{Role: "user", Media: []string{FileMediaRef("image/png", path)}}}),
+		SerializeMessages([]Message{{Role: "user", Media: []string{NewFileMediaRef("image/png", path)}}}),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestStreamedFile_PlainMarshalIsUnaffected(t *testing.T) {
 func TestNewJSONRequest_FileMediaHasExactLengthAndReplays(t *testing.T) {
 	path, content := writeMedia(t, "clip.mp4", 400<<10)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Content: "q", Media: []string{FileMediaRef("video/mp4", path)}}})}
+		[]Message{{Role: "user", Content: "q", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
 
 	var gotLen int64
 	var gotChunked bool
@@ -219,7 +219,7 @@ func TestStreamedFile_MemoryDoesNotDependOnFileSize(t *testing.T) {
 	const size = 20 << 20
 	path, _ := writeMedia(t, "big.mp4", size)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Content: "q", Media: []string{FileMediaRef("video/mp4", path)}}})}
+		[]Message{{Role: "user", Content: "q", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
 
 	runtime.GC()
 	var before, after runtime.MemStats
@@ -241,7 +241,7 @@ func TestStreamedFile_MemoryDoesNotDependOnFileSize(t *testing.T) {
 func TestStreamedFile_VanishedFileFailsTheRequest(t *testing.T) {
 	path, _ := writeMedia(t, "gone.png", 1000)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Media: []string{FileMediaRef("image/png", path)}}})}
+		[]Message{{Role: "user", Media: []string{NewFileMediaRef("image/png", path)}}})}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestStreamedFile_VanishedFileFailsTheRequest(t *testing.T) {
 func TestStreamedFile_FileThatShrinksFailsTheRequest(t *testing.T) {
 	path, _ := writeMedia(t, "shrink.mp4", 200<<10)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Media: []string{FileMediaRef("video/mp4", path)}}})}
+		[]Message{{Role: "user", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
 	r, _ := jsonBody(v) // length is fixed here
 	defer r.Close()
 	if err := os.Truncate(path, 10<<10); err != nil {
@@ -278,7 +278,7 @@ func TestStreamedFile_CloseReleasesTheFile(t *testing.T) {
 	}
 	path, _ := writeMedia(t, "fd.mp4", 500<<10)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Media: []string{FileMediaRef("video/mp4", path)}}})}
+		[]Message{{Role: "user", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
 
 	before := entries()
 	r, _ := jsonBody(v)
@@ -308,8 +308,8 @@ func TestMaterializeFileMedia(t *testing.T) {
 		{Role: "user", Content: "keep"},
 		{Role: "user", Media: []string{
 			"media://x",
-			FileMediaRef("image/png", path),
-			FileMediaRef("image/png", filepath.Join(t.TempDir(), "missing.png")),
+			NewFileMediaRef("image/png", path),
+			NewFileMediaRef("image/png", filepath.Join(t.TempDir(), "missing.png")),
 		}},
 	}
 	snapshot := in[1].Media[1]
@@ -328,7 +328,7 @@ func TestMaterializeFileMedia(t *testing.T) {
 func TestStreamedFile_FileThatGrowsKeepsTheAnnouncedLength(t *testing.T) {
 	path, _ := writeMedia(t, "grow.mp4", 100<<10)
 	v := map[string]any{"messages": SerializeMessages(
-		[]Message{{Role: "user", Media: []string{FileMediaRef("video/mp4", path)}}})}
+		[]Message{{Role: "user", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
 	r, n := jsonBody(v)
 	defer r.Close()
 

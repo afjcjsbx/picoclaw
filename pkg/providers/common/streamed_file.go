@@ -42,33 +42,46 @@ func fileMediaSignature(mime, path string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-// FileMediaRef builds the signed Media entry for a local file of the given MIME
-// type: "pico-file:<signature>:<mime>:<path>". The signature is per-process, so
-// the entry is valid only in the process that minted it.
-func FileMediaRef(mime, path string) string {
-	return FileMediaScheme + fileMediaSignature(mime, path) + ":" + mime + ":" + path
+// FileMediaRef is a verified reference to a local file carried in Message.Media
+// while a request is being built.
+type FileMediaRef struct {
+	MIME string
+	Path string
 }
 
-// ParseFileMediaRef verifies and splits a FileMediaRef entry. A MIME type never
+// String returns the signed Media entry for the reference:
+// "pico-file:<signature>:<mime>:<path>". The signature is per-process, so the
+// entry is valid only in the process that minted it.
+func (r FileMediaRef) String() string {
+	return FileMediaScheme + fileMediaSignature(r.MIME, r.Path) + ":" + r.MIME + ":" + r.Path
+}
+
+// NewFileMediaRef builds the signed Media entry for a local file of the given
+// MIME type.
+func NewFileMediaRef(mime, path string) string {
+	return FileMediaRef{MIME: mime, Path: path}.String()
+}
+
+// ParseFileMediaRef verifies and parses a FileMediaRef entry. A MIME type never
 // contains a colon, so the first one ends it and the rest, colons included, is
 // the path.
-func ParseFileMediaRef(entry string) (mime, path string, ok bool) {
+func ParseFileMediaRef(entry string) (ref FileMediaRef, ok bool) {
 	rest, found := strings.CutPrefix(entry, FileMediaScheme)
 	if !found {
-		return "", "", false
+		return FileMediaRef{}, false
 	}
 	sig, rest, found := strings.Cut(rest, ":")
 	if !found || sig == "" {
-		return "", "", false
+		return FileMediaRef{}, false
 	}
-	mime, path, found = strings.Cut(rest, ":")
+	mime, path, found := strings.Cut(rest, ":")
 	if !found || mime == "" || path == "" {
-		return "", "", false
+		return FileMediaRef{}, false
 	}
 	if !hmac.Equal([]byte(sig), []byte(fileMediaSignature(mime, path))) {
-		return "", "", false
+		return FileMediaRef{}, false
 	}
-	return mime, path, true
+	return FileMediaRef{MIME: mime, Path: path}, true
 }
 
 // fileChunk is the raw bytes read per step; a multiple of 3 so only the last
@@ -232,32 +245,32 @@ func mediaWirePart(kind mediaWireKind, audioFormat string, payload any) map[stri
 	}
 }
 
-// fileMediaPart is the chat-completions content part for a file media entry,
-// or nil when the type is unsupported or the file is unreadable.
-func fileMediaPart(mime, path string) map[string]any {
-	info, err := os.Stat(path)
+// fileMediaPart is the chat-completions content part for a file media ref, or
+// nil when the type is unsupported or the file is unreadable.
+func fileMediaPart(ref FileMediaRef) map[string]any {
+	info, err := os.Stat(ref.Path)
 	if err != nil {
 		log.Printf("common: skipping media file: %v", err)
 		return nil
 	}
-	kind, format, ok := classifyMediaMIME(mime)
+	kind, format, ok := classifyMediaMIME(ref.MIME)
 	if !ok {
-		log.Printf("common: skipping media file of unsupported type %q", mime)
+		log.Printf("common: skipping media file of unsupported type %q", ref.MIME)
 		return nil
 	}
 	if kind == mediaWireAudio {
 		if info.Size() == 0 {
-			log.Printf("common: skipping empty audio file %q", path)
+			log.Printf("common: skipping empty audio file %q", ref.Path)
 			return nil
 		}
-		return mediaWirePart(kind, format, newStreamedFile(path, ""))
+		return mediaWirePart(kind, format, newStreamedFile(ref.Path, ""))
 	}
-	header := "data:" + mime + ";base64,"
+	header := "data:" + ref.MIME + ";base64,"
 	if !isStreamedSafe(header) {
-		log.Printf("common: skipping media file with unsafe MIME type %q", mime)
+		log.Printf("common: skipping media file with unsafe MIME type %q", ref.MIME)
 		return nil
 	}
-	return mediaWirePart(kind, format, newStreamedFile(path, header))
+	return mediaWirePart(kind, format, newStreamedFile(ref.Path, header))
 }
 
 // MaterializeFileMedia replaces every file media entry with the equivalent data
@@ -275,7 +288,7 @@ func MaterializeFileMedia(messages []Message) []Message {
 		}
 		media := make([]string, 0, len(m.Media))
 		for _, entry := range m.Media {
-			mime, path, ok := ParseFileMediaRef(entry)
+			ref, ok := ParseFileMediaRef(entry)
 			if !ok {
 				if strings.HasPrefix(entry, FileMediaScheme) {
 					log.Printf("common: dropping invalid media file reference")
@@ -284,7 +297,7 @@ func MaterializeFileMedia(messages []Message) []Message {
 				media = append(media, entry)
 				continue
 			}
-			dataURL, err := readDataURL(newStreamedFile(path, "data:"+mime+";base64,"))
+			dataURL, err := readDataURL(newStreamedFile(ref.Path, "data:"+ref.MIME+";base64,"))
 			if err != nil {
 				log.Printf("common: dropping media file: %v", err)
 				continue

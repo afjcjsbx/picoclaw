@@ -50,12 +50,12 @@ func TestResolveMediaRefs_LazyFilesKeepsImageAsFileRef(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("want 1 media entry, got %d", len(got))
 	}
-	mime, refPath, ok := common.ParseFileMediaRef(got[0])
-	if !ok || mime != "image/png" {
+	ref, ok := common.ParseFileMediaRef(got[0])
+	if !ok || ref.MIME != "image/png" {
 		t.Fatalf("want a file reference to a PNG, got %q", got[0])
 	}
-	if want, _ := filepath.EvalSymlinks(path); refPath != path && refPath != want {
-		t.Fatalf("reference points at %q, want %q", refPath, path)
+	if want, _ := filepath.EvalSymlinks(path); ref.Path != path && ref.Path != want {
+		t.Fatalf("reference points at %q, want %q", ref.Path, path)
 	}
 
 	// Without the option the image is inlined as before.
@@ -106,7 +106,7 @@ func (p *captureProvider) AcceptsFileMedia() bool  { return p.capable }
 // The LLM call is where a file reference becomes what the provider can take.
 func TestChatWithDuration_ConvertsFileMediaPerProvider(t *testing.T) {
 	path := writeTestPNG(t)
-	ref := common.FileMediaRef("image/png", path)
+	ref := common.NewFileMediaRef("image/png", path)
 	messages := []providers.Message{{Role: "user", Media: []string{ref}}}
 
 	for _, tc := range []struct {
@@ -133,7 +133,7 @@ func TestChatWithDuration_ConvertsFileMediaPerProvider(t *testing.T) {
 }
 
 func TestChatRetryingTransient_ConvertsFileMedia(t *testing.T) {
-	ref := common.FileMediaRef("image/png", writeTestPNG(t))
+	ref := common.NewFileMediaRef("image/png", writeTestPNG(t))
 	p := &captureProvider{}
 	if _, err := chatRetryingTransient(context.Background(), p,
 		[]providers.Message{{Role: "user", Media: []string{ref}}}, nil, "m", nil, llmRetry{}); err != nil {

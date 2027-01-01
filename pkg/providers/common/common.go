@@ -192,7 +192,7 @@ type SerializeOptions struct {
 //   - Strips SystemParts (unknown to third-party endpoints)
 //   - Converts messages with Media to multipart content format (text + image_url,
 //     video_url and input_audio parts). A Media entry may be a data URL or a
-//     FileMediaRef; the latter is streamed from disk when the request is sent
+//     file media ref; the latter is streamed from disk when the request is sent
 //   - Preserves ToolCallID, ToolCalls, and ReasoningContent for all messages
 func SerializeMessages(messages []Message) []any {
 	return SerializeMessagesWithOptions(messages, SerializeOptions{})
@@ -223,8 +223,8 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 			})
 		}
 		for _, mediaURL := range m.Media {
-			if mime, path, ok := ParseFileMediaRef(mediaURL); ok {
-				if part := fileMediaPart(mime, path); part != nil {
+			if ref, ok := ParseFileMediaRef(mediaURL); ok {
+				if part := fileMediaPart(ref); part != nil {
 					parts = append(parts, part)
 				}
 				continue
