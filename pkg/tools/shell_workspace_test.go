@@ -431,3 +431,44 @@ func TestShellTool_SourceInternalWorkspaceAllowed(t *testing.T) {
 		t.Fatal("expected external source to remain blocked without workspace restriction")
 	}
 }
+
+func TestShellTool_WorkspaceArithmeticBlocked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX AST workspace guard")
+	}
+
+	workspace := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	tool := newWorkspaceGuardTestTool(t, workspace)
+
+	blocked := []string{
+		`for (( i = /etc/passwd; i < 1; i++ )); do true; done`,
+		`for (( i = "/etc/passwd"; i < 1; i++ )); do true; done`,
+		`for (( i = 0; i < 1; i++ )); do true; done; (( x = "/etc/passwd" ))`,
+		`for (( HOME = 1; i < 1; i++ )); do true; done`,
+		`(( PWD = 0 ))`,
+	}
+	for _, command := range blocked {
+		t.Run(command, func(t *testing.T) {
+			result := runWorkspaceGuardCommand(t, tool, command)
+			require.True(t, result.IsError, "expected %q to be blocked: %s", command, result.ForLLM)
+			require.Contains(t, result.ForLLM, "blocked by safety guard",
+				"expected workspace guard to block %q: %s", command, result.ForLLM)
+		})
+	}
+
+	allowed := []string{
+		`for (( i = 0; i < 10; i++ )); do true; done`,
+		`for (( i = 0; i < 10; i = i + 2 )); do echo $i; done`,
+		`(( i <<= 2 ))`,
+		`v=$(( 1 + 2 )); echo $v`,
+	}
+	for _, command := range allowed {
+		t.Run(command, func(t *testing.T) {
+			result := runWorkspaceGuardCommand(t, tool, command)
+			require.NotContains(t, result.ForLLM, "blocked by safety guard",
+				"expected %q to be allowed by the workspace guard: %s", command, result.ForLLM)
+		})
+	}
+}
