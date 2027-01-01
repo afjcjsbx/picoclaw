@@ -14,7 +14,7 @@
       "hast-util-raw": "9.2.2",
       "hono": "4.13.26",
       "@hono/node-server": "2.1.6",
-      "minimatch": "11.0.22",
+      "minimatch": "11.0.33",
       "postcss-selector-parser": "7.1.8",
       "semver@<6.3.2": "6.3.2",
       "undici": "7.30.1"
