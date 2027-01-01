@@ -31,8 +31,10 @@ runs. For any other target or a fully static build, keep both.
 The regular Makefile targets use `GO_BUILD_TAGS=goolm,stdjson`. Without
 `custom_channels`:
 
-- All channel drivers supported by the target are registered, except
-  deprecated opt-in drivers such as VK.
+- All channel drivers supported by the target are registered, except opt-in
+  drivers: Mail and deprecated VK.
+- Mail is excluded. To include it, use a `custom_channels` build with the
+  `channel_mail` tag.
 - VK is excluded. To include it, use a `custom_channels` build with the
   `channel_vk` tag.
 - Seahorse is included on supported targets.
@@ -69,6 +71,7 @@ Available channel tags:
 | `channel_feishu` | Feishu |
 | `channel_irc` | IRC |
 | `channel_line` | LINE |
+| `channel_mail` | Mail (IMAP/SMTP, opt-in) |
 | `channel_matrix` | Matrix |
 | `channel_maixcam` | MaixCam |
 | `channel_mqtt` | MQTT |
@@ -89,6 +92,16 @@ If `custom_channels` is set without any `channel_<name>` tags, no built-in
 channel drivers are registered. The channel configuration schema remains in
 the binary, but an omitted driver cannot be enabled by changing configuration
 at runtime.
+
+### Opt-in Channels
+
+Mail is not part of the default build. Include it by adding both
+`custom_channels` and `channel_mail`, plus the tag of every other channel you
+need. For example, a Telegram + Mail build:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,channel_mail'
+```
 
 ### Deprecated Channels
 

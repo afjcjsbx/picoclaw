@@ -168,7 +168,7 @@ make install
 <details>
 <summary><b>Custom channel builds</b></summary>
 
-The default build includes every channel except deprecated opt-in drivers such as VK, which requires a `custom_channels` build with the `channel_vk` tag. Custom channel selection, optional Seahorse builds, SQLite caveats, and measured binary sizes are documented in the [Custom Builds Guide](docs/guides/custom-builds.md). For example, this builds with Telegram only:
+The default build includes every built-in channel except opt-in drivers: Mail requires a `custom_channels` build with the `channel_mail` tag, and deprecated VK requires `channel_vk`. Custom channel selection, optional Seahorse builds, SQLite caveats, and measured binary sizes are documented in the [Custom Builds Guide](docs/guides/custom-builds.md). For example, this builds with Telegram only:
 
 ```bash
 make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram'
