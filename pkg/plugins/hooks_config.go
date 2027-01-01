@@ -92,14 +92,7 @@ func discoverPortableHooks(manifest PluginManifest, pc PluginContext) ([]Portabl
 		report(fmt.Errorf("$schema: %w", err))
 		return nil, diagnostics
 	}
-	expected, ok := hooksSchemaForVersion(pluginVersion)
-	if !ok {
-		report(fmt.Errorf(
-			"hooks.json requires Agent Plugins 1.1.0 but plugin.json targets %s", pluginVersion,
-		))
-		return nil, diagnostics
-	}
-	if schema != expected {
+	if schema != HooksSchema110 {
 		report(fmt.Errorf("missing or unsupported hooks $schema %q", schema))
 		return nil, diagnostics
 	}
@@ -115,7 +108,6 @@ func discoverPortableHooks(manifest PluginManifest, pc PluginContext) ([]Portabl
 	}
 
 	byEvent := map[string][]json.RawMessage{}
-	seenEvents := map[string]bool{}
 	for _, event := range sortedKeys(hooksObj) {
 		raw := hooksObj[event]
 		if !validPortableHookEvent(event) {
@@ -132,14 +124,10 @@ func discoverPortableHooks(manifest PluginManifest, pc PluginContext) ([]Portabl
 			continue
 		}
 		byEvent[event] = handlers
-		seenEvents[event] = true
 	}
 
 	var result []PortableHook
 	for _, event := range portableHookEventOrder {
-		if !seenEvents[event] {
-			continue
-		}
 		for index, raw := range byEvent[event] {
 			handler, err := parsePortableHandler(pc, event, index, raw)
 			if err != nil {

@@ -77,13 +77,6 @@ func PluginSchemaVersion(schema string) (string, bool) {
 	return schemaVersion(schema, "plugin")
 }
 
-func hooksSchemaForVersion(version string) (string, bool) {
-	if version == SpecVersion110 {
-		return HooksSchema110, true
-	}
-	return "", false
-}
-
 type Author struct {
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email,omitempty"`
