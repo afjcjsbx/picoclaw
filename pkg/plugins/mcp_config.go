@@ -29,11 +29,6 @@ type ServerSpec struct {
 	Headers  map[string]string `json:"headers,omitempty"`
 }
 
-// ParseMCP parses mcp.json targeting any supported Agent Plugins release.
-func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
-	return parseMCP(data, "")
-}
-
 // ParseMCPForPlugin parses mcp.json while enforcing the 1.1.0 version rule that
 // the mcp.json $schema must match the version declared by plugin.json.
 func ParseMCPForPlugin(data []byte, pluginSchema string) (map[string]ServerSpec, []Diagnostic, error) {

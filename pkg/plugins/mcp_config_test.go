@@ -99,7 +99,7 @@ func TestMCPServerBoundaries(t *testing.T) {
 				},
 			},
 		)
-		servers, diagnostics, err := ParseMCP(data)
+		servers, diagnostics, err := ParseMCPForPlugin(data, ManifestSchema)
 		if err != nil || len(servers) != 1 || len(diagnostics) != 1 {
 			t.Fatalf("%s: servers=%v diagnostics=%v err=%v", data, servers, diagnostics, err)
 		}
@@ -108,7 +108,7 @@ func TestMCPServerBoundaries(t *testing.T) {
 
 func TestMCPDocumentValidation(t *testing.T) {
 	for _, data := range []string{"null", "{}", `{"$schema":"wrong","mcpServers":{}}`, `{"$schema":"` + MCPSchema + `","mcpServers":null}`, `{"$schema":"` + MCPSchema + `","mcpServers":{},"extra":true}`} {
-		if _, _, err := ParseMCP([]byte(data)); err == nil {
+		if _, _, err := ParseMCPForPlugin([]byte(data), ManifestSchema); err == nil {
 			t.Fatalf("accepted %s", data)
 		}
 	}
