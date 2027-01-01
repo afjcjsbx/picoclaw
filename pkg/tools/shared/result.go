@@ -121,6 +121,11 @@ type ToolResult struct {
 	// result normalizer wraps it once at the model boundary; ForUser is never
 	// wrapped.
 	UntrustedSource security.ExternalContentSource `json:"-"`
+
+	// MCPResultPresent reports that this result came from a completed MCP
+	// CallToolResult (including a server isError result) rather than an MCP
+	// protocol or transport failure. It gates the portable mcp tool profile.
+	MCPResultPresent bool `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

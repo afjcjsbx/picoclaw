@@ -201,11 +201,14 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
 		res.UntrustedSource = security.SourceAPI
+		res.MCPResultPresent = true
 		return res
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
-	return t.normalizeResultContent(ctx, result.Content)
+	normalized := t.normalizeResultContent(ctx, result.Content)
+	normalized.MCPResultPresent = true
+	return normalized
 }
 
 func (t *MCPTool) publishRuntimeEvent(

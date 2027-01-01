@@ -74,10 +74,11 @@ func runManager(
 
 // probeResult is what one plugin published during a dry-run load.
 type probeResult struct {
-	Status plugins.Status
-	Skills []string
-	Tools  []string
-	Hooks  []string
+	Status        plugins.Status
+	Skills        []string
+	Tools         []string
+	Hooks         []string
+	PortableHooks []string
 }
 
 // probe loads a single plugin, enabled or not, exactly as the gateway would.
@@ -102,6 +103,9 @@ func probe(ctx context.Context, cfg *config.Config, id string, entry config.Plug
 			}
 			for _, hook := range c.Hooks {
 				result.Hooks = append(result.Hooks, hook.Name)
+			}
+			for _, hook := range c.PortableHooks {
+				result.PortableHooks = append(result.PortableHooks, hook.DiscoveryName())
 			}
 			return nil
 		},

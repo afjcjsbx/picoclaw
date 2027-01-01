@@ -62,7 +62,7 @@ See [maintenance status](docs/project/maintenance-status.md) for the current com
 |:--|:--|
 | 🪶 **Featherweight**<br>10–20 MB of RAM in recent builds — small enough for a $10 board. | ⚡ **Instant startup**<br>Ready in under a second, even on a 0.6 GHz single-core processor. |
 | 💰 **Minimal cost**<br>Runs on hardware that costs 98% less than a Mac mini. | 🌍 **One binary everywhere**<br>RISC-V, ARM, MIPS, x86-64, and LoongArch — the same single executable. |
-| 🔌 **MCP native**<br>Connect any [Model Context Protocol](https://modelcontextprotocol.io/) server to extend the agent — including Playwright for real browser automation. | 🧩 **Agent Plugins 1.0.0**<br>Package skills and MCP servers into portable, installable plugins. |
+| 🔌 **MCP native**<br>Connect any [Model Context Protocol](https://modelcontextprotocol.io/) server to extend the agent — including Playwright for real browser automation. | 🧩 **Agent Plugins 1.1.0**<br>Package skills, MCP servers, portable hooks, icons and extensions into portable, installable plugins. |
 | 👁️ **Vision pipeline**<br>Send images and files directly to multimodal LLMs with automatic base64 encoding. | 🧠 **Smart routing**<br>Rule-based model routing sends simple queries to cheaper, faster models. |
 | 💬 **19+ chat channels**<br>Telegram, Discord, Slack, WhatsApp, Matrix, WeChat, and many more. | 🔗 **30+ providers**<br>OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, local models, and more. |
 | 🤝 **A2A agent-to-agent**<br>Speaks [A2A 1.0](https://a2a-protocol.org/latest/specification/): other agents can call PicoClaw, and PicoClaw can call remote agents. See the [guide](docs/channels/a2a/README.md). | |
@@ -449,7 +449,7 @@ picoclaw skills install <skill-name>
 
 The ClawHub token is optional and only raises the rate limit. The GitHub token is needed for searches and for private repositories. Pass them via `PICOCLAW_SKILLS_REGISTRIES_CLAWHUB_AUTH_TOKEN` and `PICOCLAW_SKILLS_REGISTRIES_GITHUB_AUTH_TOKEN`.
 
-Skills and MCP servers can also be packaged together as portable **Agent Plugins 1.0.0**. See the [plugin guide](docs/guides/plugins.md) and the [working demo plugin](examples/plugins/demo-plugin). Mem0 publishes its own [Agent Plugin](https://github.com/mem0ai/mem0/tree/main/integrations/mem0-agent-plugin); read the [compatibility notes](docs/guides/plugins.md#mem0) before enabling it.
+Skills and MCP servers can also be packaged together as portable **Agent Plugins 1.1.0** (1.0.0 packages remain supported), including portable hooks, icons and extensions. See the [plugin guide](docs/guides/plugins.md) and the [working demo plugin](examples/plugins/demo-plugin). Mem0 publishes its own [Agent Plugin](https://github.com/mem0ai/mem0/tree/main/integrations/mem0-agent-plugin); read the [compatibility notes](docs/guides/plugins.md#mem0) before enabling it.
 
 For more details, see [Skills tools](docs/tools/skills.md).
 

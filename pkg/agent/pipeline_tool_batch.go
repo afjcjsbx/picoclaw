@@ -346,12 +346,27 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}
 	}
 
+	portableAllow := false
+	if decision, reason := al.portablePreToolUse(
+		b.turnCtx, ts, pc.tc.ID, pc.name, pc.args,
+	); decision == "deny" {
+		b.deny(
+			pc,
+			hookDeniedToolContent("Tool execution denied by hook", reason),
+			hookDeniedHint,
+		)
+		return pc, toolStepContinue
+	} else if decision == "allow" {
+		portableAllow = true
+	}
+
 	if al.hooks != nil {
 		approval := al.hooks.ApproveTool(b.turnCtx, &ToolApprovalRequest{
-			Meta:      ts.eventMeta("runTurn", "turn.tool.approve"),
-			Context:   cloneTurnContext(ts.turnCtx),
-			Tool:      pc.name,
-			Arguments: pc.args,
+			Meta:        ts.eventMeta("runTurn", "turn.tool.approve"),
+			Context:     cloneTurnContext(ts.turnCtx),
+			Tool:        pc.name,
+			Arguments:   pc.args,
+			PreApproved: portableAllow,
 		})
 		if !approval.Approved {
 			b.deny(
@@ -1073,6 +1088,9 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	// fresh oversized payload. Spilling here keeps every code path bounded.
 	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
 	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
+	postHookContexts := al.portablePostToolUse(
+		b.turnCtx, ts, pc.tc.ID, pc.name, toolArgs, toolResult,
+	)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 		outboundMedia := b.outboundMediaMessage(toolResult.Media)
@@ -1125,6 +1143,9 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 
 	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
 		contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+	}
+	for _, hookContext := range postHookContexts {
+		contentForLLM += "\n\n" + wrapHookContext(al.GetConfig(), hookContext, security.SourcePluginHook)
 	}
 
 	var toolResultMedia []string

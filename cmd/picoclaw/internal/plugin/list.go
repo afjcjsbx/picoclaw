@@ -83,5 +83,5 @@ func manifestName(root string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(manifest.Name)
+	return strings.TrimSpace(manifest.PresentationName())
 }

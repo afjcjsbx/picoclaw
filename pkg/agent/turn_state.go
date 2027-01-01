@@ -195,6 +195,11 @@ type turnExecution struct {
 	// Abort signaling for coordinator (set by Pipeline methods)
 	abortedByHardAbort bool // true when hard abort triggered during LLM/tools
 	abortedByHook      bool // true when HookActionAbortTurn triggered
+
+	// Agent Plugins 1.1.0 Stop hook state.
+	stopEligible       bool
+	continuationActive bool
+	continuationCount  int
 }
 
 func (exec *turnExecution) closeOwnedProviders() {

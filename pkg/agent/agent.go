@@ -123,6 +123,9 @@ type processOptions struct {
 	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
 	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
+	// HookContext carries additional context returned by portable
+	// UserPromptSubmit hooks for the first model request of this turn.
+	HookContext []string
 
 	// /goal command kickoff state: when set by the command handler, the
 	// normal command reply becomes a notice and this prompt becomes the turn.

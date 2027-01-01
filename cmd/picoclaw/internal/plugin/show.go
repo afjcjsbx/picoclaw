@@ -45,6 +45,7 @@ func newShowCommand() *cobra.Command {
 			m := report.Manifest
 			printField(w, "ID", id)
 			printField(w, "Name", m.Name)
+			printField(w, "Display name", m.DisplayName)
 			printField(w, "Version", m.Version)
 			printField(w, "Description", m.Description)
 			if m.Author != nil {
@@ -53,8 +54,11 @@ func newShowCommand() *cobra.Command {
 			printField(w, "Homepage", m.Homepage)
 			printField(w, "Repository", m.Repository)
 			printField(w, "License", m.License)
+			printField(w, "Privacy", m.PrivacyPolicyURL)
+			printField(w, "Terms", m.TermsOfServiceURL)
 			printField(w, "Keywords", strings.Join(m.Keywords, ", "))
 			printField(w, "Schema", m.Schema)
+			printField(w, "Icon", report.Icon)
 			printField(w, "Root", report.Root)
 			printField(w, "State", item.State)
 			if configured {
@@ -69,6 +73,7 @@ func newShowCommand() *cobra.Command {
 				if len(report.Hooks) > 0 && !entry.AllowHooks {
 					fmt.Fprintln(w, "  (inactive: set plugins.entries."+id+".allow_hooks to true)")
 				}
+				printList(w, "Portable hooks", report.PortableHooks)
 				printDiagnosticSection(w, report.Diagnostics)
 				return nil
 			}
@@ -104,6 +109,7 @@ func printProbe(w io.Writer, r probeResult, timeout time.Duration) {
 	printList(w, "Skills", r.Skills)
 	printList(w, "Tools", r.Tools)
 	printList(w, "Hooks", r.Hooks)
+	printList(w, "Portable hooks", r.PortableHooks)
 	printDiagnosticSection(w, r.Status.Diagnostics)
 }
 

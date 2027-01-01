@@ -50,7 +50,7 @@ tool names and arguments change between providers.
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "honcho-memory",
   "version": "1.0.0",
   "description": "Honcho memory layer for PicoClaw"
@@ -62,7 +62,7 @@ tokens here:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "honcho": {
       "type": "streamable-http",
@@ -263,7 +263,7 @@ bearer API key.
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "hindsight": {
       "type": "streamable-http",
@@ -341,7 +341,7 @@ OAuth is the default and needs no key. API-key authentication uses a bearer
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "supermemory": {
       "type": "streamable-http",

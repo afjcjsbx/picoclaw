@@ -1,0 +1,52 @@
+package toolshared
+
+// Portable tool profile names defined by Agent Plugins 1.1.0 §7.3.6.
+const (
+	ProfileMCP        = "mcp"
+	ProfileShell      = "shell"
+	ProfileFileRead   = "file.read"
+	ProfileFileModify = "file.modify"
+	ProfileWebFetch   = "web.fetch"
+	ProfileWebSearch  = "web.search"
+)
+
+// ToolProfile is the portable PreToolUse view of a pending tool call.
+type ToolProfile struct {
+	Name  string         `json:"name"`
+	Input map[string]any `json:"input"`
+}
+
+// ToolProfileResult is the portable PostToolUse view of a completed call.
+type ToolProfileResult struct {
+	Name   string         `json:"name"`
+	Input  map[string]any `json:"input"`
+	Result map[string]any `json:"result"`
+}
+
+// PortableProfiler is implemented by tools whose defined operation maps to an
+// Agent Plugins portable tool profile. Implementations classify calls from the
+// tool's own defined operation and pending input, never from tool name guessing.
+type PortableProfiler interface {
+	PortableToolProfile(args map[string]any) (ToolProfile, bool)
+	PortableToolProfileResult(args map[string]any, result *ToolResult) (ToolProfileResult, bool)
+}
+
+// ToolProfileInput returns the portable profile for a pending call, if the
+// tool implements a matching profile.
+func ToolProfileInput(tool any, args map[string]any) (ToolProfile, bool) {
+	profiler, ok := tool.(PortableProfiler)
+	if !ok {
+		return ToolProfile{}, false
+	}
+	return profiler.PortableToolProfile(args)
+}
+
+// ToolProfileForResult returns the portable profile for a completed call, if
+// the tool implements a matching profile.
+func ToolProfileForResult(tool any, args map[string]any, result *ToolResult) (ToolProfileResult, bool) {
+	profiler, ok := tool.(PortableProfiler)
+	if !ok {
+		return ToolProfileResult{}, false
+	}
+	return profiler.PortableToolProfileResult(args, result)
+}

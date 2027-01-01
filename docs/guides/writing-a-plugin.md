@@ -4,8 +4,8 @@ description: "This guide takes a plugin from an empty directory to a working ins
 # Writing a Plugin
 
 This guide takes a plugin from an empty directory to a working install. A PicoClaw plugin is
-an [Agent Plugins 1.0.0](plugins.md) package: a directory of JSON and Markdown that
-bundles skills, MCP servers and, optionally, PicoClaw hooks. There is no SDK to import and
+an [Agent Plugins 1.1.0](plugins.md) package: a directory of JSON and Markdown that
+bundles skills, MCP servers and, optionally, portable hooks and PicoClaw hooks. There is no SDK to import and
 nothing to compile into PicoClaw. The host reads your files and mounts what they declare; it
 never loads native code into its own process.
 
@@ -34,16 +34,18 @@ The generated `plugin.json` is the smallest useful manifest:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "weather",
   "version": "0.1.0",
   "description": "weather plugin for PicoClaw."
 }
 ```
 
-`$schema` is required and must be exactly that URL. `name` is 1-64 characters from
+`$schema` is required and must be the canonical manifest schema for the targeted
+Agent Plugins version (`1.1.0` or the older `1.0.0`). `name` is 1-64 characters from
 `a-z`, `0-9`, `.` and `-`, starts and ends alphanumeric, with no `--` or `..`. Add `author`,
-`homepage`, `repository`, `license` and `keywords` as you like. A misspelled or unknown field
+`homepage`, `repository`, `license`, `keywords`, and the 1.1.0 presentation fields
+`displayName`, `privacyPolicyUrl` and `termsOfServiceUrl` as you like. A misspelled or unknown field
 does not break the plugin; it is ignored and reported as a warning.
 
 ## 2. Write the skill
@@ -73,7 +75,7 @@ yourself, as a prebuilt executable inside the package:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "weather": {
       "type": "stdio",
@@ -87,7 +89,7 @@ Or a remote server:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "weather": { "type": "streamable-http", "url": "https://example.org/mcp" }
   }
@@ -101,7 +103,11 @@ messages to stdout and log to stderr.
 
 ## 4. Add hooks (optional)
 
-Hooks are a PicoClaw extension. They let the plugin act on the agent loop without the model
+Agent Plugins 1.1.0 portable hooks run commands in root `hooks.json` for
+lifecycle events such as `SessionStart`, `PreToolUse`, `PostToolUse` and
+`Stop`; see [Portable Agent Plugins 1.1 hooks](plugins.md#portable-agent-plugins-11-hooks).
+
+PicoClaw extension hooks are separate. They let the plugin act on the agent loop without the model
 asking, for example to inject context before each LLM call. Put them in
 `com.afjcjsbx.picoclaw/hooks.json`, or inline under
 `extensions["com.afjcjsbx.picoclaw"]` in `plugin.json` (never both):

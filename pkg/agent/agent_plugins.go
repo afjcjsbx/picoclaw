@@ -20,9 +20,10 @@ import (
 )
 
 type pluginRuntime struct {
-	mu      sync.Mutex
-	binding *pluginBinding
-	closed  bool
+	mu       sync.Mutex
+	binding  *pluginBinding
+	portable *portableHookRuntime
+	closed   bool
 }
 
 type pluginRegistration struct {
@@ -34,11 +35,12 @@ type pluginSkillRegistration struct {
 	id      string
 }
 type pluginBinding struct {
-	manager *plugins.Manager
-	mu      sync.Mutex
-	tools   []pluginRegistration
-	skills  []pluginSkillRegistration
-	hooks   []string
+	manager  *plugins.Manager
+	portable *portableHookRuntime
+	mu       sync.Mutex
+	tools    []pluginRegistration
+	skills   []pluginSkillRegistration
+	hooks    []string
 }
 
 func pluginAllowsAgent(entry config.PluginEntryConfig, id string) bool {
@@ -73,6 +75,9 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if al.plugins.closed {
 		return nil
 	}
+	if al.plugins.portable == nil {
+		al.plugins.portable = newPortableHookRuntime()
+	}
 	if al.plugins.binding != nil {
 		return al.plugins.binding.manager
 	}
@@ -82,7 +87,7 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if !cfg.Plugins.Enabled {
 		return nil
 	}
-	binding := &pluginBinding{}
+	binding := &pluginBinding{portable: al.plugins.portable}
 	binding.manager = plugins.NewManager(
 		cfg.Plugins,
 		cfg.WorkspacePath(),
@@ -129,6 +134,13 @@ func (al *AgentLoop) publishPlugin(
 	}
 	binding.mu.Lock()
 	defer binding.mu.Unlock()
+	if binding.portable != nil {
+		binding.portable.setPlugin(
+			capabilities.ID,
+			capabilities.Entry.Agents,
+			capabilities.PortableHooks,
+		)
+	}
 	mcpToolsByAgent := make(map[string]map[string]*plugins.PluginTool)
 	for _, id := range registry.ListAgentIDs() {
 		if !pluginAllowsAgent(capabilities.Entry, id) {
@@ -298,9 +310,17 @@ func (al *AgentLoop) closePlugins(final bool) {
 	binding := al.plugins.binding
 	al.plugins.binding = nil
 	if binding == nil {
+		if al.plugins.portable != nil {
+			al.plugins.portable.clearPlugins()
+		}
 		return
 	}
 	_ = binding.manager.Close() // cancels loads/calls and joins publishers
+	// Clear after Close joins publishers so a late capability publication
+	// cannot re-register portable hooks for an unloaded binding.
+	if al.plugins.portable != nil {
+		al.plugins.portable.clearPlugins()
+	}
 	for _, name := range binding.hooks {
 		al.UnmountHook(name)
 	}

@@ -207,6 +207,12 @@ func (p *protectedWriteFs) checkRead(path string) error {
 
 // ResolvePath delegates to the backend so the host, sandbox, and whitelist
 // path rules live next to the operations that use them.
+func (p *protectedReadFs) ResolvePath(path string) string {
+	return resolveToolPath(p.fileSystem, path)
+}
+
+// ResolvePath delegates to the backend so the host, sandbox, and whitelist
+// path rules live next to the operations that use them.
 func (p *protectedWriteFs) ResolvePath(path string) string {
 	return resolveToolPath(p.fileSystem, path)
 }

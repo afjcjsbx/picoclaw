@@ -289,6 +289,20 @@ func (al *AgentLoop) processMessageWithOutcome(
 		opts.Dispatch.UserMessage = al.secureInboundContent(msg)
 	}
 
+	// Agent Plugins 1.1.0 UserPromptSubmit runs for newly submitted external
+	// requests before the receiving agent processes them.
+	if denyReason, contexts := al.portableUserPromptSubmit(
+		ctx,
+		agent.ID,
+		opts.Dispatch.SessionKey,
+		agent.Workspace,
+		opts.Dispatch.UserMessage,
+	); denyReason != "" {
+		return denyReason, agentTurnOutcome{}, nil
+	} else if len(contexts) > 0 {
+		opts.HookContext = append(opts.HookContext, contexts...)
+	}
+
 	response, status, err := al.runAgentLoopWithStatus(ctx, agent, opts)
 	if err != nil {
 		return "", agentTurnOutcome{}, err
