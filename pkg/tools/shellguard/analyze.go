@@ -1,7 +1,9 @@
 package shellguard
 
 import (
+	"path"
 	"slices"
+	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -43,6 +45,44 @@ func (a Analysis) Forms(command string) []string {
 		return a.Canonical
 	}
 	return CanonicalCommands(command)
+}
+
+// TopLevelSleep reports whether the command contains a sleep command at the
+// top level (including &&/||/| chains and subshells), rather than inside a
+// loop, conditional or function where sleeping is part of a larger task.
+func (a Analysis) TopLevelSleep() bool {
+	if a.File == nil {
+		return false
+	}
+	for _, stmt := range a.File.Stmts {
+		if stmtHasSleep(stmt) {
+			return true
+		}
+	}
+	return false
+}
+
+func stmtHasSleep(stmt *syntax.Stmt) bool {
+	if stmt == nil {
+		return false
+	}
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(cmd.Args) == 0 {
+			return false
+		}
+		name := strings.ToLower(path.Base(literalWord(cmd.Args[0]).text))
+		return name == "sleep" || name == "start-sleep"
+	case *syntax.BinaryCmd:
+		return stmtHasSleep(cmd.X) || stmtHasSleep(cmd.Y)
+	case *syntax.Subshell:
+		for _, inner := range cmd.Stmts {
+			if stmtHasSleep(inner) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Analyze parses command once and derives the forms the guard layers need.

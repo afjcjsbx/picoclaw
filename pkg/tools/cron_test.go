@@ -434,6 +434,230 @@ func TestCronTool_AddJobRequiresSessionContext(t *testing.T) {
 	}
 }
 
+func wakeConversationContext(channel, chatID, sessionKey string) context.Context {
+	ctx := toolshared.WithToolContext(context.Background(), channel, chatID)
+	return toolshared.WithToolSessionContext(ctx, "main", sessionKey, nil)
+}
+
+func TestCronTool_AddWakeSessionStoresConversationBinding(t *testing.T) {
+	tool := newTestCronTool(t)
+	const sessionKey = "agent:main:telegram:chat-1"
+	ctx := wakeConversationContext("telegram", "chat-1", sessionKey)
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":       "add",
+		"message":      "continue the task after sleeping",
+		"at_seconds":   float64(60),
+		"wake_session": true,
+	})
+	if result.IsError {
+		t.Fatalf("add wake_session failed: %s", result.ForLLM)
+	}
+
+	jobs := tool.cronService.ListJobs(true)
+	if len(jobs) != 1 {
+		t.Fatalf("expected one job, got %d", len(jobs))
+	}
+	job := jobs[0]
+	if !job.Payload.WakeSession || job.Payload.SessionKey != sessionKey || job.Payload.AgentID != "main" {
+		t.Fatalf("wake binding not stored: %+v", job.Payload)
+	}
+	if job.Payload.Channel != "telegram" || job.Payload.To != "chat-1" {
+		t.Fatalf("delivery target not stored: %+v", job.Payload)
+	}
+	if job.Schedule.Kind != "at" || !job.DeleteAfterRun {
+		t.Fatalf("wake job should be a one-time at schedule: %+v", job)
+	}
+}
+
+func TestCronTool_WakeSessionValidation(t *testing.T) {
+	tool := newTestCronTool(t)
+	validSession := "agent:main:telegram:chat-1"
+	remote := wakeConversationContext("telegram", "chat-1", validSession)
+	noSession := toolshared.WithToolContext(context.Background(), "telegram", "chat-1")
+	badSession := wakeConversationContext("telegram", "chat-1", "not-a-session-key")
+	internal := wakeConversationContext("cli", "direct", "agent:main:cli:direct")
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		args map[string]any
+		want string
+	}{
+		{
+			name: "missing session key",
+			ctx:  noSession,
+			args: map[string]any{
+				"action": "add", "message": "wake", "at_seconds": float64(60), "wake_session": true,
+			},
+			want: "requires an active conversation session",
+		},
+		{
+			name: "non explicit session key",
+			ctx:  badSession,
+			args: map[string]any{
+				"action": "add", "message": "wake", "at_seconds": float64(60), "wake_session": true,
+			},
+			want: "requires an active conversation session",
+		},
+		{
+			name: "recurring schedule",
+			ctx:  remote,
+			args: map[string]any{
+				"action": "add", "message": "wake", "every_seconds": float64(60), "wake_session": true,
+			},
+			want: "only supported with at_seconds",
+		},
+		{
+			name: "combined with command",
+			ctx:  internal,
+			args: map[string]any{
+				"action": "add", "message": "wake", "at_seconds": float64(60),
+				"command": "echo hi", "wake_session": true,
+			},
+			want: "cannot be combined with command",
+		},
+		{
+			name: "non boolean",
+			ctx:  remote,
+			args: map[string]any{
+				"action": "add", "message": "wake", "at_seconds": float64(60), "wake_session": "yes",
+			},
+			want: "must be a boolean",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tool.Execute(tt.ctx, tt.args)
+			if !result.IsError {
+				t.Fatalf("expected error, got: %s", result.ForLLM)
+			}
+			if !strings.Contains(result.ForLLM, tt.want) {
+				t.Fatalf("error = %q, want substring %q", result.ForLLM, tt.want)
+			}
+			if jobs := tool.cronService.ListJobs(true); len(jobs) != 0 {
+				t.Fatalf("invalid job was stored: %+v", jobs)
+			}
+		})
+	}
+}
+
+func TestCronTool_UpdateWakeSession(t *testing.T) {
+	tool := newTestCronTool(t)
+	atMS := time.Now().Add(time.Hour).UnixMilli()
+	job, err := tool.cronService.AddJob(
+		"wake me",
+		cron.CronSchedule{Kind: "at", AtMS: &atMS},
+		"continue",
+		"telegram",
+		"chat-1",
+	)
+	if err != nil {
+		t.Fatalf("AddJob() error: %v", err)
+	}
+	const sessionKey = "agent:main:telegram:chat-1"
+	ctx := wakeConversationContext("telegram", "chat-1", sessionKey)
+
+	result := tool.Execute(ctx, map[string]any{
+		"action":       "update",
+		"job_id":       job.ID,
+		"wake_session": true,
+	})
+	if result.IsError {
+		t.Fatalf("enable wake_session failed: %s", result.ForLLM)
+	}
+	updated, _ := tool.cronService.GetJob(job.ID)
+	if !updated.Payload.WakeSession || updated.Payload.SessionKey != sessionKey || updated.Payload.AgentID != "main" {
+		t.Fatalf("wake binding not saved: %+v", updated.Payload)
+	}
+
+	result = tool.Execute(ctx, map[string]any{
+		"action":  "update",
+		"job_id":  job.ID,
+		"message": "continue now",
+	})
+	if result.IsError {
+		t.Fatalf("update message failed: %s", result.ForLLM)
+	}
+	updated, _ = tool.cronService.GetJob(job.ID)
+	if !updated.Payload.WakeSession || updated.Payload.SessionKey != sessionKey {
+		t.Fatalf("message update dropped wake binding: %+v", updated.Payload)
+	}
+	if updated.Payload.Message != "continue now" {
+		t.Fatalf("message not updated: %+v", updated.Payload)
+	}
+
+	result = tool.Execute(ctx, map[string]any{
+		"action":       "update",
+		"job_id":       job.ID,
+		"wake_session": false,
+	})
+	if result.IsError {
+		t.Fatalf("disable wake_session failed: %s", result.ForLLM)
+	}
+	updated, _ = tool.cronService.GetJob(job.ID)
+	if updated.Payload.WakeSession || updated.Payload.SessionKey != "" || updated.Payload.AgentID != "" {
+		t.Fatalf("wake binding not cleared: %+v", updated.Payload)
+	}
+}
+
+func TestCronTool_ExecuteJobWakeSessionPublishesSystemMessage(t *testing.T) {
+	executor := &stubJobExecutor{response: "must not be called"}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	const sessionKey = "agent:main:telegram:chat-1"
+
+	job := &cron.CronJob{ID: "job-wake"}
+	job.Payload = cron.CronPayload{
+		Message:     "continue the task",
+		Channel:     "telegram",
+		To:          "chat-1",
+		WakeSession: true,
+		SessionKey:  sessionKey,
+		AgentID:     "main",
+	}
+	mustExecuteJobOK(t, tool, job)
+
+	select {
+	case msg := <-tool.msgBus.InboundChan():
+		if msg.Context.Channel != "system" || msg.Context.ChatID != "telegram:chat-1" {
+			t.Fatalf("wake context = %+v, want system to telegram:chat-1", msg.Context)
+		}
+		if msg.Context.SenderID != constants.CronWakeSender || msg.Context.ChatType != "direct" {
+			t.Fatalf("wake sender/type = %+v", msg.Context)
+		}
+		if msg.SessionKey != sessionKey || msg.AgentID != "main" {
+			t.Fatalf("wake session binding = %q/%q, want %q/main", msg.SessionKey, msg.AgentID, sessionKey)
+		}
+		if msg.Content != "continue the task" {
+			t.Fatalf("wake content = %q, want original message", msg.Content)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for wake system message")
+	}
+	if executor.lastPrompt != "" || executor.publishedResp != "" {
+		t.Fatalf("wake job ran a direct cron turn: prompt=%q resp=%q", executor.lastPrompt, executor.publishedResp)
+	}
+}
+
+func TestCronTool_ExecuteJobWakeSessionRejectsInvalidPayload(t *testing.T) {
+	tool := newTestCronTool(t)
+	job := &cron.CronJob{ID: "job-wake"}
+	job.Payload = cron.CronPayload{
+		Message:     "wake",
+		Channel:     "telegram",
+		To:          "chat-1",
+		WakeSession: true,
+	}
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if err == nil {
+		t.Fatalf("ExecuteJob() = %q, want error without saved session key", got)
+	}
+	if !strings.Contains(err.Error(), "saved session key") {
+		t.Fatalf("error = %v, want saved session key mention", err)
+	}
+}
+
 // TestCronTool_NonCommandJobAllowedFromRemoteChannel verifies regular reminders work from any channel
 func TestCronTool_NonCommandJobAllowedFromRemoteChannel(t *testing.T) {
 	tool := newTestCronTool(t)
@@ -2432,6 +2656,14 @@ func TestCronToolPromptDocumentsConfirmAndExamples(t *testing.T) {
 	if got := paramDesc("every_seconds"); !strings.Contains(got, "every 2 hours") ||
 		!strings.Contains(got, "daily reminder") {
 		t.Errorf("every_seconds description missing natural-language examples: %q", got)
+	}
+	wakeProp, _ := props["wake_session"].(map[string]any)
+	if wakeProp["default"] != false {
+		t.Errorf("wake_session default = %v, want false", wakeProp["default"])
+	}
+	if got := paramDesc("wake_session"); !strings.Contains(got, "exec sleep") ||
+		!strings.Contains(got, "Default false") {
+		t.Errorf("wake_session description must document default false and exec sleep replacement: %q", got)
 	}
 }
 

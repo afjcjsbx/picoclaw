@@ -14,6 +14,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/cron"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
@@ -95,6 +96,7 @@ func (t *CronTool) Description() string {
 		"Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → 600). " +
 		"Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → 7200). " +
 		"Use 'cron_expr' for complex recurring schedules, with optional 'timezone' IANA zone (e.g., 'Europe/Rome'; omit for process zone). " +
+		"Use 'wake_session' with 'at_seconds' for a non-blocking wait in this session instead of `exec sleep`. " +
 		"'command' runs a shell command directly."
 }
 
@@ -106,7 +108,7 @@ func (t *CronTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"add", "list", "get", "update", "remove", "enable", "disable", "run"},
-				"description": "Action. Use 'get' before editing and 'update' to change jobs without losing payload. 'run' executes now without changing schedule. Remote channels scope list/get/update/run to current channel/chat_id; single-owner channels (e.g., Pico WebUI) scope to the whole channel.",
+				"description": "Action. Use 'get' before 'update' to preserve payload. 'run' runs now without rescheduling. Remote channels scope to current channel/chat_id; single-owner channels (e.g., Pico WebUI) to the whole channel.",
 			},
 			"name": map[string]any{
 				"type":        "string",
@@ -114,15 +116,15 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"message": map[string]any{
 				"type":        "string",
-				"description": "Reminder/task message shown when triggered; if 'command' is set, describes what it does.",
+				"description": "Message shown when triggered; describes 'command' if set.",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "Optional shell command to execute and report output instead of showing the message (e.g., 'df -h'). For update: omit to preserve, empty string to clear.",
+				"description": "Shell command to run and report instead of 'message' (e.g., 'df -h'). Update: omit preserves, '' clears.",
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
-				"description": "Deprecated compatibility field. It cannot override tools.cron.allow_command, which must be enabled before a shell command can be scheduled or run.",
+				"description": "Deprecated compatibility field; cannot override tools.cron.allow_command.",
 			},
 			"at_seconds": map[string]any{
 				"type":        "integer",
@@ -130,7 +132,7 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"every_seconds": map[string]any{
 				"type":        "integer",
-				"description": "Recurring interval in seconds (e.g., 3600 = hourly). Use ONLY for recurring tasks like 'every 2 hours' (7200) or 'daily reminder'.",
+				"description": "Recurring interval seconds (e.g. 3600 = hourly). Use ONLY for recurring tasks like 'every 2 hours' (7200) or 'daily reminder'.",
 			},
 			"cron_expr": map[string]any{
 				"type":        "string",
@@ -138,7 +140,12 @@ func (t *CronTool) Parameters() map[string]any {
 			},
 			"timezone": map[string]any{
 				"type":        "string",
-				"description": "Optional IANA time zone for cron_expr (e.g., 'Europe/Rome'); omit for process time zone. For update, empty string clears it.",
+				"description": "IANA zone for cron_expr (e.g., 'Europe/Rome'); default process zone. Update '' clears it.",
+			},
+			"wake_session": map[string]any{
+				"type":        "boolean",
+				"default":     false,
+				"description": "Default false. at_seconds only: wait in this session instead of blocking with exec sleep. Not with command.",
 			},
 			"job_id": map[string]any{
 				"type":        "string",
@@ -257,6 +264,16 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 		}
 	}
 
+	wakeSession, _, wakeErr := optionalBool(args, "wake_session")
+	if wakeErr != nil {
+		return wakeErr
+	}
+	if wakeSession {
+		if errResult := validateWakeSession(schedule, command, toolshared.ToolSessionKey(ctx)); errResult != nil {
+			return errResult
+		}
+	}
+
 	// Truncate message for job name (max 30 chars)
 	messagePreview := utils.Truncate(message, 30)
 
@@ -275,6 +292,12 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *toolshared.
 	needsUpdate := false
 	if command != "" {
 		job.Payload.Command = command
+		needsUpdate = true
+	}
+	if wakeSession {
+		job.Payload.WakeSession = true
+		job.Payload.SessionKey = strings.TrimSpace(toolshared.ToolSessionKey(ctx))
+		job.Payload.AgentID = strings.TrimSpace(toolshared.ToolAgentID(ctx))
 		needsUpdate = true
 	}
 	if needsUpdate {
@@ -441,8 +464,41 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *toolshar
 		patches++
 	}
 
+	wakeSession, wakePresent, wakeErr := optionalBool(args, "wake_session")
+	if wakeErr != nil {
+		return wakeErr
+	}
+	if wakePresent {
+		if wakeSession {
+			channel := toolshared.ToolChannel(ctx)
+			chatID := toolshared.ToolChatID(ctx)
+			if channel == "" || chatID == "" {
+				return toolshared.ErrorResult("wake_session requires an active conversation session")
+			}
+			job.Payload.WakeSession = true
+			job.Payload.SessionKey = strings.TrimSpace(toolshared.ToolSessionKey(ctx))
+			job.Payload.AgentID = strings.TrimSpace(toolshared.ToolAgentID(ctx))
+			job.Payload.Channel = channel
+			job.Payload.To = chatID
+		} else {
+			job.Payload.WakeSession = false
+			job.Payload.SessionKey = ""
+			job.Payload.AgentID = ""
+		}
+		patches++
+	}
+
 	if patches == 0 {
 		return toolshared.ErrorResult("at least one update field is required")
+	}
+	if job.Payload.WakeSession {
+		if errResult := validateWakeSession(
+			job.Schedule,
+			job.Payload.Command,
+			job.Payload.SessionKey,
+		); errResult != nil {
+			return errResult
+		}
 	}
 
 	if err := t.cronService.UpdateJob(job); err != nil {
@@ -505,6 +561,31 @@ func optionalString(args map[string]any, key string) (string, bool, *toolshared.
 		return "", false, toolshared.ErrorResult(fmt.Sprintf("%s must be a string", key))
 	}
 	return text, true, nil
+}
+
+func optionalBool(args map[string]any, key string) (bool, bool, *toolshared.ToolResult) {
+	value, present := args[key]
+	if !present {
+		return false, false, nil
+	}
+	flag, ok := value.(bool)
+	if !ok {
+		return false, false, toolshared.ErrorResult(fmt.Sprintf("%s must be a boolean", key))
+	}
+	return flag, true, nil
+}
+
+func validateWakeSession(schedule cron.CronSchedule, command, sessionKey string) *toolshared.ToolResult {
+	if schedule.Kind != "at" {
+		return toolshared.ErrorResult("wake_session is only supported with at_seconds")
+	}
+	if command != "" {
+		return toolshared.ErrorResult("wake_session cannot be combined with command")
+	}
+	if !session.IsExplicitSessionKey(strings.TrimSpace(sessionKey)) {
+		return toolshared.ErrorResult("wake_session requires an active conversation session")
+	}
+	return nil
 }
 
 // parseCronTimezone reads and validates the optional IANA time zone argument.
@@ -835,6 +916,16 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 		chatID = "direct"
 	}
 
+	if job.Payload.WakeSession {
+		if job.Payload.Command != "" {
+			return "", fmt.Errorf("cron job %s: wake_session cannot be combined with command", job.ID)
+		}
+		if err := t.wakeSession(ctx, job, channel, chatID); err != nil {
+			return "", fmt.Errorf("cron job %s: %w", job.ID, err)
+		}
+		return "ok", nil
+	}
+
 	// Execute command if present
 	if job.Payload.Command != "" {
 		if !t.allowCommand {
@@ -934,6 +1025,9 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 }
 
 const (
+	// cronWakePublishTimeout bounds handing a wake_session system message to
+	// the inbound bus.
+	cronWakePublishTimeout = 5 * time.Second
 	// cronOutputPublishTimeout bounds the fallback bus hand-off for a command
 	// job result when no executor is available for a synchronous send.
 	cronOutputPublishTimeout = 5 * time.Second
@@ -942,6 +1036,38 @@ const (
 	// its own bounded retry policy.
 	cronDeliveryTimeout = 2 * time.Minute
 )
+
+// wakeSession resumes the job's originating conversation with a system
+// message. The agent loop owns session serialization and response delivery,
+// so the job only hands the message to the bus and returns immediately.
+func (t *CronTool) wakeSession(ctx context.Context, job *cron.CronJob, channel, chatID string) error {
+	sessionKey := strings.TrimSpace(job.Payload.SessionKey)
+	if !session.IsExplicitSessionKey(sessionKey) {
+		return errors.New("wake_session requires a saved session key")
+	}
+	if channel == "" || chatID == "" {
+		return errors.New("wake_session requires a delivery channel and chat id")
+	}
+	if t.msgBus == nil {
+		return errors.New("message bus is unavailable")
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, cronWakePublishTimeout)
+	defer cancel()
+	if err := t.msgBus.PublishInbound(pubCtx, bus.InboundMessage{
+		Context: bus.InboundContext{
+			Channel:  "system",
+			ChatID:   channel + ":" + chatID,
+			ChatType: "direct",
+			SenderID: constants.CronWakeSender,
+		},
+		SessionKey: sessionKey,
+		AgentID:    strings.TrimSpace(job.Payload.AgentID),
+		Content:    job.Payload.Message,
+	}); err != nil {
+		return fmt.Errorf("wake session: %w", err)
+	}
+	return nil
+}
 
 // publishJobOutput reports a command job result to the job's channel and
 // returns the delivery error, so a result nobody received is not recorded as

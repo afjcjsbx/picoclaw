@@ -60,6 +60,7 @@ type ExecTool struct {
 	allowedPathPatterns  []*regexp.Regexp
 	restrictToWorkspace  bool
 	allowRemote          bool
+	wakeSessionEnabled   bool
 	maxOutputChars       int
 	maxInlineResultChars int
 	// baseEnv is the lookup view for the command guard (HOME, CDPATH).
@@ -164,6 +165,7 @@ func NewExecToolWithConfig(
 		allowedPathPatterns:  allowedPathPatterns,
 		restrictToWorkspace:  restrict,
 		allowRemote:          execConfig.AllowRemote,
+		wakeSessionEnabled:   cfg != nil && cfg.Tools.IsToolEnabled("cron"),
 		maxOutputChars:       execConfig.GetMaxOutputChars(),
 		baseEnv:              baseEnv,
 		baseEnvList:          buildEnvList(baseEnv),
@@ -230,7 +232,7 @@ func (t *ExecTool) execute(
 
 	switch action {
 	case "run":
-		return t.executeRun(ctx, args, cb)
+		return t.executeRun(ctx, args, cb, scheduledRun)
 	case "list":
 		return t.executeList(ctx)
 	case "poll":

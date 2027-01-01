@@ -35,6 +35,8 @@ func TestExecPromptDocumentsCriticalSemantics(t *testing.T) {
 		"kill (terminate)",
 		"send-keys (send keys to PTY)",
 		"`timeout=0` (no timeout)",
+		"wake_session=true",
+		"never use `sleep` to wait",
 	} {
 		require.Contains(t, desc, want)
 	}
