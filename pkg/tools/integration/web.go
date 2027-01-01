@@ -90,10 +90,6 @@ var (
 	// on the blank lines between them. Search snippets are collapsed with it
 	// without flattening their line structure.
 	reBlankLineRuns = regexp.MustCompile(`\n(?:[ \t]*\n)+`)
-
-	// rePerplexityNumberedEntry matches the numbered title line requested from
-	// the Perplexity search prompt.
-	rePerplexityNumberedEntry = regexp.MustCompile(`^\d+\.\s+(.+)$`)
 )
 
 type APIKeyPool struct {
@@ -1341,9 +1337,6 @@ func (p *PerplexitySearchProvider) Search(
 				items = append(items, SearchResultItem{URL: citation})
 			}
 		}
-		if len(items) == 0 {
-			items = parsePerplexityNumberedItems(content, count)
-		}
 		return buildSearchOutput(
 			fmt.Sprintf("Results for: %s (via Perplexity)", query),
 			[]string{content},
@@ -1352,47 +1345,6 @@ func (p *PerplexitySearchProvider) Search(
 	}
 
 	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
-}
-
-// parsePerplexityNumberedItems extracts the numbered title/URL layout the
-// Perplexity prompt asks the model for. Free-form answers without that layout
-// return no items rather than inventing sources.
-func parsePerplexityNumberedItems(content string, limit int) []SearchResultItem {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	items := make([]SearchResultItem, 0, limit)
-	for i := 0; i < len(lines) && len(items) < limit; {
-		match := rePerplexityNumberedEntry.FindStringSubmatch(strings.TrimSpace(lines[i]))
-		if match == nil {
-			i++
-			continue
-		}
-		title := strings.TrimSpace(match[1])
-		i++
-		resultURL := ""
-		if i < len(lines) {
-			candidate := strings.TrimSpace(lines[i])
-			if candidate != "" && !rePerplexityNumberedEntry.MatchString(candidate) {
-				resultURL = candidate
-				i++
-			}
-		}
-		var details []string
-		for i < len(lines) && rePerplexityNumberedEntry.FindStringSubmatch(strings.TrimSpace(lines[i])) == nil {
-			if detail := strings.TrimSpace(lines[i]); detail != "" {
-				details = append(details, detail)
-			}
-			i++
-		}
-		if strings.TrimSpace(resultURL) == "" {
-			continue
-		}
-		items = append(items, SearchResultItem{
-			Title:   title,
-			URL:     resultURL,
-			Snippet: strings.Join(details, "\n"),
-		})
-	}
-	return items
 }
 
 type SearXNGSearchProvider struct {
