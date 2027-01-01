@@ -625,6 +625,19 @@ func (al *AgentLoop) applyPortableStop(
 	ts *turnState,
 	exec *turnExecution,
 ) bool {
+	return al.applyPortableStopAfterResponse(ctx, turnCtx, ts, exec, false)
+}
+
+// applyPortableStopAfterResponse runs the portable Stop hook at a normal
+// foreground response boundary. assistantPersisted skips persisting the
+// response again when an earlier terminal tool-delivery path already stored it.
+func (al *AgentLoop) applyPortableStopAfterResponse(
+	ctx context.Context,
+	turnCtx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+	assistantPersisted bool,
+) bool {
 	if ts == nil || exec == nil || ts.parentTurnState != nil || !exec.stopEligible ||
 		exec.gracefulTerminal || exec.abortedByHook || exec.abortedByHardAbort {
 		return false
@@ -663,7 +676,7 @@ func (al *AgentLoop) applyPortableStop(
 		Usage:            ts.GetTurnUsage(),
 	}
 	exec.messages = append(exec.messages, assistantMsg)
-	if !ts.opts.NoHistory {
+	if !ts.opts.NoHistory && !assistantPersisted {
 		warnSessionStoreError(
 			ts.sessionKey,
 			"add full message",

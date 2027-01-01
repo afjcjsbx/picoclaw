@@ -276,8 +276,9 @@ func (p *portableHookProvider) Chat(
 func (p *portableHookProvider) GetDefaultModel() string { return "portable-hook-provider" }
 
 type portableRecordingTool struct {
-	mu    sync.Mutex
-	calls []map[string]any
+	mu              sync.Mutex
+	calls           []map[string]any
+	responseHandled bool
 }
 
 func (t *portableRecordingTool) Name() string        { return "portable_record" }
@@ -295,7 +296,9 @@ func (t *portableRecordingTool) Execute(_ context.Context, args map[string]any) 
 	t.calls = append(t.calls, args)
 	t.mu.Unlock()
 	text, _ := args["text"].(string)
-	return toolshared.SilentResult("recorded:" + text)
+	result := toolshared.SilentResult("recorded:" + text)
+	result.ResponseHandled = t.responseHandled
+	return result
 }
 
 func TestPortableHooksLifecycle(t *testing.T) {
@@ -437,6 +440,49 @@ func TestPortableHooksLifecycle(t *testing.T) {
 	}
 	if got := countPortableEvents(entries, plugins.HookEventUserPromptSubmit); got != 2 {
 		t.Fatalf("UserPromptSubmit events = %d, want 2", got)
+	}
+}
+
+func TestPortableHooksStopAtToolDeliveryBoundary(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "hooks.log")
+	stopMarker := filepath.Join(t.TempDir(), "stop-once")
+	writePortableHookPlugin(t, root, portableHookBehavior{
+		LogPath:    logPath,
+		StopReason: "STOP_AFTER_DELIVERY",
+		StopMarker: stopMarker,
+	}, []string{plugins.HookEventStop})
+	provider := &portableHookProvider{}
+	al, _, cleanup := newPortableHookTestLoop(t, provider, root)
+	defer cleanup()
+	al.RegisterTool(&portableRecordingTool{responseHandled: true})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+
+	response, err := al.ProcessDirect(ctx, "deliver", "portable-delivery-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response != "first final" {
+		t.Fatalf("response = %q, want first final", response)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2", provider.calls)
+	}
+	continued := false
+	for _, message := range provider.messages[1] {
+		if strings.Contains(message.Content, "STOP_AFTER_DELIVERY") {
+			continued = true
+		}
+	}
+	if !continued {
+		t.Fatalf("continuation reason missing from second request: %+v", provider.messages[1])
+	}
+	entries := readPortableHookLog(t, logPath)
+	if got := countPortableEvents(entries, plugins.HookEventStop); got != 2 {
+		t.Fatalf("Stop events = %d, want 2 (log=%+v)", got, entries)
 	}
 }
 

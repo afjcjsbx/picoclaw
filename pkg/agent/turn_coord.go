@@ -329,11 +329,23 @@ func (al *AgentLoop) runTurn(
 				if exec.finalContent != "" {
 					finalContent = exec.finalContent
 				}
-				// ExecuteTools returned ControlBreak:
+				// ExecuteTools returned ToolControlBreak:
 				// - allResponsesHandled=true: finalize without DefaultResponse (exec.finalContent empty)
 				// - allResponsesHandled=false: coordinator applies DefaultResponse before finalize
 				if exec.allResponsesHandled {
 					finalContent = ""
+					exec.finalContent = handledToolResponseSummary
+				}
+				if al.applyPortableStopAfterResponse(
+					ctx, turnCtx, ts, exec, exec.allResponsesHandled,
+				) {
+					if exec.allResponsesHandled {
+						exec.allResponsesHandled = false
+					}
+					messages = exec.messages
+					pendingMessages = exec.pendingMessages
+					finalContent = ""
+					continue
 				}
 				var finalizeErr error
 				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
