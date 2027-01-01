@@ -134,12 +134,19 @@ func TestChatWithDuration_ConvertsFileMediaPerProvider(t *testing.T) {
 
 func TestChatRetryingTransient_ConvertsFileMedia(t *testing.T) {
 	ref := common.NewFileMediaRef("image/png", writeTestPNG(t))
-	p := &captureProvider{}
-	if _, err := chatRetryingTransient(context.Background(), p,
-		[]providers.Message{{Role: "user", Media: []string{ref}}}, nil, "m", nil, llmRetry{}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(p.got[0].Media[0], "data:image/png;base64,") {
-		t.Fatalf("background calls must never see a file reference, got %q", p.got[0].Media[0])
+	for _, capable := range []bool{false, true} {
+		p := &captureProvider{capable: capable}
+		messages := []providers.Message{{Role: "user", Media: []string{ref}}}
+		if _, err := chatRetryingTransient(context.Background(), p,
+			messages, nil, "m", nil, llmRetry{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(p.got[0].Media[0], "data:image/png;base64,") {
+			t.Fatalf("capable=%v: background calls must never see a file reference, got %q",
+				capable, p.got[0].Media[0])
+		}
+		if messages[0].Media[0] != ref {
+			t.Fatal("the caller's messages must not be modified")
+		}
 	}
 }

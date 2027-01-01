@@ -9,6 +9,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 // llmRetry is the retry policy for an LLM call: how many times, how patiently,
@@ -53,7 +54,8 @@ func (r llmRetry) shouldRetry(err error, attempt int) (string, bool) {
 // network errors), the same classification the main loop uses. It waits
 // retry.wait between attempts and gives up early when ctx is canceled. Any other
 // outcome is returned as is. It is meant for the background requests
-// (summarization) that have no retry loop of their own.
+// (summarization) that have no retry loop of their own; those always get the
+// inlined form of file media, never an in-memory file reference.
 func chatRetryingTransient(
 	ctx context.Context,
 	provider providers.LLMProvider,
@@ -63,7 +65,7 @@ func chatRetryingTransient(
 	opts map[string]any,
 	retry llmRetry,
 ) (*providers.LLMResponse, error) {
-	messages = providers.MessagesForProvider(provider, messages)
+	messages = common.MaterializeFileMedia(messages)
 	for attempt := 0; ; attempt++ {
 		resp, err := provider.Chat(ctx, messages, toolDefs, model, opts)
 		reason, retryable := retry.shouldRetry(err, attempt)
