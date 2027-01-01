@@ -181,7 +181,9 @@ func trimSubagentTask(task string) string {
 	if task == "" {
 		return ""
 	}
-	const maxRunes = 600
+	// Large enough to show the full delegated request in the dashboard while
+	// still bounding the status payload.
+	const maxRunes = 4000
 	runes := []rune(task)
 	if len(runes) <= maxRunes {
 		return task

@@ -2,19 +2,26 @@ import {
   IconArchive,
   IconChevronDown,
   IconLoader2,
+  IconMessages,
   IconRobot,
   IconUsers,
 } from "@tabler/icons-react"
 import type { TFunction } from "i18next"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { SubagentActiveTask } from "@/api/subagents"
+import { SubagentConversationSheet } from "@/components/chat/subagent-conversation-sheet"
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import {
+  formatThinkingLevel,
+  subagentRequest,
+  subagentTitle,
+} from "@/features/chat/subagents"
 import { formatCompactTokenCount } from "@/features/chat/usage"
 import { cn } from "@/lib/utils"
 
@@ -22,6 +29,8 @@ interface SubagentActivityProps {
   sessionId: string
   active: SubagentActiveTask[]
   recent: SubagentActiveTask[]
+  defaultModelName?: string
+  onOpenFile?: (path: string) => void
 }
 
 interface SubagentEntry {
@@ -68,33 +77,6 @@ function persistArchivedSubagents(sessionId: string, ids: Set<string>) {
   }
 }
 
-function firstLine(value: string | undefined): string {
-  if (!value) return ""
-  return (
-    value
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  )
-}
-
-function subagentTitle(task: SubagentActiveTask, fallback: string): string {
-  return (
-    task.label?.trim() ||
-    firstLine(task.goal) ||
-    firstLine(task.task) ||
-    task.child_id?.trim() ||
-    fallback
-  )
-}
-
-function formatThinkingLevel(level: string): string {
-  const normalized = level.trim().toLowerCase()
-  if (!normalized) return ""
-  if (normalized === "xhigh") return "Max"
-  return normalized.charAt(0).toUpperCase() + normalized.slice(1)
-}
-
 function formatDurationSeconds(seconds: number): string {
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
@@ -129,15 +111,20 @@ export function SubagentActivity({
   sessionId,
   active,
   recent,
+  defaultModelName,
+  onOpenFile,
 }: SubagentActivityProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [conversationTask, setConversationTask] =
+    useState<SubagentActiveTask | null>(null)
   const [archivedIds, setArchivedIds] = useState<Set<string>>(() =>
     readArchivedSubagents(sessionId),
   )
 
   useEffect(() => {
     setArchivedIds(readArchivedSubagents(sessionId))
+    setConversationTask(null)
   }, [sessionId])
 
   const activeTasks = useMemo(
@@ -187,7 +174,7 @@ export function SubagentActivity({
     if (entries.length === 0) setOpen(false)
   }, [entries.length])
 
-  if (entries.length === 0) return null
+  if (entries.length === 0 && !conversationTask) return null
 
   const handleArchiveFinished = () => {
     if (finishedTasks.length === 0) return
@@ -199,68 +186,88 @@ export function SubagentActivity({
     persistArchivedSubagents(sessionId, next)
   }
 
+  const handleOpenConversation = (task: SubagentActiveTask) => {
+    setOpen(false)
+    setConversationTask(task)
+  }
+
   return (
-    <div className="pointer-events-none relative z-10 shrink-0 bg-[var(--conversation-background)] px-4 pt-2 md:px-8 lg:px-24 xl:px-48">
-      <div className="pointer-events-auto mx-auto flex w-full max-w-[49.5rem]">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="border-border bg-surface text-foreground hover:bg-accent focus-visible:ring-ring inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-none transition-colors focus-visible:ring-2 focus-visible:outline-none"
-            >
-              {hasActive ? (
-                <IconLoader2 className="text-pc-orange size-3.5 shrink-0 animate-spin" />
-              ) : (
-                <IconUsers className="text-muted-foreground size-3.5 shrink-0" />
-              )}
-              <span>
-                {t("chat.subagents.count", {
-                  count: entries.length,
-                  defaultValue:
-                    entries.length === 1
-                      ? "{{count}} subagent"
-                      : "{{count}} subagents",
-                })}
-              </span>
-              <IconChevronDown
-                className={cn(
-                  "text-muted-foreground size-3.5 shrink-0 transition-transform",
-                  open && "rotate-180",
-                )}
-              />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="w-[27rem] max-w-[calc(100vw-2rem)] p-0"
-          >
-            <button
-              type="button"
-              disabled={finishedTasks.length === 0}
-              onClick={handleArchiveFinished}
-              className="border-border hover:bg-muted/50 text-foreground flex w-full items-center gap-2.5 border-b px-4 py-3 text-left text-[14px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <IconArchive className="text-muted-foreground size-4 shrink-0" />
-              {t("chat.subagents.archiveFinished", {
-                defaultValue: "Archive finished subagents",
-              })}
-            </button>
-            <div className="max-h-[22rem] overflow-y-auto p-2">
-              {entries.map((entry) => (
-                <SubagentRow
-                  key={entry.key}
-                  task={entry.task}
-                  running={entry.running}
-                  now={now}
-                />
-              ))}
-            </div>
-          </PopoverContent>
-        </Popover>
-      </div>
-    </div>
+    <>
+      {entries.length > 0 && (
+        <div className="pointer-events-none relative z-10 shrink-0 bg-[var(--conversation-background)] px-4 pt-2 md:px-8 lg:px-24 xl:px-48">
+          <div className="pointer-events-auto mx-auto flex w-full max-w-[49.5rem]">
+            <Popover open={open} onOpenChange={setOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="border-border bg-surface text-foreground hover:bg-accent focus-visible:ring-ring inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-none transition-colors focus-visible:ring-2 focus-visible:outline-none"
+                >
+                  {hasActive ? (
+                    <IconLoader2 className="text-pc-orange size-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <IconUsers className="text-muted-foreground size-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {t("chat.subagents.count", {
+                      count: entries.length,
+                      defaultValue:
+                        entries.length === 1
+                          ? "{{count}} subagent"
+                          : "{{count}} subagents",
+                    })}
+                  </span>
+                  <IconChevronDown
+                    className={cn(
+                      "text-muted-foreground size-3.5 shrink-0 transition-transform",
+                      open && "rotate-180",
+                    )}
+                  />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                className="w-[27rem] max-w-[calc(100vw-2rem)] p-0"
+              >
+                <button
+                  type="button"
+                  disabled={finishedTasks.length === 0}
+                  onClick={handleArchiveFinished}
+                  className="border-border hover:bg-muted/50 text-foreground flex w-full items-center gap-2.5 border-b px-4 py-3 text-left text-[14px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <IconArchive className="text-muted-foreground size-4 shrink-0" />
+                  {t("chat.subagents.archiveFinished", {
+                    defaultValue: "Archive finished subagents",
+                  })}
+                </button>
+                <div className="max-h-[22rem] overflow-y-auto p-2">
+                  {entries.map((entry) => (
+                    <SubagentRow
+                      key={entry.key}
+                      task={entry.task}
+                      running={entry.running}
+                      now={now}
+                      onOpenConversation={handleOpenConversation}
+                    />
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+        </div>
+      )}
+      <SubagentConversationSheet
+        sessionId={sessionId}
+        task={conversationTask}
+        open={conversationTask !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setConversationTask(null)
+        }}
+        defaultModelName={defaultModelName}
+        onOpenFile={onOpenFile}
+      />
+    </>
   )
 }
 
@@ -268,46 +275,103 @@ function SubagentRow({
   task,
   running,
   now,
+  onOpenConversation,
 }: {
   task: SubagentActiveTask
   running: boolean
   now: number
+  onOpenConversation: (task: SubagentActiveTask) => void
 }) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
   const title = subagentTitle(
     task,
     t("chat.subagents.untitled", { defaultValue: "Subagent" }),
   )
   const metadata = subagentMetadata({ task, running, now, t })
-  const tooltip = [task.goal || task.task, task.reason]
+  const request = subagentRequest(task)
+  const tooltip = [request, task.reason]
     .map((value) => value?.trim())
     .filter(Boolean)
     .join("\n")
 
   return (
-    <div
-      title={tooltip || undefined}
-      className="hover:bg-muted/40 flex items-start gap-3 rounded-lg px-2 py-2.5"
-    >
-      <div className="border-border bg-background text-muted-foreground relative flex size-7 shrink-0 items-center justify-center rounded-md border">
-        <IconRobot className="size-4" />
-        {running && (
-          <span
-            aria-hidden="true"
-            className="bg-pc-orange border-background absolute -right-0.5 -bottom-0.5 size-2 animate-pulse rounded-full border"
-          />
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-foreground truncate text-[14px] leading-5 font-medium">
-          {title}
-        </p>
-        {metadata && (
-          <p className="text-muted-foreground truncate text-[12px] leading-4">
-            {metadata}
+    <div className="rounded-lg">
+      <button
+        type="button"
+        title={tooltip || undefined}
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailsId : undefined}
+        onClick={() => setExpanded((value) => !value)}
+        className="hover:bg-muted/40 focus-visible:ring-ring flex w-full items-start gap-3 rounded-lg px-2 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      >
+        <div className="border-border bg-background text-muted-foreground relative flex size-7 shrink-0 items-center justify-center rounded-md border">
+          <IconRobot className="size-4" />
+          {running && (
+            <span
+              aria-hidden="true"
+              className="bg-pc-orange border-background absolute -right-0.5 -bottom-0.5 size-2 animate-pulse rounded-full border"
+            />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-foreground truncate text-[14px] leading-5 font-medium">
+            {title}
           </p>
-        )}
-      </div>
+          {metadata && (
+            <p className="text-muted-foreground truncate text-[12px] leading-4">
+              {metadata}
+            </p>
+          )}
+        </div>
+        <IconChevronDown
+          className={cn(
+            "text-muted-foreground mt-0.5 size-3.5 shrink-0 transition-transform",
+            expanded && "rotate-180",
+          )}
+        />
+      </button>
+      {expanded && (
+        <div id={detailsId} className="mr-3 mb-2 ml-11">
+          {request ? (
+            <button
+              type="button"
+              onClick={() => onOpenConversation(task)}
+              title={t("chat.subagents.openConversation", {
+                defaultValue: "Open conversation",
+              })}
+              className="border-border bg-background/50 hover:bg-muted focus-visible:ring-ring block w-full rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+            >
+              <span className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-muted-foreground font-label text-[10px] tracking-wider uppercase">
+                  {t("chat.subagents.request", { defaultValue: "Request" })}
+                </span>
+                <span className="text-muted-foreground inline-flex items-center gap-1 text-[10px] font-medium tracking-wide uppercase">
+                  <IconMessages className="size-3.5" />
+                  {t("chat.subagents.openConversation", {
+                    defaultValue: "Open conversation",
+                  })}
+                </span>
+              </span>
+              <span className="text-foreground/80 block max-h-48 overflow-y-auto text-[12px] leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
+                {request}
+              </span>
+            </button>
+          ) : (
+            <>
+              <p className="text-muted-foreground font-label mb-1 text-[10px] tracking-wider uppercase">
+                {t("chat.subagents.request", { defaultValue: "Request" })}
+              </p>
+              <p className="text-muted-foreground text-[12px] leading-5">
+                {t("chat.subagents.requestUnavailable", {
+                  defaultValue: "No request details available.",
+                })}
+              </p>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

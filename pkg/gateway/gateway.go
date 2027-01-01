@@ -626,6 +626,10 @@ func setupAndStartServices(
 	runningServices.HealthServer.RegisterProtectedHandler(mcpStatusPath, mcpStatusHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(mcpReconnectPath, mcpReconnectHandler(agentLoop))
 	runningServices.HealthServer.RegisterProtectedHandler(subagentsStatusPath, subagentsStatusHandler(agentLoop))
+	runningServices.HealthServer.RegisterProtectedHandler(
+		subagentsConversationPath,
+		subagentsConversationHandler(agentLoop),
+	)
 	registerCronHandlers(runningServices.HealthServer, runningServices.getCronService)
 
 	var listenAddr string

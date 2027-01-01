@@ -1,4 +1,4 @@
-import { getSessionHistory } from "@/api/sessions"
+import { type SessionDetail, getSessionHistory } from "@/api/sessions"
 import { normalizeUnixTimestamp } from "@/features/chat/state"
 import {
   parseToolCallsValue,
@@ -109,6 +109,50 @@ function stripUploadedFiles(content: string) {
   }
 }
 
+export function mapSessionHistoryMessages(
+  messages: SessionDetail["messages"],
+  {
+    start = 0,
+    fallbackTimestamp = "",
+    idPrefix = "hist",
+  }: {
+    start?: number
+    fallbackTimestamp?: string
+    idPrefix?: string
+  } = {},
+): ChatMessage[] {
+  return messages.map((message, index) => {
+    const uploadedFiles =
+      message.role === "user"
+        ? stripUploadedFiles(message.content)
+        : { content: message.content }
+    const attachments = [
+      ...(toChatAttachments({
+        media: message.media,
+        attachments: message.attachments,
+      }) ?? []),
+      ...(uploadedFiles.attachments ?? []),
+    ]
+    const usage = parseTokenUsage({ usage: message.usage })
+
+    return {
+      id: `${idPrefix}-${start + index}`,
+      role: message.role,
+      content: uploadedFiles.content,
+      kind:
+        message.role === "assistant" ? (message.kind ?? "normal") : undefined,
+      modelName: message.model_name,
+      toolCalls:
+        message.role === "assistant"
+          ? parseToolCallsValue(message.tool_calls)
+          : undefined,
+      attachments: attachments.length > 0 ? attachments : undefined,
+      ...(usage ? { usage } : {}),
+      timestamp: message.created_at ?? fallbackTimestamp,
+    }
+  })
+}
+
 export function loadSessionMessages(
   sessionId: string,
   before?: number,
@@ -121,37 +165,9 @@ export function loadSessionMessages(
     const contextUsage = parseContextUsage(detail.context_usage)
 
     return {
-      messages: detail.messages.map((message, index) => {
-        const uploadedFiles =
-          message.role === "user"
-            ? stripUploadedFiles(message.content)
-            : { content: message.content }
-        const attachments = [
-          ...(toChatAttachments({
-            media: message.media,
-            attachments: message.attachments,
-          }) ?? []),
-          ...(uploadedFiles.attachments ?? []),
-        ]
-        const usage = parseTokenUsage({ usage: message.usage })
-
-        return {
-          id: `hist-${detail.start + index}`,
-          role: message.role,
-          content: uploadedFiles.content,
-          kind:
-            message.role === "assistant"
-              ? (message.kind ?? "normal")
-              : undefined,
-          modelName: message.model_name,
-          toolCalls:
-            message.role === "assistant"
-              ? parseToolCallsValue(message.tool_calls)
-              : undefined,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          ...(usage ? { usage } : {}),
-          timestamp: message.created_at ?? detail.updated,
-        }
+      messages: mapSessionHistoryMessages(detail.messages, {
+        start: detail.start,
+        fallbackTimestamp: detail.updated,
       }),
       start: detail.start,
       hasMore: detail.start > 0,

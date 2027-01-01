@@ -303,6 +303,10 @@ type turnState struct {
 	// holds part of this turn, so a rollback does not keep the aborted work.
 	restoreSummaryPinned bool
 	persistedMessages    []providers.Message
+	// liveTranscript is the current model-visible transcript for active child
+	// turns. Sub-turns skip session persistence (NoHistory), so this snapshot
+	// lets dashboards inspect their conversation while they are still running.
+	liveTranscript []providers.Message
 
 	// SubTurn support (from HEAD)
 	depth                int                         // SubTurn depth (0 for root turn)
@@ -936,6 +940,27 @@ func (ts *turnState) persistedMessagesSnapshot() []providers.Message {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
 	return append([]providers.Message(nil), ts.persistedMessages...)
+}
+
+// setLiveTranscript stores the non-system messages currently visible to an
+// active child turn so the dashboard can render its conversation live.
+func (ts *turnState) setLiveTranscript(messages []providers.Message) {
+	if ts == nil || ts.depth <= 0 {
+		return
+	}
+	nonSystem := nonSystemMessages(messages)
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.liveTranscript = nonSystem
+}
+
+func (ts *turnState) liveTranscriptSnapshot() []providers.Message {
+	if ts == nil {
+		return nil
+	}
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return append([]providers.Message(nil), ts.liveTranscript...)
 }
 
 func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) {

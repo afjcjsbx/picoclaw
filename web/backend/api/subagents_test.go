@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 )
 
 func TestGetSubagentsReturnsImplicitMainAgent(t *testing.T) {
@@ -194,6 +195,109 @@ func TestUpdateSubagentsRejectsUnknownTarget(t *testing.T) {
 	}
 	if updated.Agents.List[0].Subagents != nil {
 		t.Fatalf("invalid request should not persist subagents: %#v", updated.Agents.List[0].Subagents)
+	}
+}
+
+func TestGetSubagentConversationRequiresChildID(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.registerSubagentRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/agents/subagents/conversation", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+func TestGetSubagentConversationFallsBackWhenGatewayIsUnavailable(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.registerSubagentRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(
+		http.MethodGet,
+		"/api/agents/subagents/conversation?child_id=subturn-1&chat_id=pico:session-1",
+		nil,
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp subagentConversationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.RuntimeAvailable || resp.Found {
+		t.Fatalf("response = %+v, want unavailable and not found", resp)
+	}
+	if resp.Messages == nil || len(resp.Messages) != 0 {
+		t.Fatalf("messages = %#v, want empty slice", resp.Messages)
+	}
+}
+
+func TestToSubagentConversationResponseConvertsTranscript(t *testing.T) {
+	upstream := gatewaySubagentConversationResponse{
+		RuntimeAvailable: true,
+		Found:            true,
+		Conversation: &gatewaySubagentConversationBody{
+			Task: subagentActiveTask{
+				TurnID:        "subturn-1",
+				ChildID:       "subturn-1",
+				Label:         "Review",
+				Task:          "review the patch",
+				AgentID:       "main",
+				AgentName:     "Main",
+				ChatID:        "pico:session-1",
+				Status:        "completed",
+				ThinkingLevel: "high",
+			},
+			Messages: []providers.Message{
+				{Role: "user", Content: "review the patch"},
+				{
+					Role: "assistant",
+					ToolCalls: []providers.ToolCall{{
+						ID:   "call-1",
+						Type: "function",
+						Function: &providers.FunctionCall{
+							Name:      "read_file",
+							Arguments: `{"path":"main.go"}`,
+						},
+					}},
+				},
+				{Role: "tool", ToolCallID: "call-1", Content: "package main"},
+				{Role: "assistant", Content: "Found one issue."},
+			},
+		},
+	}
+
+	resp := toSubagentConversationResponse(upstream, 80)
+	if !resp.RuntimeAvailable || !resp.Found || resp.Task == nil {
+		t.Fatalf("response = %+v", resp)
+	}
+	if resp.Task.ChildID != "subturn-1" || resp.Task.Label != "Review" ||
+		resp.Task.Status != "completed" || resp.Task.ThinkingLevel != "high" {
+		t.Fatalf("task = %+v", resp.Task)
+	}
+	if len(resp.Messages) != 3 {
+		t.Fatalf("messages = %+v, want user, tool calls, final reply", resp.Messages)
+	}
+	if resp.Messages[0].Role != "user" || resp.Messages[0].Content != "review the patch" {
+		t.Fatalf("user message = %+v", resp.Messages[0])
+	}
+	if resp.Messages[1].Kind != "tool_calls" || len(resp.Messages[1].ToolCalls) != 1 ||
+		resp.Messages[1].ToolCalls[0].Output != "package main" {
+		t.Fatalf("tool call message = %+v", resp.Messages[1])
+	}
+	if resp.Messages[2].Role != "assistant" || resp.Messages[2].Content != "Found one issue." {
+		t.Fatalf("assistant message = %+v", resp.Messages[2])
 	}
 }
 

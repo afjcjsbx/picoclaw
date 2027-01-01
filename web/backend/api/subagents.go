@@ -11,6 +11,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/routing"
 )
 
@@ -96,11 +97,33 @@ type subagentActiveResponse struct {
 	Recent           []subagentActiveTask `json:"recent"`
 }
 
-const gatewaySubagentsStatusPath = "/internal/subagents/status"
+type subagentConversationResponse struct {
+	RuntimeAvailable bool                 `json:"runtime_available"`
+	Found            bool                 `json:"found"`
+	Task             *subagentActiveTask  `json:"task,omitempty"`
+	Messages         []sessionChatMessage `json:"messages"`
+}
+
+type gatewaySubagentConversationResponse struct {
+	RuntimeAvailable bool                             `json:"runtime_available"`
+	Found            bool                             `json:"found"`
+	Conversation     *gatewaySubagentConversationBody `json:"conversation,omitempty"`
+}
+
+type gatewaySubagentConversationBody struct {
+	Task     subagentActiveTask  `json:"task"`
+	Messages []providers.Message `json:"messages"`
+}
+
+const (
+	gatewaySubagentsStatusPath       = "/internal/subagents/status"
+	gatewaySubagentsConversationPath = "/internal/subagents/conversation"
+)
 
 func (h *Handler) registerSubagentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents/subagents", h.handleGetSubagents)
 	mux.HandleFunc("GET /api/agents/subagents/active", h.handleGetActiveSubagents)
+	mux.HandleFunc("GET /api/agents/subagents/conversation", h.handleGetSubagentConversation)
 	mux.HandleFunc("PUT /api/agents/subagents", h.handleUpdateSubagents)
 }
 
@@ -164,6 +187,82 @@ func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResp
 		upstream.Recent = make([]subagentActiveTask, 0)
 	}
 	return upstream
+}
+
+// handleGetSubagentConversation proxies the gateway's in-memory subagent
+// transcript so the Web UI can show it in an ephemeral conversation view.
+func (h *Handler) handleGetSubagentConversation(w http.ResponseWriter, r *http.Request) {
+	childID := strings.TrimSpace(r.URL.Query().Get("child_id"))
+	if childID == "" {
+		http.Error(w, "child_id is required", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, h.fetchGatewaySubagentConversation(r, childID))
+}
+
+func (h *Handler) fetchGatewaySubagentConversation(r *http.Request, childID string) subagentConversationResponse {
+	result := subagentConversationResponse{Messages: make([]sessionChatMessage, 0)}
+	pidData := h.gatewayPIDForProxy()
+	if pidData == nil || pidData.Token == "" {
+		return result
+	}
+
+	endpoint := h.gatewayProxyEndpoint(pidData)
+	endpoint.url.Path = gatewaySubagentsConversationPath
+	query := endpoint.url.Query()
+	query.Set("child_id", childID)
+	if chatID := strings.TrimSpace(r.URL.Query().Get("chat_id")); chatID != "" {
+		query.Set("chat_id", chatID)
+	}
+	endpoint.url.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint.url.String(), nil)
+	if err != nil {
+		return result
+	}
+	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+
+	resp, err := endpoint.client(5 * time.Second).Do(req)
+	if err != nil {
+		return result
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
+		return result
+	}
+
+	var upstream gatewaySubagentConversationResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&upstream); err != nil {
+		return result
+	}
+	maxArgs := defaultToolFeedbackMaxArgsLength()
+	if cfg, cfgErr := config.LoadConfig(h.configPath); cfgErr == nil && cfg != nil {
+		maxArgs = cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength()
+	}
+	return toSubagentConversationResponse(upstream, maxArgs)
+}
+
+func toSubagentConversationResponse(
+	upstream gatewaySubagentConversationResponse,
+	toolFeedbackMaxArgsLength int,
+) subagentConversationResponse {
+	result := subagentConversationResponse{
+		RuntimeAvailable: upstream.RuntimeAvailable,
+		Found:            false,
+		Messages:         make([]sessionChatMessage, 0),
+	}
+	if !upstream.Found || upstream.Conversation == nil {
+		return result
+	}
+	messages := detailSessionMessages(upstream.Conversation.Messages, toolFeedbackMaxArgsLength)
+	if messages == nil {
+		messages = make([]sessionChatMessage, 0)
+	}
+	task := upstream.Conversation.Task
+	result.Found = true
+	result.Task = &task
+	result.Messages = messages
+	return result
 }
 
 func (h *Handler) handleUpdateSubagents(w http.ResponseWriter, r *http.Request) {

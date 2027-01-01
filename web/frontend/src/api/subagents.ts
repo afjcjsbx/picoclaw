@@ -1,4 +1,5 @@
 import { launcherFetch } from "@/api/http"
+import type { SessionDetail } from "@/api/sessions"
 
 export interface SubagentToolSettings {
   subagent: boolean
@@ -82,6 +83,13 @@ export interface SubagentActiveResponse {
   recent?: SubagentActiveTask[]
 }
 
+export interface SubagentConversationResponse {
+  runtime_available: boolean
+  found: boolean
+  task?: SubagentActiveTask
+  messages: SessionDetail["messages"]
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await launcherFetch(path, options)
   if (!res.ok) {
@@ -113,6 +121,19 @@ export function getActiveSubagents(
 ): Promise<SubagentActiveResponse> {
   const query = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ""
   return request<SubagentActiveResponse>(`/api/agents/subagents/active${query}`)
+}
+
+export function getSubagentConversation(
+  childId: string,
+  chatId?: string,
+  signal?: AbortSignal,
+): Promise<SubagentConversationResponse> {
+  const params = new URLSearchParams({ child_id: childId })
+  if (chatId) params.set("chat_id", chatId)
+  return request<SubagentConversationResponse>(
+    `/api/agents/subagents/conversation?${params.toString()}`,
+    { signal },
+  )
 }
 
 export function updateSubagents(

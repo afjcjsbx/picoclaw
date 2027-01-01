@@ -51,6 +51,7 @@ func (al *AgentLoop) runTurn(
 			return
 		}
 		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
+		ts.setLiveTranscript(result.messages)
 	}()
 
 	turnStatus := TurnEndStatusCompleted
@@ -128,6 +129,7 @@ func (al *AgentLoop) runTurn(
 	if err != nil {
 		return turnResult{}, err
 	}
+	ts.setLiveTranscript(exec.messages)
 	defer exec.closeOwnedProviders()
 
 	// Convenience references to exec fields used throughout the turn loop.
@@ -266,6 +268,7 @@ func (al *AgentLoop) runTurn(
 		messages = exec.messages
 		pendingMessages = exec.pendingMessages
 		finalContent = exec.finalContent
+		ts.setLiveTranscript(turnHistoryMessages(exec.messages, exec.finalContent))
 
 		switch ctrl {
 		case ControlContinue:
@@ -295,6 +298,7 @@ func (al *AgentLoop) runTurn(
 		case ControlToolLoop:
 			// Execute tools via Pipeline
 			toolCtrl := pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
+			ts.setLiveTranscript(turnHistoryMessages(exec.messages, exec.finalContent))
 			switch toolCtrl {
 			case ToolControlContinue:
 				// Re-read exec.messages since ExecuteTools may have updated it
