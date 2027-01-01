@@ -792,7 +792,20 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
-	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
+	result := newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
+	if toolshared.PortableProfileCaptureEnabled(ctx) && isBinaryReadFileData(data) {
+		mediaType := http.DetectContentType(data)
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		result.PortableProfile = &toolshared.PortableProfile{
+			FileRead: &toolshared.FileReadProfileResult{
+				BinaryData: data,
+				MediaType:  mediaType,
+			},
+		}
+	}
+	return result
 }
 
 func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
@@ -1252,7 +1265,7 @@ func consumeLine(reader *bufio.Reader) (consumed int64, eof bool, err error) {
 }
 
 type WriteFileTool struct {
-	fs       fileSystem
+	portableFileModify
 	altTools []string
 }
 
@@ -1356,10 +1369,13 @@ func NewWriteFileTool(
 	// Default to both alternatives so standalone callers keep the full guidance;
 	// the agent wiring narrows this to the tools actually registered.
 	return &WriteFileTool{
-		fs: &protectedWriteFs{
-			fileSystem: buildBaseFs(workspace, restrict, patterns),
-			workspace:  workspace,
-			restrict:   restrict,
+		portableFileModify: portableFileModify{
+			fs: &protectedWriteFs{
+				fileSystem: buildBaseFs(workspace, restrict, patterns),
+				workspace:  workspace,
+				restrict:   restrict,
+			},
+			kind: "write",
 		},
 		altTools: []string{"append_file", "edit_file"},
 	}

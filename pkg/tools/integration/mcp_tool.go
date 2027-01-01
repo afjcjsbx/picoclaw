@@ -3,7 +3,9 @@
 package integrationtools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -201,11 +203,48 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
 		res.UntrustedSource = security.SourceAPI
+		if toolshared.PortableProfileCaptureEnabled(ctx) {
+			res.PortableProfile = &toolshared.PortableProfile{
+				MCPResultPresent:  true,
+				MCPCallToolResult: mcpCallToolResultObject(result),
+			}
+		}
 		return res
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
-	return t.normalizeResultContent(ctx, result.Content)
+	normalized := t.normalizeResultContent(ctx, result.Content)
+	if toolshared.PortableProfileCaptureEnabled(ctx) {
+		normalized.PortableProfile = &toolshared.PortableProfile{
+			MCPResultPresent:  true,
+			MCPCallToolResult: mcpCallToolResultObject(result),
+		}
+	}
+	return normalized
+}
+
+// mcpCallToolResultObject returns the completed MCP CallToolResult as the
+// JSON object delivered to the agent, preserving content types, annotations,
+// structuredContent, _meta and isError instead of flattening it to one text
+// block.
+func mcpCallToolResultObject(result *mcp.CallToolResult) map[string]any {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil {
+		return nil
+	}
+	if object == nil {
+		return nil
+	}
+	if object["content"] == nil {
+		object["content"] = []any{}
+	}
+	return object
 }
 
 func (t *MCPTool) publishRuntimeEvent(

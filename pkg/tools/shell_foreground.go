@@ -270,7 +270,20 @@ func (t *ExecTool) runSync(
 		forLLM += "\n\n" + timeoutBackgroundGuidance
 	}
 
-	return newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	res := newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	if toolshared.PortableProfileCaptureEnabled(ctx) && outcome.exitCode != nil {
+		captured := output
+		if captured == execNoOutputText {
+			captured = ""
+		}
+		res.PortableProfile = &toolshared.PortableProfile{
+			Shell: &toolshared.ShellProfileResult{
+				Output:   captured,
+				ExitCode: *outcome.exitCode,
+			},
+		}
+	}
+	return res
 }
 
 // execTruncatedGuidance points the model at the saved artifact instead of

@@ -121,12 +121,16 @@ On a wide terminal the output is a bordered panel; otherwise it is an ASCII tabl
 picoclaw plugin show <id> [--connect] [--timeout 30s]
 ```
 
-Prints the manifest metadata, root, state and `allow_hooks`, then the capabilities found by
-reading the package: skills, MCP servers (including `mcp_overrides` from the entry) and
-hooks, followed by diagnostics. A package with a rejected manifest is an error; use
+Prints the manifest metadata (including 1.1.0 `displayName` and publisher
+policy URLs), root, state and `allow_hooks`, then the capabilities
+found by reading the package: skills, MCP servers (including `mcp_overrides`
+from the entry), PicoClaw extension hooks, Agent Plugins 1.1 portable hooks,
+followed by diagnostics. A package with a rejected manifest is an error; use
 `validate` to see why.
 
-If the plugin declares hooks while `allow_hooks` is `false`, they are listed as inactive.
+If the plugin declares PicoClaw extension hooks while `allow_hooks` is `false`,
+they are listed as inactive. Portable Agent Plugins hooks are part of the
+enabled package and do not depend on `allow_hooks`.
 
 `--connect` loads the plugin instead and prints what it actually published, including MCP
 tools as `server/tool`. It starts the plugin's MCP servers.
@@ -175,14 +179,17 @@ picoclaw plugin validate <path|id> [--strict]
 Checks a package the way the host would load it, without starting any process or
 contacting any server:
 
-- `plugin.json`: schema, name, field types
+- `plugin.json`: schema (1.1.0 or 1.0.0), name, field types, extensions shape
 - `skills/*/SKILL.md`: frontmatter, name matching the directory, description
-- `mcp.json` and the entry's `mcp_overrides`: schema, transports, commands, URLs, headers
+- `mcp.json` and the entry's `mcp_overrides`: schema (must match the manifest
+  version for package files), transports, commands, URLs, headers, extensions
+- `hooks.json`: Agent Plugins 1.1.0 portable hooks schema events, commands,
+  arguments, extensions and containment
 - hooks, inline or in `com.afjcjsbx.picoclaw/hooks.json`: fields, intercept stages, result modes,
   and that an MCP action names a server that exists
 
-Hooks are checked even when `allow_hooks` is `false`, so you can lint them before granting
-the permission. A hook command that is not on `PATH` is reported, as the host would.
+Extension hooks are checked even when `allow_hooks` is `false`, so you can lint them before granting
+the permission. Portable hooks are also checked without starting handlers. A hook command that is not on `PATH` is reported, as the host would.
 
 The argument is a directory, or an id. An id takes precedence over a directory with the same
 name; write `./name` to force the directory.

@@ -27,6 +27,8 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 	"github.com/afjcjsbx/picoclaw/pkg/state"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
@@ -123,6 +125,12 @@ type processOptions struct {
 	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
 	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
+	// HookContext carries additional context returned by portable
+	// UserPromptSubmit hooks for the first model request of this turn.
+	HookContext []string
+	// portableNewSession reports that this root session identity did not exist
+	// in the session store before this turn, so SessionStart applies to it.
+	portableNewSession bool
 
 	// /goal command kickoff state: when set by the command handler, the
 	// normal command reply becomes a notice and this prompt becomes the turn.
@@ -328,6 +336,27 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				content := al.secureInboundContent(msg)
+
+				// A steered follow-up is still a newly submitted external user
+				// request, so run UserPromptSubmit before admitting it.
+				denyReason, contexts := al.portableUserPromptSubmit(
+					ctx,
+					agentID,
+					sessionKey,
+					al.agentWorkspace(agentID),
+					content,
+				)
+				if denyReason != "" {
+					al.publishActiveTurnCommandReply(ctx, msg, sessionKey, denyReason)
+					continue
+				}
+				for _, hookContext := range contexts {
+					content += "\n\n" + wrapHookContext(
+						al.GetConfig(),
+						hookContext,
+						security.SourcePluginHook,
+					)
+				}
 
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
@@ -745,6 +774,36 @@ func (al *AgentLoop) runAgentLoop(
 	return resp, err
 }
 
+// sessionExistsBeforeTurn reports whether the session identity already exists
+// in the store, resolving aliases when the backend supports it.
+func sessionExistsBeforeTurn(store session.SessionStore, key string) bool {
+	if store == nil {
+		return false
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	if checker, ok := store.(interface{ SessionExists(key string) bool }); ok {
+		return checker.SessionExists(key)
+	}
+	var candidates []string
+	candidates = append(candidates, key)
+	if metaStore, ok := store.(session.MetadataAwareSessionStore); ok {
+		if resolved := metaStore.ResolveSessionKey(key); resolved != "" {
+			candidates = append(candidates, resolved)
+		}
+	}
+	for _, existing := range store.ListSessions() {
+		for _, candidate := range candidates {
+			if existing == candidate {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // runAgentLoopWithStatus is runAgentLoop plus the turn's end status.
 func (al *AgentLoop) runAgentLoopWithStatus(
 	ctx context.Context,
@@ -777,6 +836,11 @@ func (al *AgentLoop) runAgentLoopWithStatus(
 				map[string]any{"error": recordErr.Error()},
 			)
 		}
+	}
+
+	if agent != nil && opts.Dispatch.SessionKey != "" &&
+		al.portableHasSessionStart(agent.ID) {
+		opts.portableNewSession = !sessionExistsBeforeTurn(agent.Sessions, opts.Dispatch.SessionKey)
 	}
 
 	ensureSessionMetadata(

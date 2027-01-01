@@ -121,6 +121,10 @@ type ToolResult struct {
 	// result normalizer wraps it once at the model boundary; ForUser is never
 	// wrapped.
 	UntrustedSource security.ExternalContentSource `json:"-"`
+
+	// PortableProfile carries optional structured data for Agent Plugins
+	// portable PostToolUse profiles. Nil when no handler needed it.
+	PortableProfile *PortableProfile `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

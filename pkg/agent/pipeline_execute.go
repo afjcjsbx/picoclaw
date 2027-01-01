@@ -191,6 +191,7 @@ toolLoop:
 		default:
 			exec.finalContent = loopDetectionResponse
 		}
+		exec.stopEligible = !exec.gracefulTerminal
 		return ToolControlBreak
 	}
 	if loopDetectionStatus == loopStatusWarning {
@@ -282,6 +283,7 @@ toolLoop:
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		ts.setFinalContent("")
+		exec.stopEligible = !exec.gracefulTerminal
 		if al.channelManager != nil && ts.channel != "" {
 			al.channelManager.DismissToolFeedback(ctx, ts.channel, ts.chatID, ts.opts.Dispatch.InboundContext)
 		}

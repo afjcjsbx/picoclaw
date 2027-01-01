@@ -38,11 +38,19 @@ func ResolveOAuthServer(
 				return config.MCPServerConfig{}, err
 			}
 		} else {
+			raw, err := ReadPackageFile(item.root, "plugin.json")
+			if err != nil {
+				return config.MCPServerConfig{}, err
+			}
+			manifest, _, err := ParseManifest(raw)
+			if err != nil {
+				return config.MCPServerConfig{}, err
+			}
 			data, err := ReadPackageFile(item.root, "mcp.json")
 			if err != nil {
 				return config.MCPServerConfig{}, err
 			}
-			servers, _, err := ParseMCP(data)
+			servers, _, err := ParseMCPForPlugin(data, manifest.Schema)
 			if err != nil {
 				return config.MCPServerConfig{}, err
 			}

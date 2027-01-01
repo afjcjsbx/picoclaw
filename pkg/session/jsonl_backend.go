@@ -74,6 +74,30 @@ func (b *JSONLBackend) ResolveSessionKey(sessionKey string) string {
 	return resolved
 }
 
+// SessionExists reports whether sessionKey names an existing session or alias
+// without scanning every session on disk when the backing store supports key
+// resolution.
+func (b *JSONLBackend) SessionExists(sessionKey string) bool {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return false
+	}
+	if metaStore, ok := b.store.(metaAwareStore); ok {
+		_, found, err := metaStore.ResolveSessionKey(context.Background(), sessionKey)
+		if err != nil {
+			log.Printf("session: check session exists: %v", err)
+			return false
+		}
+		return found
+	}
+	for _, key := range b.ListSessions() {
+		if key == sessionKey {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureSessionMetadata persists scope and alias metadata for a session.
 func (b *JSONLBackend) EnsureSessionMetadata(sessionKey string, scope *SessionScope, aliases []string) {
 	metaStore, ok := b.store.(metaAwareStore)

@@ -55,9 +55,10 @@ the host loads the rest of the plugin anyway; --strict makes them fail too.`,
 				return fmt.Errorf("invalid plugin: %w", err)
 			}
 
-			fmt.Fprintf(w, "✓ %s: %d skills, %d MCP servers, %d hooks, %d warnings\n",
+			fmt.Fprintf(w, "✓ %s: %d skills, %d MCP servers, %d hooks, %d portable hooks, %d warnings\n",
 				strings.TrimSpace(report.Manifest.Name+" "+report.Manifest.Version),
-				len(report.Skills), len(report.Servers), len(report.Hooks), len(report.Diagnostics))
+				len(report.Skills), len(report.Servers), len(report.Hooks),
+				len(report.PortableHooks), len(report.Diagnostics))
 			if strict && len(report.Diagnostics) > 0 {
 				return fmt.Errorf("%d warning(s) treated as errors by --strict", len(report.Diagnostics))
 			}

@@ -1,13 +1,15 @@
 //go:build !no_mcp
 
-// Package plugins hosts Agent Plugins 1.0.0 packages without loading native code
-// into the PicoClaw process. Portable capabilities are skills and MCP servers.
+// Package plugins hosts Agent Plugins packages without loading native code
+// into the PicoClaw process. PicoClaw supports Agent Plugins 1.0.0 and 1.1.0:
+// portable capabilities are skills, MCP servers, hooks, assets, and extensions.
 package plugins
 
 import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -15,22 +17,64 @@ import (
 )
 
 const (
-	ManifestSchema     = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
-	MCPSchema          = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+	SpecVersion100 = "1.0.0"
+	SpecVersion110 = "1.1.0"
+
+	ManifestSchema100 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+	ManifestSchema110 = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
+	MCPSchema100      = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+	MCPSchema110      = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json"
+	HooksSchema110    = "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"
+
+	// ManifestSchema and MCPSchema identify the current published Agent Plugins
+	// release used for newly generated packages and test fixtures. The older
+	// 1.0.0 identifiers remain supported on load.
+	ManifestSchema     = ManifestSchema110
+	MCPSchema          = MCPSchema110
+	HooksSchema        = HooksSchema110
 	ExtensionNamespace = "com.afjcjsbx.picoclaw"
 )
 
 type PluginManifest struct {
-	Schema      string                     `json:"$schema"`
-	Name        string                     `json:"name"`
-	Version     string                     `json:"version,omitempty"`
-	Description string                     `json:"description,omitempty"`
-	Author      *Author                    `json:"author,omitempty"`
-	Homepage    string                     `json:"homepage,omitempty"`
-	Repository  string                     `json:"repository,omitempty"`
-	License     string                     `json:"license,omitempty"`
-	Keywords    []string                   `json:"keywords,omitempty"`
-	Extensions  map[string]json.RawMessage `json:"extensions,omitempty"`
+	Schema            string                     `json:"$schema"`
+	Name              string                     `json:"name"`
+	DisplayName       string                     `json:"displayName,omitempty"`
+	Version           string                     `json:"version,omitempty"`
+	Description       string                     `json:"description,omitempty"`
+	Author            *Author                    `json:"author,omitempty"`
+	Homepage          string                     `json:"homepage,omitempty"`
+	Repository        string                     `json:"repository,omitempty"`
+	License           string                     `json:"license,omitempty"`
+	PrivacyPolicyURL  string                     `json:"privacyPolicyUrl,omitempty"`
+	TermsOfServiceURL string                     `json:"termsOfServiceUrl,omitempty"`
+	Keywords          []string                   `json:"keywords,omitempty"`
+	Extensions        map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+// PresentationName returns the human-readable name a client should present:
+// displayName when it is non-empty (and not only whitespace), otherwise name.
+func (m PluginManifest) PresentationName() string {
+	if trimmed := strings.TrimSpace(m.DisplayName); trimmed != "" {
+		return m.DisplayName
+	}
+	return m.Name
+}
+
+// schemaVersion extracts the Agent Plugins release from a canonical schema
+// identifier of the given kind ("plugin", "mcp", "hooks").
+func schemaVersion(schema, kind string) (string, bool) {
+	for _, version := range []string{SpecVersion100, SpecVersion110} {
+		if schema == "https://agent-plugins.org/schemas/"+version+"/"+kind+".schema.json" {
+			return version, true
+		}
+	}
+	return "", false
+}
+
+// PluginSchemaVersion reports the Agent Plugins release targeted by a plugin
+// manifest $schema identifier.
+func PluginSchemaVersion(schema string) (string, bool) {
+	return schemaVersion(schema, "plugin")
 }
 
 type Author struct {
@@ -91,6 +135,8 @@ type Capabilities struct {
 	Tools  []*PluginTool
 	Skills []skills.PluginSkill
 	Hooks  []Hook
+	// PortableHooks are the Agent Plugins hooks.json handlers for this package.
+	PortableHooks []PortableHook
 	// HasResources reports bundled, readable resources (valid skills or a
 	// references directory) so the host can expose the resource tool even when
 	// no skill is loaded.

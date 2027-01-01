@@ -411,6 +411,15 @@ func (al *AgentLoop) agentForSession(sessionKey string) *AgentInstance {
 	return registry.GetDefaultAgent()
 }
 
+func (al *AgentLoop) agentWorkspace(agentID string) string {
+	if registry := al.GetRegistry(); registry != nil {
+		if agent, ok := registry.GetAgent(agentID); ok && agent != nil {
+			return agent.Workspace
+		}
+	}
+	return ""
+}
+
 // Continue resumes an idle agent by dequeuing any pending steering messages
 // and running them through the agent loop. This is used when the agent's last
 // message was from the assistant (i.e., it has stopped processing) and the

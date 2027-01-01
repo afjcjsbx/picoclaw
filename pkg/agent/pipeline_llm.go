@@ -29,6 +29,7 @@ func (p *Pipeline) CallLLM(
 	iteration int,
 ) (Control, error) {
 	al := p.al
+	exec.stopEligible = false
 	mediaOpts := mediaResolveOptionsForActiveModel(p.Cfg, ts, exec)
 
 	if notice, exceeded := al.tokenBudgetBlockedNoticeForTurn(ts); notice != "" {
@@ -866,6 +867,7 @@ func (p *Pipeline) CallLLM(
 		}
 
 		exec.finalContent = responseContent
+		exec.stopEligible = !exec.gracefulTerminal
 		logger.InfoCF("agent", "LLM response without tool calls (direct answer)",
 			map[string]any{
 				"agent_id":      ts.agent.ID,

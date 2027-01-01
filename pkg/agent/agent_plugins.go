@@ -20,9 +20,10 @@ import (
 )
 
 type pluginRuntime struct {
-	mu      sync.Mutex
-	binding *pluginBinding
-	closed  bool
+	mu       sync.Mutex
+	binding  *pluginBinding
+	portable *portableHookRuntime
+	closed   bool
 }
 
 type pluginRegistration struct {
@@ -67,6 +68,8 @@ func pluginToolDeferred(discovery config.ToolDiscoveryConfig, override *bool) bo
 	return true
 }
 
+// startPlugins starts the plugin manager if needed. Access is serialized by
+// al.plugins.mu, which protects both the binding and the portable runtime.
 func (al *AgentLoop) startPlugins() *plugins.Manager {
 	al.plugins.mu.Lock()
 	defer al.plugins.mu.Unlock()
@@ -82,12 +85,17 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if !cfg.Plugins.Enabled {
 		return nil
 	}
+	portable := al.plugins.portable
+	if portable == nil {
+		portable = newPortableHookRuntime()
+		al.plugins.portable = portable
+	}
 	binding := &pluginBinding{}
 	binding.manager = plugins.NewManager(
 		cfg.Plugins,
 		cfg.WorkspacePath(),
 		func(ctx context.Context, capabilities plugins.Capabilities) []plugins.Diagnostic {
-			return al.publishPlugin(ctx, binding, registry, cfg, capabilities)
+			return al.publishPlugin(ctx, binding, portable, registry, cfg, capabilities)
 		},
 	)
 	al.plugins.binding = binding
@@ -113,6 +121,7 @@ func (al *AgentLoop) waitPlugins(ctx context.Context) {
 func (al *AgentLoop) publishPlugin(
 	ctx context.Context,
 	binding *pluginBinding,
+	portable *portableHookRuntime,
 	registry *AgentRegistry,
 	cfg *config.Config,
 	capabilities plugins.Capabilities,
@@ -129,6 +138,13 @@ func (al *AgentLoop) publishPlugin(
 	}
 	binding.mu.Lock()
 	defer binding.mu.Unlock()
+	if portable != nil && len(capabilities.PortableHooks) > 0 {
+		portable.setPlugin(
+			capabilities.ID,
+			capabilities.Entry.Agents,
+			capabilities.PortableHooks,
+		)
+	}
 	mcpToolsByAgent := make(map[string]map[string]*plugins.PluginTool)
 	for _, id := range registry.ListAgentIDs() {
 		if !pluginAllowsAgent(capabilities.Entry, id) {
@@ -298,9 +314,19 @@ func (al *AgentLoop) closePlugins(final bool) {
 	binding := al.plugins.binding
 	al.plugins.binding = nil
 	if binding == nil {
+		if al.plugins.portable != nil {
+			al.plugins.portable.clearPlugins()
+			al.plugins.portable = nil
+		}
 		return
 	}
 	_ = binding.manager.Close() // cancels loads/calls and joins publishers
+	// Clear after Close joins publishers so a late capability publication
+	// cannot re-register portable hooks for an unloaded binding.
+	if al.plugins.portable != nil {
+		al.plugins.portable.clearPlugins()
+		al.plugins.portable = nil
+	}
 	for _, name := range binding.hooks {
 		al.UnmountHook(name)
 	}

@@ -12,14 +12,14 @@ import (
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
-type searchProviderFunc func(context.Context, string, int, string) (string, error)
+type searchProviderFunc func(context.Context, string, int, string) (SearchOutput, error)
 
 func (f searchProviderFunc) Search(
 	ctx context.Context,
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	return f(ctx, query, count, rangeCode)
 }
 
@@ -30,19 +30,27 @@ func keepProviderOrder(_ []webSearchProvider) {
 func TestIsEmptySearchResult(t *testing.T) {
 	tests := []struct {
 		name   string
-		result string
+		result SearchOutput
 		want   bool
 	}{
-		{name: "blank", result: "  \n", want: true},
-		{name: "no results", result: "No results for: test", want: true},
-		{name: "header only", result: "Results for: test (via Perplexity)", want: true},
-		{name: "valid result", result: "Results for: test\n1. Example\n   https://example.com", want: false},
-		{name: "synthesized answer", result: "Results for: test (via Gemini)\nAnswer text", want: false},
+		{name: "blank", result: SearchOutput{Text: "  \n"}, want: true},
+		{name: "no results", result: noSearchResults("test"), want: true},
+		{name: "header only", result: SearchOutput{Text: "Results for: test (via Perplexity)"}, want: true},
+		{
+			name:   "valid result",
+			result: SearchOutput{Text: "Results for: test\n1. Example\n   https://example.com"},
+			want:   false,
+		},
+		{
+			name:   "synthesized answer",
+			result: SearchOutput{Text: "Results for: test (via Gemini)\nAnswer text"},
+			want:   false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := isEmptySearchResult(tt.result); got != tt.want {
-				t.Fatalf("isEmptySearchResult(%q) = %v, want %v", tt.result, got, tt.want)
+				t.Fatalf("isEmptySearchResult(%+v) = %v, want %v", tt.result, got, tt.want)
 			}
 		})
 	}
@@ -54,19 +62,19 @@ func TestWebSearchMultiQueriesConcurrentlyAndReplacesFailedOrEmptyProviders(t *t
 	providers := []webSearchProvider{
 		{
 			name: "failing",
-			provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
+			provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
 				started <- "failing"
 				<-release
-				return "", errors.New("upstream failed")
+				return SearchOutput{}, errors.New("upstream failed")
 			}),
 			maxResults: 5,
 		},
 		{
 			name: "empty",
-			provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
+			provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
 				started <- "empty"
 				<-release
-				return "No results for: test", nil
+				return noSearchResults("test"), nil
 			}),
 			maxResults: 5,
 		},
@@ -77,12 +85,17 @@ func TestWebSearchMultiQueriesConcurrentlyAndReplacesFailedOrEmptyProviders(t *t
 				query string,
 				count int,
 				rangeCode string,
-			) (string, error) {
+			) (SearchOutput, error) {
 				started <- "success"
 				if query != "test" || count != 4 || rangeCode != "w" {
-					return "", fmt.Errorf("unexpected arguments: query=%q count=%d range=%q", query, count, rangeCode)
+					return SearchOutput{}, fmt.Errorf(
+						"unexpected arguments: query=%q count=%d range=%q",
+						query,
+						count,
+						rangeCode,
+					)
 				}
-				return "valid result", nil
+				return SearchOutput{Text: "valid result"}, nil
 			}),
 			maxResults: 5,
 		},
@@ -156,19 +169,21 @@ func TestWebSearchMultiCancelsOtherProvidersAfterSuccess(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "slow",
-				provider: searchProviderFunc(func(ctx context.Context, _ string, _ int, _ string) (string, error) {
-					started <- struct{}{}
-					<-ctx.Done()
-					close(canceled)
-					return "", ctx.Err()
-				}),
+				provider: searchProviderFunc(
+					func(ctx context.Context, _ string, _ int, _ string) (SearchOutput, error) {
+						started <- struct{}{}
+						<-ctx.Done()
+						close(canceled)
+						return SearchOutput{}, ctx.Err()
+					},
+				),
 				maxResults: 5,
 			},
 			{
 				name: "fast",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
 					<-started
-					return "fast result", nil
+					return SearchOutput{Text: "fast result"}, nil
 				}),
 				maxResults: 5,
 			},
@@ -193,15 +208,15 @@ func TestWebSearchMultiReturnsNoResultsWhenAllProvidersAreEmpty(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "empty",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "", nil
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return SearchOutput{}, nil
 				}),
 				maxResults: 5,
 			},
 			{
 				name: "also-empty",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "No results for: test", nil
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return noSearchResults("test"), nil
 				}),
 				maxResults: 5,
 			},
@@ -224,15 +239,15 @@ func TestWebSearchMultiReturnsLastErrorWhenAllProvidersFail(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "first",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "", errors.New("first failed")
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return SearchOutput{}, errors.New("first failed")
 				}),
 				maxResults: 5,
 			},
 			{
 				name: "last",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "", errors.New("last failed")
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return SearchOutput{}, errors.New("last failed")
 				}),
 				maxResults: 5,
 			},
@@ -257,10 +272,12 @@ func TestWebSearchMultiCapsCountPerProvider(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "limited",
-				provider: searchProviderFunc(func(_ context.Context, _ string, count int, _ string) (string, error) {
-					gotCount.Store(int32(count))
-					return "result", nil
-				}),
+				provider: searchProviderFunc(
+					func(_ context.Context, _ string, count int, _ string) (SearchOutput, error) {
+						gotCount.Store(int32(count))
+						return SearchOutput{Text: "result"}, nil
+					},
+				),
 				maxResults: 3,
 			},
 		},
@@ -283,11 +300,13 @@ func TestWebSearchMultiStopsWhenContextIsCanceled(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "waiting",
-				provider: searchProviderFunc(func(ctx context.Context, _ string, _ int, _ string) (string, error) {
-					close(started)
-					<-ctx.Done()
-					return "", ctx.Err()
-				}),
+				provider: searchProviderFunc(
+					func(ctx context.Context, _ string, _ int, _ string) (SearchOutput, error) {
+						close(started)
+						<-ctx.Done()
+						return SearchOutput{}, ctx.Err()
+					},
+				),
 				maxResults: 5,
 			},
 		},
@@ -318,15 +337,15 @@ func TestWebSearchMultiRandomizesCandidateOrder(t *testing.T) {
 		multiProviders: []webSearchProvider{
 			{
 				name: "first",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "first result", nil
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return SearchOutput{Text: "first result"}, nil
 				}),
 				maxResults: 5,
 			},
 			{
 				name: "second",
-				provider: searchProviderFunc(func(context.Context, string, int, string) (string, error) {
-					return "second result", nil
+				provider: searchProviderFunc(func(context.Context, string, int, string) (SearchOutput, error) {
+					return SearchOutput{Text: "second result"}, nil
 				}),
 				maxResults: 5,
 			},

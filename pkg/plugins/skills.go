@@ -61,7 +61,7 @@ func PublishedSkills(cfg config.PluginsConfig, workspace string) ([]SkillPackage
 		}
 		result = append(result, SkillPackage{
 			ID:     installation.id,
-			Name:   manifest.Name,
+			Name:   manifest.PresentationName(),
 			Root:   installation.root,
 			Skills: entries,
 		})

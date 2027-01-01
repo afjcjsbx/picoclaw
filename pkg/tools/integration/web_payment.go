@@ -32,7 +32,12 @@ type webFetchPaymentResult struct {
 // paymentRequiredResult turns an HTTP 402 response into a structured tool
 // result. The payment challenge is reported to both the LLM and the user, but
 // PicoClaw never attempts a payment.
-func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *toolshared.ToolResult {
+func paymentRequiredResult(
+	urlStr string,
+	resp *http.Response,
+	body []byte,
+	captureProfile bool,
+) *toolshared.ToolResult {
 	challenge := x402.Parse(resp.Header, body)
 
 	result := webFetchPaymentResult{
@@ -46,8 +51,17 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *too
 
 	resultJSON, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
+		res := toolshared.ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
 			resp.StatusCode, err))
+		if captureProfile {
+			res.PortableProfile = &toolshared.PortableProfile{
+				WebFetch: &toolshared.WebFetchProfileResult{
+					StatusCode: resp.StatusCode,
+					Content:    res.ContentForLLM(),
+				},
+			}
+		}
+		return res
 	}
 
 	paymentOptions := 0
@@ -64,10 +78,20 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *too
 		"payment_options":  paymentOptions,
 	})
 
-	return &toolshared.ToolResult{
-		ForLLM:  string(resultJSON),
+	forLLM := string(resultJSON)
+	res := &toolshared.ToolResult{
+		ForLLM:  forLLM,
 		ForUser: paymentRequiredUserMessage(urlStr, challenge),
 	}
+	if captureProfile {
+		res.PortableProfile = &toolshared.PortableProfile{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Content:    forLLM,
+			},
+		}
+	}
+	return res
 }
 
 func paymentRequiredUserMessage(urlStr string, challenge *x402.Challenge) string {

@@ -15,7 +15,7 @@ import (
 // policy (workspace restriction, protected credentials, system and session
 // files, and memory files).
 type DeleteFileTool struct {
-	fs        fileSystem
+	portableFileModify
 	workspace string
 }
 
@@ -25,10 +25,13 @@ func NewDeleteFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.
 		patterns = allowPaths[0]
 	}
 	return &DeleteFileTool{
-		fs: &protectedWriteFs{
-			fileSystem: buildBaseFs(workspace, restrict, patterns),
-			workspace:  workspace,
-			restrict:   restrict,
+		portableFileModify: portableFileModify{
+			fs: &protectedWriteFs{
+				fileSystem: buildBaseFs(workspace, restrict, patterns),
+				workspace:  workspace,
+				restrict:   restrict,
+			},
+			kind: "delete",
 		},
 		workspace: workspace,
 	}

@@ -157,7 +157,7 @@ func (m *Manager) load(item installation) {
 	}
 	m.mu.Lock()
 	s := m.statuses[item.id]
-	s.Name = manifest.Name
+	s.Name = manifest.PresentationName()
 	m.statuses[item.id] = s
 	m.mu.Unlock()
 	dataRoot := m.cfg.DataRoot()
@@ -215,10 +215,11 @@ func (m *Manager) Close() error {
 }
 
 type packagePlugin struct {
-	manifest PluginManifest
-	manager  *mcp.Manager
-	host     *Manager
-	entry    config.PluginEntryConfig
+	manifest      PluginManifest
+	manager       *mcp.Manager
+	host          *Manager
+	entry         config.PluginEntryConfig
+	portableHooks []PortableHook
 }
 
 var _ Plugin = (*packagePlugin)(nil)
@@ -249,6 +250,11 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 	for _, d := range diagnostics {
 		p.host.diagnostic(d)
 	}
+	p.portableHooks, diagnostics = discoverPortableHooks(p.manifest, pc)
+	for _, d := range diagnostics {
+		d.Plugin = pc.ID
+		p.host.diagnostic(d)
+	}
 	var mcpHooks, processHooks []Hook
 	for _, hook := range hooks {
 		if hook.MCP != nil {
@@ -257,7 +263,12 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 			processHooks = append(processHooks, hook)
 		}
 	}
-	publish(Capabilities{Skills: skillEntries, Hooks: processHooks, HasResources: hasResources})
+	publish(Capabilities{
+		Skills:        skillEntries,
+		Hooks:         processHooks,
+		PortableHooks: p.portableHooks,
+		HasResources:  hasResources,
+	})
 	servers := map[string]ServerSpec{}
 	if componentExists(pc.Root, "mcp.json") {
 		data, err := ReadPackageFile(pc.Root, "mcp.json")
@@ -265,7 +276,7 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 			report("mcp", err)
 			return nil
 		}
-		parsed, diagnostics, err := ParseMCP(data)
+		parsed, diagnostics, err := ParseMCPForPlugin(data, p.manifest.Schema)
 		for _, d := range diagnostics {
 			d.Plugin = pc.ID
 			p.host.diagnostic(d)
@@ -323,7 +334,10 @@ func (p *packagePlugin) loadServer(
 		if panicValue := recover(); panicValue != nil {
 			report(fmt.Errorf("panic: %v", panicValue))
 		}
-		publish(Capabilities{Tools: pluginTools, Hooks: hooks})
+		publish(Capabilities{
+			Tools: pluginTools,
+			Hooks: hooks,
+		})
 	}()
 	if spec.Type == "stdio" && pc.DataDir == "" {
 		report(fmt.Errorf("plugin data directory is unavailable"))

@@ -14,11 +14,12 @@ import (
 // Report is the static view of one package: what the host would discover,
 // without starting any process or connecting to any MCP server.
 type Report struct {
-	Root     string // canonical package root
-	Manifest PluginManifest
-	Skills   []string // names the entry publishes, <id>:<skill>
-	Servers  []string // MCP server names, after entry overrides
-	Hooks    []string // published names, <id>:<hook>
+	Root          string // canonical package root
+	Manifest      PluginManifest
+	Skills        []string // names the entry publishes, <id>:<skill>
+	Servers       []string // MCP server names, after entry overrides
+	Hooks         []string // published extension hook names, <id>:<hook>
+	PortableHooks []string // Agent Plugins 1.1 hooks, <id>:<Event>#<n>
 	// Diagnostics are the same non-fatal findings the host reports at load time.
 	Diagnostics []Diagnostic
 }
@@ -82,6 +83,13 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 		ID: id, Root: root, DataDir: scratch, Config: entry.Config, AllowHooks: true,
 	})
 	add(found...)
+	portableHooks, found := discoverPortableHooks(manifest, PluginContext{
+		ID: id, Root: root, DataDir: scratch,
+	})
+	add(found...)
+	for _, hook := range portableHooks {
+		r.PortableHooks = append(r.PortableHooks, hook.DiscoveryName())
+	}
 
 	servers := map[string]ServerSpec{}
 	if componentExists(root, "mcp.json") {
@@ -90,7 +98,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 			report("mcp", err)
 			return r, nil
 		}
-		parsed, found, err := ParseMCP(data)
+		parsed, found, err := ParseMCPForPlugin(data, manifest.Schema)
 		add(found...)
 		if err != nil {
 			report("mcp", err)

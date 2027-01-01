@@ -1,6 +1,6 @@
 # Demo plugin
 
-This Agent Plugins 1.0.0 package contains a `greet` skill and a typed MCP `greet`
+This Agent Plugins 1.1.0 package contains a `greet` skill and a typed MCP `greet`
 tool. Build it from the PicoClaw repository root:
 
 ```sh

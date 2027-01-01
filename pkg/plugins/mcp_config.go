@@ -29,7 +29,17 @@ type ServerSpec struct {
 	Headers  map[string]string `json:"headers,omitempty"`
 }
 
-func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
+// ParseMCPForPlugin parses mcp.json while enforcing the 1.1.0 version rule that
+// the mcp.json $schema must match the version declared by plugin.json.
+func ParseMCPForPlugin(data []byte, pluginSchema string) (map[string]ServerSpec, []Diagnostic, error) {
+	version, ok := PluginSchemaVersion(pluginSchema)
+	if !ok {
+		return nil, nil, fmt.Errorf("missing or unsupported plugin $schema %q", pluginSchema)
+	}
+	return parseMCP(data, version)
+}
+
+func parseMCP(data []byte, pluginVersion string) (map[string]ServerSpec, []Diagnostic, error) {
 	fields, err := object(data)
 	if err != nil {
 		return nil, nil, err
@@ -40,8 +50,17 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 		}
 	}
 	var schema string
-	if err = decodeField(fields["$schema"], &schema); err != nil || schema != MCPSchema {
+	if err = decodeField(fields["$schema"], &schema); err != nil {
 		return nil, nil, fmt.Errorf("missing or unsupported MCP $schema")
+	}
+	version, ok := schemaVersion(schema, "mcp")
+	if !ok {
+		return nil, nil, fmt.Errorf("missing or unsupported MCP $schema")
+	}
+	if pluginVersion != "" && version != pluginVersion {
+		return nil, nil, fmt.Errorf(
+			"MCP $schema version %s does not match plugin.json version %s", version, pluginVersion,
+		)
 	}
 	entries, err := object(fields["mcpServers"])
 	if err != nil {
@@ -50,7 +69,7 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 	servers := map[string]ServerSpec{}
 	var diagnostics []Diagnostic
 	for _, name := range sortedKeys(entries) {
-		spec, err := parseServer(entries[name])
+		spec, err := parseServerConfig(entries[name], false, version == SpecVersion110)
 		if err != nil {
 			diagnostics = append(diagnostics, Diagnostic{Component: "mcp:" + name, Message: err.Error()})
 			continue
@@ -61,16 +80,16 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 }
 
 func parseServer(raw []byte) (ServerSpec, error) {
-	return parseServerConfig(raw, false)
+	return parseServerConfig(raw, false, true)
 }
 
 // parseServerOverride accepts host-only settings that aren't part of the
 // portable Agent Plugins MCP schema.
 func parseServerOverride(raw []byte) (ServerSpec, error) {
-	return parseServerConfig(raw, true)
+	return parseServerConfig(raw, true, true)
 }
 
-func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
+func parseServerConfig(raw []byte, allowDeferred, allowExtensions bool) (ServerSpec, error) {
 	var spec ServerSpec
 	fields, err := object(raw)
 	if err != nil {
@@ -82,6 +101,9 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 	allowed := map[string]bool{"type": true}
 	if allowDeferred {
 		allowed["deferred"] = true
+	}
+	if allowExtensions {
+		allowed["extensions"] = true
 	}
 	switch spec.Type {
 	case "stdio":
@@ -99,6 +121,11 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 		}
 		if string(value) == "null" {
 			return spec, fmt.Errorf("%s must not be null", key)
+		}
+		if key == "extensions" {
+			if err := validateExtensionsField(value); err != nil {
+				return spec, fmt.Errorf("extensions: %w", err)
+			}
 		}
 		if key == "args" {
 			var args []json.RawMessage

@@ -2803,17 +2803,17 @@ func TestGeminiSearchProvider_SearchSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error: %v", err)
 	}
-	if !strings.Contains(out, "Results for: robotics (via Gemini Google Search)") {
-		t.Fatalf("missing header in output: %s", out)
+	if !strings.Contains(out.Text, "Results for: robotics (via Gemini Google Search)") {
+		t.Fatalf("missing header in output: %s", out.Text)
 	}
-	if !strings.Contains(out, "Answer paragraph one.") || !strings.Contains(out, "Answer paragraph two.") {
-		t.Fatalf("missing response text in output: %s", out)
+	if !strings.Contains(out.Text, "Answer paragraph one.") || !strings.Contains(out.Text, "Answer paragraph two.") {
+		t.Fatalf("missing response text in output: %s", out.Text)
 	}
-	if !strings.Contains(out, "1. Result A") || !strings.Contains(out, "2. Result B") {
-		t.Fatalf("missing citations in output: %s", out)
+	if !strings.Contains(out.Text, "1. Result A") || !strings.Contains(out.Text, "2. Result B") {
+		t.Fatalf("missing citations in output: %s", out.Text)
 	}
-	if strings.Contains(out, "Result C") {
-		t.Fatalf("expected citations to be limited to count=2, got: %s", out)
+	if strings.Contains(out.Text, "Result C") {
+		t.Fatalf("expected citations to be limited to count=2, got: %s", out.Text)
 	}
 }
 
@@ -2845,8 +2845,8 @@ func TestGeminiSearchProvider_SearchIgnoresRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error: %v", err)
 	}
-	if !strings.Contains(out, "Recent robotics result.") {
-		t.Fatalf("missing response text in output: %s", out)
+	if !strings.Contains(out.Text, "Recent robotics result.") {
+		t.Fatalf("missing response text in output: %s", out.Text)
 	}
 }
 
@@ -2891,8 +2891,8 @@ func TestGeminiSearchProvider_SearchEmptyCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error: %v", err)
 	}
-	if out != "No results for: robotics" {
-		t.Fatalf("output = %q, want %q", out, "No results for: robotics")
+	if out.Text != "No results for: robotics" {
+		t.Fatalf("output = %q, want %q", out.Text, "No results for: robotics")
 	}
 }
 
@@ -2994,9 +2994,9 @@ func (p *stubSearchProvider) Search(
 	query string,
 	_ int,
 	_ string,
-) (string, error) {
+) (SearchOutput, error) {
 	p.calls = append(p.calls, query)
-	return p.result, nil
+	return SearchOutput{Text: p.result}, nil
 }
 
 func TestWebSearchWrapsExternalResults(t *testing.T) {

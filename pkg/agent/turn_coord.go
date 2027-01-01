@@ -130,6 +130,10 @@ func (al *AgentLoop) runTurn(
 	}
 	defer exec.closeOwnedProviders()
 
+	// Agent Plugins 1.1.0 SessionStart and UserPromptSubmit context must be in
+	// the first model request of the turn.
+	al.preparePortableTurnContext(turnCtx, ts, exec)
+
 	// Convenience references to exec fields used throughout the turn loop.
 	messages := exec.messages
 	pendingMessages := exec.pendingMessages
@@ -281,6 +285,14 @@ func (al *AgentLoop) runTurn(
 				turnStatus = TurnEndStatusError
 				return turnResult{}, fmt.Errorf("hook requested turn abort")
 			}
+			// Agent Plugins 1.1.0 Stop runs at the normal response boundary
+			// before the foreground turn would yield control.
+			if al.applyPortableStop(ctx, turnCtx, ts, exec, false) {
+				messages = exec.messages
+				pendingMessages = exec.pendingMessages
+				finalContent = ""
+				continue
+			}
 			// Ensure an empty response falls back to a user-facing message,
 			// with a dedicated hint when the model was cut off by max_tokens.
 			if finalContent == "" {
@@ -317,11 +329,22 @@ func (al *AgentLoop) runTurn(
 				if exec.finalContent != "" {
 					finalContent = exec.finalContent
 				}
-				// ExecuteTools returned ControlBreak:
+				// ExecuteTools returned ToolControlBreak:
 				// - allResponsesHandled=true: finalize without DefaultResponse (exec.finalContent empty)
 				// - allResponsesHandled=false: coordinator applies DefaultResponse before finalize
 				if exec.allResponsesHandled {
 					finalContent = ""
+				}
+				if al.applyPortableStop(
+					ctx, turnCtx, ts, exec, exec.allResponsesHandled,
+				) {
+					if exec.allResponsesHandled {
+						exec.allResponsesHandled = false
+					}
+					messages = exec.messages
+					pendingMessages = exec.pendingMessages
+					finalContent = ""
+					continue
 				}
 				var finalizeErr error
 				result, finalizeErr = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
