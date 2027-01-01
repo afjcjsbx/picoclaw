@@ -134,7 +134,7 @@ Further guards, all applied before anything reaches the agent:
 - **`Reply-To` is honored only if it is allowed too**; otherwise the answer goes to `From`. A permitted sender cannot redirect replies to an arbitrary address.
 - **Automated mail is dropped**: `Auto-Submitted` other than `no`, `Precedence: bulk|list|junk`, and bounces from `mailer-daemon`/`postmaster`. Replies carry `Auto-Submitted: auto-generated` so other bots do the same. This prevents mail loops.
 - **Failed authentication is dropped**: when the receiving MTA's topmost `Authentication-Results` records `spf=fail`, `dkim=fail` or `dmarc=fail`.
-- **The subject cannot impersonate internal messages**: a leading `[picoclaw-sop]` is stripped, and line breaks in subjects are flattened so a sender cannot inject headers into replies.
+- **Header injection is prevented**: line breaks in subjects are flattened so a sender cannot inject headers into replies.
 
 ---
 

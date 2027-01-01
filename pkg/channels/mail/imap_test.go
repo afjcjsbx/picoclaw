@@ -841,11 +841,11 @@ func TestEndToEnd_MailInReplyOut(t *testing.T) {
 	startChannel(t, c)
 	waitIdle(t, srv, 1)
 
-	srv.deliver(fixture("thread-2@example.org", alice, "[picoclaw-sop] Weekly report", "Please summarize.",
+	srv.deliver(fixture("thread-2@example.org", alice, "Weekly report", "Please summarize.",
 		"References: <thread-1@example.org>"))
 	in := nextInbound(t, mb)
 	if in.Content != "Subject: Weekly report\n\nPlease summarize." {
-		t.Fatalf("content = %q (reserved prefix must be stripped)", in.Content)
+		t.Fatalf("content = %q", in.Content)
 	}
 
 	// The agent answers with the context it was given.

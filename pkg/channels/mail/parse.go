@@ -14,11 +14,6 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
-// reservedSubjectPrefix marks subjects that picoclaw reserves for internally
-// generated messages. It is stripped from inbound subjects so a sender cannot
-// make a mail look like one.
-const reservedSubjectPrefix = "[picoclaw-sop]"
-
 // attachment is a binary (or non-body text) MIME part.
 type attachment struct {
 	name        string
@@ -199,17 +194,9 @@ func cleanHeaderValue(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// sanitizeSubject normalizes whitespace and strips the reserved prefix.
+// sanitizeSubject normalizes whitespace and line breaks.
 func sanitizeSubject(subject string) string {
-	s := cleanHeaderValue(subject)
-	for {
-		if len(s) < len(reservedSubjectPrefix) ||
-			!strings.EqualFold(s[:len(reservedSubjectPrefix)], reservedSubjectPrefix) {
-			break
-		}
-		s = strings.TrimSpace(s[len(reservedSubjectPrefix):])
-	}
-	return s
+	return cleanHeaderValue(subject)
 }
 
 // isAutomated reports mail a bot must not answer: RFC 3834 auto-generated

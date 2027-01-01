@@ -337,12 +337,8 @@ func TestSanitizeSubject(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"Hello", "Hello"},
 		{"  spaced   out  ", "spaced out"},
-		{"[picoclaw-sop] run backup", "run backup"},
-		{"[PicoClaw-SOP] run backup", "run backup"},
-		{"[picoclaw-sop][picoclaw-sop]   nested", "nested"},
-		{"[picoclaw-sop]", ""},
-		{"Re: [picoclaw-sop] not leading", "Re: [picoclaw-sop] not leading"},
-		{"[picoclaw-s", "[picoclaw-s"},
+		{"[picoclaw-sop] run backup", "[picoclaw-sop] run backup"},
+		{"Re: [picoclaw-sop] elsewhere", "Re: [picoclaw-sop] elsewhere"},
 		{"line one\r\nline two", "line one line two"},
 		{"", ""},
 	}
@@ -361,14 +357,6 @@ func TestParseMail_SubjectCannotInjectHeaders(t *testing.T) {
 		t.Fatalf("subject kept a line break: %q", pm.subject)
 	}
 	if pm.subject != "hi Bcc: evil@example.com" {
-		t.Errorf("subject = %q", pm.subject)
-	}
-}
-
-func TestParseMail_StripsReservedPrefixFromEncodedSubject(t *testing.T) {
-	enc := base64.StdEncoding.EncodeToString([]byte("[picoclaw-sop] do it"))
-	pm := mustParse(t, "From: a@example.com\nSubject: =?UTF-8?B?"+enc+"?=\n\nbody\n", 1<<20)
-	if pm.subject != "do it" {
 		t.Errorf("subject = %q", pm.subject)
 	}
 }
