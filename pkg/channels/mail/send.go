@@ -144,7 +144,7 @@ func (c *MailChannel) deliver(ctx context.Context, out *outgoing) error {
 	from := fromAddress(c.cfg)
 	raw, err := c.render(from, out)
 	if err != nil {
-		return fmt.Errorf("render mail: %w", err)
+		return fmt.Errorf("%w: render mail: %w", channels.ErrSendFailed, err)
 	}
 	if err := c.smtpSend(ctx, from, out.to, raw); err != nil {
 		return channels.ClassifyNetError(fmt.Errorf("smtp send: %w", err))

@@ -612,6 +612,19 @@ func TestSend_Guards(t *testing.T) {
 	}
 }
 
+func TestSend_RenderErrorIsPermanent(t *testing.T) {
+	f := newFakeSMTP(t, nil, false)
+	c := runningChannel(t, f, nil)
+	// A misconfigured sender address makes rendering fail; this must be a
+	// permanent send failure, not an unknown error the Manager retries.
+	c.cfg.FromAddress = "not an address"
+	_, err := c.Send(context.Background(), bus.OutboundMessage{ChatID: "alice@example.org", Content: "x"})
+	if !errors.Is(err, channels.ErrSendFailed) {
+		t.Fatalf("err = %v, want ErrSendFailed", err)
+	}
+	f.none(t, 50*time.Millisecond)
+}
+
 func TestSMTPXOAuth2_RefusesCleartext(t *testing.T) {
 	a := &smtpXOAuth2{user: "u", token: "t"}
 	if _, _, err := a.Start(&smtp.ServerInfo{Name: "mail.example.com", TLS: false}); err == nil {
