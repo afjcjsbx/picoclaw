@@ -32,7 +32,12 @@ type webFetchPaymentResult struct {
 // paymentRequiredResult turns an HTTP 402 response into a structured tool
 // result. The payment challenge is reported to both the LLM and the user, but
 // PicoClaw never attempts a payment.
-func paymentRequiredResult(urlStr string, resp *http.Response, body []byte, captureProfile bool) *toolshared.ToolResult {
+func paymentRequiredResult(
+	urlStr string,
+	resp *http.Response,
+	body []byte,
+	captureProfile bool,
+) *toolshared.ToolResult {
 	challenge := x402.Parse(resp.Header, body)
 
 	result := webFetchPaymentResult{

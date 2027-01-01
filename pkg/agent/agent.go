@@ -784,7 +784,7 @@ func sessionExistsBeforeTurn(store session.SessionStore, key string) bool {
 	if key == "" {
 		return false
 	}
-	if checker, ok := store.(interface{ SessionExists(string) bool }); ok {
+	if checker, ok := store.(interface{ SessionExists(key string) bool }); ok {
 		return checker.SessionExists(key)
 	}
 	var candidates []string
