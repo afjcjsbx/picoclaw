@@ -513,7 +513,6 @@ func TestIMAP_PollingFallbackWhenIdleFails(t *testing.T) {
 	if n := srv.selects.Load(); n != 1 {
 		t.Errorf("session reconnected after IDLE failure (SELECTs = %d); want polling fallback", n)
 	}
-
 }
 
 func TestIMAP_SkipsOversizedMessageByRFC822Size(t *testing.T) {

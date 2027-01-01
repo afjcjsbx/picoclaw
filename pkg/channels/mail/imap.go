@@ -60,7 +60,7 @@ func (c *MailChannel) session(ctx context.Context) (connected bool, err error) {
 		_ = cl.Close()
 	}()
 	// Closing the connection unblocks any in-flight command when the channel
-	// context is cancelled (Stop or gateway reload).
+	// context is canceled (Stop or gateway reload).
 	stopWatch := make(chan struct{})
 	go func() {
 		select {

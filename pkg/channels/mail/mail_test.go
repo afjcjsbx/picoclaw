@@ -335,7 +335,8 @@ func TestDispatch_RenamedInstanceUsesItsName(t *testing.T) {
 	}
 	c.workspace = ""
 	dir, policy := c.attachmentDir("id@example.org")
-	if policy != media.CleanupPolicyDeleteOnCleanup || !strings.Contains(dir, string(os.PathSeparator)+"workmail"+string(os.PathSeparator)) {
+	if policy != media.CleanupPolicyDeleteOnCleanup ||
+		!strings.Contains(dir, string(os.PathSeparator)+"workmail"+string(os.PathSeparator)) {
 		t.Fatalf("temp attachment dir = %q (policy %v), want it under the renamed channel", dir, policy)
 	}
 }

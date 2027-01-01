@@ -448,8 +448,12 @@ func TestSenderAuthenticated(t *testing.T) {
 		want                  bool
 	}{
 		{"missing header", "", "alice@example.org", false},
-		{"dmarc pass", "mx.example.com; spf=pass; dkim=pass header.d=example.org; dmarc=pass header.from=example.org",
-			"alice@example.org", true},
+		{
+			"dmarc pass",
+			"mx.example.com; spf=pass; dkim=pass header.d=example.org; dmarc=pass header.from=example.org",
+			"alice@example.org",
+			true,
+		},
 		{"dkim aligned", "mx; dkim=pass header.d=example.org header.s=s", "alice@example.org", true},
 		{"dkim subdomain aligned", "mx; dkim=pass header.d=mail.example.org", "alice@example.org", true},
 		{"dkim unaligned", "mx; dkim=pass header.d=evil.net", "alice@example.org", false},
