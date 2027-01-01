@@ -712,9 +712,9 @@ func TestIMAP_UIDValidityChangeRestartsTheCursor(t *testing.T) {
 	if s := subjects(collect(t, mb, 2)); !slices.Equal(s, []string{"unseen one", "unseen two"}) {
 		t.Fatalf("got %v, want the mailbox drained again", s)
 	}
-	if c.uidValidity == 424242 {
-		t.Error("uidvalidity not updated")
-	}
+	eventually(t, "the cursor to be committed after the drain", func() bool {
+		return c.cursorSet && c.uidValidity != 424242
+	})
 }
 
 func TestIMAP_ResumesWithMatchingUIDValidity(t *testing.T) {
