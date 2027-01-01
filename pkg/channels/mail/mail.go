@@ -54,9 +54,10 @@ type TokenSource func(ctx context.Context) (string, error)
 // MailChannel implements channels.Channel on top of an IMAP mailbox and an SMTP relay.
 type MailChannel struct {
 	*channels.BaseChannel
-	cfg       *config.MailSettings
-	allowFrom []string
-	workspace string
+	cfg         *config.MailSettings
+	allowFrom   []string
+	selfAddress string
+	workspace   string
 
 	// tokenSource, when set, supplies XOAUTH2 tokens (default: the static
 	// oauth_token setting). It is consulted on every IMAP and SMTP login so
@@ -97,7 +98,8 @@ func NewMailChannel(
 	if cfg.SMTPHost == "" {
 		return nil, fmt.Errorf("mail smtp_host is required")
 	}
-	if _, err := mail.ParseAddress(fromAddress(cfg)); err != nil {
+	selfAddr, err := mail.ParseAddress(fromAddress(cfg))
+	if err != nil {
 		return nil, fmt.Errorf("mail from_address (or an address as username) is required: %w", err)
 	}
 
@@ -126,6 +128,7 @@ func NewMailChannel(
 		BaseChannel:  base,
 		cfg:          cfg,
 		allowFrom:    allow,
+		selfAddress:  strings.ToLower(selfAddr.Address),
 		workspace:    workspace,
 		pollInterval: durationOr(cfg.PollIntervalSecs, defaultPollInterval),
 		idleTimeout:  durationOr(cfg.IdleTimeoutSecs, defaultIdleTimeout),
@@ -219,7 +222,7 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 		logger.WarnCF("mail", "Blocked mail from sender not in allow_from", map[string]any{"sender": pm.sender})
 		return nil
 	}
-	if pm.automated || pm.sender == strings.ToLower(fromAddress(c.cfg)) {
+	if pm.automated || pm.sender == c.selfAddress {
 		logger.DebugCF("mail", "Ignored automated or self-sent mail", map[string]any{"sender": pm.sender})
 		return nil
 	}

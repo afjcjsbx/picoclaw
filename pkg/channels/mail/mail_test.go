@@ -322,6 +322,17 @@ func TestDispatch_BlockedAndFiltered(t *testing.T) {
 	}
 }
 
+func TestDispatch_SelfMailWithDisplayNameFromAddress(t *testing.T) {
+	c, mb := newTestChannel(t, func(s *config.MailSettings, bc *config.Channel) {
+		s.FromAddress = "Support <support@example.com>"
+		bc.AllowFrom = config.FlexibleStringSlice{"@example.com"}
+	})
+	if err := c.dispatch(context.Background(), parsed("support@example.com", "self", "body"), 1); err != nil {
+		t.Fatal(err)
+	}
+	noInbound(t, mb, 50*time.Millisecond)
+}
+
 func TestDispatch_ReplyTo(t *testing.T) {
 	tests := []struct {
 		name, replyTo, wantChat string
