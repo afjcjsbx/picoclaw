@@ -87,6 +87,12 @@ jobs:
       - name: Run go test
         run: go test -tags goolm,stdjson ./...
 
+      - name: Run custom channel build-tag tests
+        run: |
+          go test -tags goolm,stdjson,custom_channels,channel_mail ./pkg/channels/mail/... ./pkg/channels/builtin/...
+          go test -tags goolm,stdjson,custom_channels ./pkg/channels/builtin/...
+          go build -tags goolm,stdjson,custom_channels,channel_mail -o /dev/null ./cmd/picoclaw
+
   cross_build:
     name: Cross-Platform Build (${{ matrix.target }})
     runs-on: ubuntu-latest
