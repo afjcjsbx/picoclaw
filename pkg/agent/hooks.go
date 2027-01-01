@@ -193,11 +193,10 @@ func (r *ToolCallHookRequest) Clone() *ToolCallHookRequest {
 }
 
 type ToolApprovalRequest struct {
-	Meta        HookMeta       `json:"meta"`
-	Context     *TurnContext   `json:"context,omitempty"`
-	Tool        string         `json:"tool"`
-	Arguments   map[string]any `json:"arguments,omitempty"`
-	PreApproved bool           `json:"pre_approved,omitempty"`
+	Meta      HookMeta       `json:"meta"`
+	Context   *TurnContext   `json:"context,omitempty"`
+	Tool      string         `json:"tool"`
+	Arguments map[string]any `json:"arguments,omitempty"`
 }
 
 func (r *ToolApprovalRequest) Clone() *ToolApprovalRequest {

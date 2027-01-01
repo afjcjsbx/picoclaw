@@ -101,9 +101,6 @@ func (h *execUnknownCommandApprovalHook) ApproveTool(
 			Reason: "unknown commands are blocked by tools.exec.unknown_command_policy",
 		}, nil
 	}
-	if req.PreApproved {
-		return ApprovalDecision{Approved: true}, nil
-	}
 
 	return h.ask(ctx, req, command, assessment.Reason)
 }

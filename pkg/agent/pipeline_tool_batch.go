@@ -346,7 +346,6 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}
 	}
 
-	portableAllow := false
 	decision, reason := al.portablePreToolUse(
 		b.turnCtx, ts, pc.tc.ID, pc.name, pc.args,
 	)
@@ -358,17 +357,13 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		)
 		return pc, toolStepContinue
 	}
-	if decision == "allow" {
-		portableAllow = true
-	}
 
 	if al.hooks != nil {
 		approval := al.hooks.ApproveTool(b.turnCtx, &ToolApprovalRequest{
-			Meta:        ts.eventMeta("runTurn", "turn.tool.approve"),
-			Context:     cloneTurnContext(ts.turnCtx),
-			Tool:        pc.name,
-			Arguments:   pc.args,
-			PreApproved: portableAllow,
+			Meta:      ts.eventMeta("runTurn", "turn.tool.approve"),
+			Context:   cloneTurnContext(ts.turnCtx),
+			Tool:      pc.name,
+			Arguments: pc.args,
 		})
 		if !approval.Approved {
 			b.deny(
