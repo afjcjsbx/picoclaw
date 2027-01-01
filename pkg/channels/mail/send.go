@@ -117,6 +117,10 @@ func (c *MailChannel) newOutgoing(chatID, body string, inbound bus.InboundContex
 	if err != nil {
 		return nil, fmt.Errorf("invalid recipient %q: %w", chatID, channels.ErrSendFailed)
 	}
+	if !c.allowed(addr.Address) {
+		return nil, fmt.Errorf("%w: recipient %q is not allowed by allow_from",
+			channels.ErrSendFailed, addr.Address)
+	}
 
 	out := &outgoing{to: addr.Address, body: body, subject: defaultSubject}
 	if subj := cleanHeaderValue(inbound.Raw["subject"]); subj != "" {

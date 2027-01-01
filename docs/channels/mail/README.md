@@ -135,6 +135,8 @@ If the body starts with `/` or `!`, the command is passed through without the `S
 
 Further guards, all applied before anything reaches the agent:
 
+- **Outbound recipients must also be allowed**: replies and messages sent by the agent can only go to an address matching `allow_from` (including the honored `Reply-To`), so a mailbox cannot be abused as a relay to arbitrary recipients. `allow_from: ["*"]` intentionally allows any recipient. Failed sends return a permanent `ErrSendFailed`.
+
 - **`Reply-To` is honored only if it is allowed too**; otherwise the answer goes to `From`. A permitted sender cannot redirect replies to an arbitrary address.
 - **Automated mail is dropped**: `Auto-Submitted` other than `no`, `Precedence: bulk|list|junk`, and bounces from `mailer-daemon`/`postmaster`. Replies carry `Auto-Submitted: auto-generated` so other bots do the same. This prevents mail loops.
 - **Sender authentication is required by default**: the topmost `Authentication-Results` must record an aligned `dmarc=pass` or `dkim=pass`; a missing header is rejected unless `allow_unauthenticated` is set. Explicit `spf=fail`, `dkim=fail` or `dmarc=fail` results are always dropped. SPF alone is not treated as aligned sender authentication.

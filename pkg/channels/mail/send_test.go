@@ -625,6 +625,16 @@ func TestSend_RenderErrorIsPermanent(t *testing.T) {
 	f.none(t, 50*time.Millisecond)
 }
 
+func TestSend_RejectsRecipientNotInAllowFrom(t *testing.T) {
+	f := newFakeSMTP(t, nil, false)
+	c := runningChannel(t, f, nil)
+	_, err := c.Send(context.Background(), bus.OutboundMessage{ChatID: "eve@evil.net", Content: "x"})
+	if !errors.Is(err, channels.ErrSendFailed) {
+		t.Fatalf("err = %v, want ErrSendFailed", err)
+	}
+	f.none(t, 50*time.Millisecond)
+}
+
 func TestSMTPXOAuth2_RefusesCleartext(t *testing.T) {
 	a := &smtpXOAuth2{user: "u", token: "t"}
 	if _, _, err := a.Start(&smtp.ServerInfo{Name: "mail.example.com", TLS: false}); err == nil {
