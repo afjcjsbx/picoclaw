@@ -17,6 +17,7 @@ The exec tool is used to execute shell commands.
 | `risk_threshold` | string | `"medium"` | Highest risk level the AST classifier allows: `low`, `medium`, `high` or `critical`. Part of the built-in guard set, so it is inactive when `risk_classifier_enabled` is `false`. Empty means `medium` |
 | `risk_overrides` | object[] | `[]` | Operator-defined command overrides (JSON only). Each entry has `pattern` (regular expression, anchored automatically) and `level`: a risk level, or `allow` to always approve, or `block` to always reject. `block` wins over `allow`; otherwise the most severe match wins. Inactive when `risk_classifier_enabled` is `false` or on Windows |
 | `unknown_command_policy` | string | `"ask"` | What to do with a command the AST classifier cannot resolve: `ask` (default), `allow`, or `block`. A `command_rules` allow match bypasses this gate. Inactive when `risk_classifier_enabled` is `false` or on Windows |
+| `file_inspection_policy` | string | `"warn"` | Policy for foreground commands that only inspect files with shell utilities (`grep`/`egrep`/`fgrep`/`rg`, `cat`, `head`, `tail`, `sed` without `-i`, `find` without mutating actions): `warn` appends guidance to use `read_file`/`search_files`/`edit_file`/`write_file`, `block` rejects the command, `allow` disables both. Pipelines that include a non-inspection stage (`go test ... \| tail`, `go build ... 2>&1 \| head`) and commands with file write redirections stay allowed |
 | `approval_timeout_seconds` | int | `300` | How long an unknown-command approval prompt waits for the user before the command is denied. `0` means the default (300s). It overrides `hooks.defaults.approval_timeout_ms` for this prompt |
 | `allow_remote` | bool | `false` | When `false`, exec only accepts commands that originate from internal channels (`cli`, `system`, `subagent`). Remote channels are then blocked (fail-closed): an empty channel is also rejected. Set it to `true` only when remote command execution is explicitly intended |
 | `timeout_seconds` | int | `180` | Command timeout in seconds. `0` means the default (180s). Foreground runs are capped at `600`s; a larger configured timeout promotes commands to a tracked background session |
@@ -28,7 +29,15 @@ The exec tool is used to execute shell commands.
 authorized by `tools.cron.command_allowed_remotes` instead and are not blocked by
 `allow_remote`.
 
-Environment variables use the `PICOCLAW_TOOLS_EXEC_` prefix: `PICOCLAW_TOOLS_EXEC_ENABLED`, `PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_RISK_THRESHOLD`, `PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY`, `PICOCLAW_TOOLS_EXEC_APPROVAL_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE`, `PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS`, `PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS`, `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST` (comma-separated). `env_set` is JSON-only because its value is structured.
+Environment variables use the `PICOCLAW_TOOLS_EXEC_` prefix: `PICOCLAW_TOOLS_EXEC_ENABLED`, `PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_RISK_THRESHOLD`, `PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY`, `PICOCLAW_TOOLS_EXEC_FILE_INSPECTION_POLICY`, `PICOCLAW_TOOLS_EXEC_APPROVAL_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE`, `PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS`, `PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS`, `PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS`, `PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS`, `PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST` (comma-separated). `env_set` is JSON-only because its value is structured.
+
+### File inspection policy
+
+`tools.exec.file_inspection_policy` steers file reading/searching away from the shell without breaking build and test pipelines. A foreground command is classified as pure file inspection only when every simple command in its AST is `grep`/`egrep`/`fgrep`/`rg`, `cat`, `head`, `tail`, `sed` without in-place editing, or `find` without mutating/exec actions, and no output redirection writes a file (stderr to `/dev/null` and `2>&1` are ignored). All other commands, including `go test ./... | tail -20`, `go build ./... 2>&1 | head -40`, `echo hi | grep hi`, `cat file > out`, `sed -i ...`, and `find ... -delete`/`-exec`, are not classified as file inspection.
+
+- `warn` (default): runs the command and appends `[PICOCLAW: file inspection via exec ... Use read_file, search_files, edit_file or write_file instead of shell file commands.]` to the model-facing result.
+- `block`: returns `Command blocked by file inspection policy` without starting the command; a `command_rules` `allow` match exempts the command.
+- `allow`: disables the warning and block.
 
 ### Risk classification
 

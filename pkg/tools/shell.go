@@ -57,11 +57,12 @@ type ExecTool struct {
 	// allowedPathPatterns are paths exec may read or modify. exec can mutate
 	// any path it receives, so callers must pass write grants, not a read-only
 	// allowlist.
-	allowedPathPatterns  []*regexp.Regexp
-	restrictToWorkspace  bool
-	allowRemote          bool
-	maxOutputChars       int
-	maxInlineResultChars int
+	allowedPathPatterns      []*regexp.Regexp
+	restrictToWorkspace      bool
+	allowRemote              bool
+	maxOutputChars           int
+	maxInlineResultChars     int
+	fileInspectionPolicyName string
 	// baseEnv is the lookup view for the command guard (HOME, CDPATH).
 	// baseEnvList is the same data pre-rendered and sorted for runEnv, so a
 	// command does not rebuild and sort the environment on every call.
@@ -140,9 +141,13 @@ func NewExecToolWithConfig(
 		return nil, err
 	}
 	if cfg != nil {
-		if _, err := config.ParseExecUnknownCommandPolicy(cfg.Tools.Exec.UnknownCommandPolicy); err != nil {
-			return nil, err
+		if _, policyErr := config.ParseExecUnknownCommandPolicy(cfg.Tools.Exec.UnknownCommandPolicy); policyErr != nil {
+			return nil, policyErr
 		}
+	}
+	fileInspectionPolicy, err := config.ParseExecFileInspectionPolicy(execConfig.FileInspectionPolicy)
+	if err != nil {
+		return nil, err
 	}
 
 	hardlinePatterns := make([]*regexp.Regexp, 0, len(hardlineDenyPatterns)+8)
@@ -151,25 +156,26 @@ func NewExecToolWithConfig(
 
 	baseEnv := newExecEnv(workingDir, execConfig.EnvSet, execConfig.EnvAllowlist)
 	return &ExecTool{
-		workingDir:           workingDir,
-		timeout:              time.Duration(execConfig.GetTimeoutSeconds()) * time.Second,
-		foregroundCap:        maxForegroundTimeout,
-		denyPatterns:         denyPatterns,
-		blockOpaque:          enableDefaultGuard,
-		hardlineDenyPatterns: hardlinePatterns,
-		customDenyPatterns:   customDenyPatterns,
-		customAllowPatterns:  customAllowPatterns,
-		commandAllowPatterns: commandAllowPatterns,
-		commandDenyPatterns:  commandDenyPatterns,
-		allowedPathPatterns:  allowedPathPatterns,
-		restrictToWorkspace:  restrict,
-		allowRemote:          execConfig.AllowRemote,
-		maxOutputChars:       execConfig.GetMaxOutputChars(),
-		baseEnv:              baseEnv,
-		baseEnvList:          buildEnvList(baseEnv),
-		state:                newExecStateStore(),
-		sessionManager:       getSessionManager(),
-		riskGuard:            riskGuard,
+		workingDir:               workingDir,
+		timeout:                  time.Duration(execConfig.GetTimeoutSeconds()) * time.Second,
+		foregroundCap:            maxForegroundTimeout,
+		denyPatterns:             denyPatterns,
+		blockOpaque:              enableDefaultGuard,
+		hardlineDenyPatterns:     hardlinePatterns,
+		customDenyPatterns:       customDenyPatterns,
+		customAllowPatterns:      customAllowPatterns,
+		commandAllowPatterns:     commandAllowPatterns,
+		commandDenyPatterns:      commandDenyPatterns,
+		allowedPathPatterns:      allowedPathPatterns,
+		restrictToWorkspace:      restrict,
+		allowRemote:              execConfig.AllowRemote,
+		maxOutputChars:           execConfig.GetMaxOutputChars(),
+		fileInspectionPolicyName: fileInspectionPolicy,
+		baseEnv:                  baseEnv,
+		baseEnvList:              buildEnvList(baseEnv),
+		state:                    newExecStateStore(),
+		sessionManager:           getSessionManager(),
+		riskGuard:                riskGuard,
 	}, nil
 }
 
