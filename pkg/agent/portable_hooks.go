@@ -362,17 +362,9 @@ func portableNonEmptyString(obj map[string]any, key string) (string, error) {
 func portableWorkingDirectory(ts *turnState) string {
 	cwd := ""
 	if ts != nil {
-		cwd = strings.TrimSpace(ts.workspace)
+		cwd = ts.workspace
 	}
-	if cwd == "" {
-		cwd = "."
-	}
-	if !filepath.IsAbs(cwd) {
-		if absolute, err := filepath.Abs(cwd); err == nil {
-			return absolute
-		}
-	}
-	return cwd
+	return normalizePortableCWD(cwd)
 }
 
 func portableRootTurn(ts *turnState) *turnState {
