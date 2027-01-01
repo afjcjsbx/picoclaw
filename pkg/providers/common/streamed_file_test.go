@@ -214,6 +214,64 @@ func TestNewJSONRequest_FileMediaHasExactLengthAndReplays(t *testing.T) {
 	}
 }
 
+// A replay keeps the size fixed when the request was built: a file that grew
+// afterwards is still sent for the announced bytes, and a shrunken one fails
+// explicitly instead of sending a shorter body.
+func TestNewJSONRequest_FileMediaReplayKeepsFixedLength(t *testing.T) {
+	path, _ := writeMedia(t, "clip.mp4", 200<<10)
+	v := map[string]any{"messages": SerializeMessages(
+		[]Message{{Role: "user", Content: "q", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody := readOpenedBody(t, req.GetBody)
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(bytes.Repeat([]byte("x"), 50<<10))
+	_ = f.Close()
+
+	replay, err := req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(replay)
+	_ = replay.Close()
+	if err != nil || len(got) != int(req.ContentLength) || !bytes.Equal(got, wantBody) || !json.Valid(got) {
+		t.Fatalf("replay after growth: %d bytes (err=%v), ContentLength=%d, equal=%v",
+			len(got), err, req.ContentLength, bytes.Equal(got, wantBody))
+	}
+
+	if err := os.Truncate(path, 10<<10); err != nil {
+		t.Fatal(err)
+	}
+	replay, err = req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(replay); err == nil || !strings.Contains(err.Error(), "changed while the request was sent") {
+		t.Fatalf("replay after shrink: err = %v", err)
+	}
+	_ = replay.Close()
+}
+
+func readOpenedBody(t *testing.T, open func() (io.ReadCloser, error)) []byte {
+	t.Helper()
+	r, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // The point of the change: the file is never held in memory.
 func TestStreamedFile_MemoryDoesNotDependOnFileSize(t *testing.T) {
 	const size = 20 << 20

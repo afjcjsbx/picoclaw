@@ -165,19 +165,57 @@ func collectStreamed(v reflect.Value, depth int, out []streamedBlob) []streamedB
 	return out
 }
 
-// jsonBody encodes v as a request body and returns its exact length, or -1
-// when it is not known up front.
-//
-// With no streamedBlob inside, it is NewStreamingJSONReader's pipe. With some,
-// v is encoded once with a placeholder per blob, and the body is the skeleton's
-// pieces interleaved with the blobs themselves, so the payload is never copied.
-// If a placeholder cannot be located exactly once, or a blob cannot report its
-// size (a media file that vanished), it falls back to the pipe, which encodes
-// the real strings and reports any error on the first read.
-func jsonBody(v any) (io.ReadCloser, int64) {
+// bodyPlan is a serialized request body: the JSON skeleton with placeholders
+// replaced by cuts, plus the opener for each streamed blob. A plan is reusable:
+// open() builds a fresh body for the original request and for each GetBody
+// replay, reopening files at the fixed size captured when the plan was built.
+type bodyPlan struct {
+	data     []byte
+	cuts     []bodyCut
+	length   int64
+	openPipe func() io.ReadCloser
+}
+
+// bodyCut is one placeholder's span in the skeleton and how to open its blob.
+type bodyCut struct {
+	from, to int // the placeholder's text between its quotes
+	open     func() io.ReadCloser
+}
+
+func pipeBodyPlan(v any) bodyPlan {
+	return bodyPlan{
+		length:   -1,
+		openPipe: func() io.ReadCloser { return pipeJSON(v) },
+	}
+}
+
+func (p *bodyPlan) open() io.ReadCloser {
+	if p.openPipe != nil {
+		return p.openPipe()
+	}
+	body := &multiBody{}
+	body.parts = make([]io.Reader, 0, 2*len(p.cuts)+1)
+	prev := 0
+	for _, c := range p.cuts {
+		r := c.open()
+		body.parts = append(body.parts, bytes.NewReader(p.data[prev:c.from]), r)
+		body.closers = append(body.closers, r)
+		prev = c.to
+	}
+	body.parts = append(body.parts, bytes.NewReader(p.data[prev:]))
+	body.Reader = io.MultiReader(body.parts...)
+	return body
+}
+
+// buildBodyPlan encodes v once with a placeholder per streamed blob, so the
+// body interleaves the skeleton pieces with the blobs themselves and the
+// payload is never copied. Without blobs, or when a placeholder cannot be
+// located exactly once or a blob cannot report its size, it falls back to the
+// pipe, which encodes the real strings and reports any error on first read.
+func buildBodyPlan(v any) bodyPlan {
 	blobs := collectStreamed(reflect.ValueOf(v), 0, nil)
 	if len(blobs) == 0 {
-		return pipeJSON(v), -1
+		return pipeBodyPlan(v)
 	}
 
 	for _, b := range blobs {
@@ -189,40 +227,31 @@ func jsonBody(v any) (io.ReadCloser, int64) {
 		b.arm(false)
 	}
 	if err != nil {
-		return pipeJSON(v), -1 // the pipe reports the error on first read
+		return pipeBodyPlan(v) // the pipe reports the error on first read
 	}
 
-	type cut struct {
-		from, to int // the placeholder's text between its quotes
-		open     func() io.ReadCloser
-	}
 	data := skeleton.Bytes()
-	cuts := make([]cut, 0, len(blobs))
+	cuts := make([]bodyCut, 0, len(blobs))
 	length := int64(len(data))
 	for _, b := range blobs {
 		ph := []byte(b.placeholder())
 		i := bytes.Index(data, ph)
 		n, open, prepErr := b.prepare()
 		if i < 0 || bytes.Contains(data[i+len(ph):], ph) || prepErr != nil {
-			return pipeJSON(v), -1
+			return pipeBodyPlan(v)
 		}
-		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, open})
+		cuts = append(cuts, bodyCut{from: i + 1, to: i + len(ph) - 1, open: open})
 		length += n - int64(len(ph)-2)
 	}
-	slices.SortFunc(cuts, func(a, b cut) int { return a.from - b.from })
+	slices.SortFunc(cuts, func(a, b bodyCut) int { return a.from - b.from })
+	return bodyPlan{data: data, cuts: cuts, length: length}
+}
 
-	body := &multiBody{}
-	body.parts = make([]io.Reader, 0, 2*len(cuts)+1)
-	prev := 0
-	for _, c := range cuts {
-		r := c.open()
-		body.parts = append(body.parts, bytes.NewReader(data[prev:c.from]), r)
-		body.closers = append(body.closers, r)
-		prev = c.to
-	}
-	body.parts = append(body.parts, bytes.NewReader(data[prev:]))
-	body.Reader = io.MultiReader(body.parts...)
-	return body, length
+// jsonBody encodes v as a request body and returns its exact length, or -1
+// when it is not known up front.
+func jsonBody(v any) (io.ReadCloser, int64) {
+	plan := buildBodyPlan(v)
+	return plan.open(), plan.length
 }
 
 // multiBody is a request body made of several readers; closing it closes the

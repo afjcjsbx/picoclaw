@@ -755,28 +755,30 @@ func pipeJSON(v any) io.ReadCloser {
 // transfer encoding, and net/http cannot rewind it on its own. Unlike the
 // bytes.Reader body it replaces, that would stop the transport from retrying a
 // request on a stale keep-alive connection and from following 307/308
-// redirects. GetBody restores both by re-encoding v for each replay; v must not
+// redirects. GetBody restores both by replaying the same body plan; v must not
 // be mutated while the request is in flight.
 //
-// When v carries StreamedStrings the length is known, so the request is sent
+// When v carries streamed blobs the length is known, so the request is sent
 // with an exact Content-Length instead, which also suits gateways that reject
-// chunked uploads.
+// chunked uploads. A streamed file captured its size when its ref was created,
+// so a replay reopens it for the same number of bytes and keeps the original
+// Content-Length even if the file changed after the request was built.
 //
 // If the request cannot be built, the body is closed so the encoder goroutine
 // does not stay blocked on a pipe nobody will ever read.
 func NewJSONRequest(ctx context.Context, method, endpoint string, v any) (*http.Request, error) {
-	body, length := jsonBody(v)
+	plan := buildBodyPlan(v)
+	body := plan.open()
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		_ = body.Close()
 		return nil, err
 	}
-	if length >= 0 {
-		req.ContentLength = length
+	if plan.length >= 0 {
+		req.ContentLength = plan.length
 	}
 	req.GetBody = func() (io.ReadCloser, error) {
-		replay, _ := jsonBody(v)
-		return replay, nil
+		return plan.open(), nil
 	}
 	return req, nil
 }

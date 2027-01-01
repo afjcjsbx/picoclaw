@@ -94,26 +94,39 @@ const fileChunk = 3 * 8192
 // on its size. Like StreamedString, it encodes as the real string anywhere but
 // in NewJSONRequest, which here means reading the whole file.
 //
-// If the file shrinks or disappears while the request is in flight, reading
-// fails and so does the request.
+// Its raw size is captured once, when the media ref is serialized, so the body
+// and any replay carry exactly that many raw bytes whatever happens to the file
+// afterwards. If the file shrinks or disappears while the request is in flight,
+// reading fails and so does the request.
 type StreamedFile struct {
 	blobID
 	path   string
 	header string
+	raw    int64
+	sized  bool
 }
 
 func newStreamedFile(path, header string) *StreamedFile {
 	return &StreamedFile{blobID: newBlobID(), path: path, header: header}
 }
 
-// prepare reads the file's size once; the body then carries exactly that many
-// raw bytes, whatever happens to the file afterwards.
+// newStreamedFileSized is newStreamedFile with the file's raw size already
+// captured by the caller, so preparing the request never stats the file again.
+func newStreamedFileSized(path, header string, raw int64) *StreamedFile {
+	return &StreamedFile{blobID: newBlobID(), path: path, header: header, raw: raw, sized: true}
+}
+
+// prepare returns the fixed length and opener for the body. An unsized file
+// (created outside request serialization) stats once here.
 func (b *StreamedFile) prepare() (int64, func() io.ReadCloser, error) {
-	info, err := os.Stat(b.path)
-	if err != nil {
-		return 0, nil, err
+	raw := b.raw
+	if !b.sized {
+		info, err := os.Stat(b.path)
+		if err != nil {
+			return 0, nil, err
+		}
+		raw = info.Size()
 	}
-	raw := info.Size()
 	length := int64(len(b.header)) + int64(base64.StdEncoding.EncodedLen(int(raw)))
 	return length, func() io.ReadCloser {
 		return &headedReader{header: b.header, body: &base64FileReader{path: b.path, left: raw}}
@@ -263,14 +276,14 @@ func fileMediaPart(ref FileMediaRef) map[string]any {
 			log.Printf("common: skipping empty audio file %q", ref.Path)
 			return nil
 		}
-		return mediaWirePart(kind, format, newStreamedFile(ref.Path, ""))
+		return mediaWirePart(kind, format, newStreamedFileSized(ref.Path, "", info.Size()))
 	}
 	header := "data:" + ref.MIME + ";base64,"
 	if !isStreamedSafe(header) {
 		log.Printf("common: skipping media file with unsafe MIME type %q", ref.MIME)
 		return nil
 	}
-	return mediaWirePart(kind, format, newStreamedFile(ref.Path, header))
+	return mediaWirePart(kind, format, newStreamedFileSized(ref.Path, header, info.Size()))
 }
 
 // MaterializeFileMedia replaces every file media entry with the equivalent data
