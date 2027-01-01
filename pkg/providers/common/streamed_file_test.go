@@ -313,8 +313,10 @@ func TestStreamedFile_MemoryDoesNotDependOnFileSize(t *testing.T) {
 	}
 	alloc := after.TotalAlloc - before.TotalAlloc
 	t.Logf("sent a %d MiB file allocating %d KiB", size>>20, alloc>>10)
-	if alloc > 1<<20 {
-		t.Fatalf("allocated %d KiB sending a %d MiB file; want < 1 MiB", alloc>>10, size>>20)
+	const maxAlloc = 256 << 10
+	if alloc > maxAlloc {
+		t.Fatalf("allocated %d KiB sending a %d MiB file; want < %d KiB",
+			alloc>>10, size>>20, maxAlloc>>10)
 	}
 }
 
