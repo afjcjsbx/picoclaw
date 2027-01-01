@@ -5,22 +5,19 @@ package plugins
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// recognizedIconFormats are the image formats PicoClaw can present as a
-// portable plugin icon. PNG is the format required by Agent Plugins 1.1.0;
-// SVG, WebP and GIF are optional extra candidates.
-var recognizedIconFormats = map[string]bool{
-	"png":  true,
-	"svg":  true,
-	"webp": true,
-	"gif":  true,
-}
-
-// iconFormatPreference orders usable candidates so clients that render one
-// icon prefer the format with guaranteed support.
+// iconFormatPreference lists the image formats PicoClaw can present as a
+// portable plugin icon, ordered so clients that render one icon prefer the
+// format with guaranteed support. PNG is the format required by Agent Plugins
+// 1.1.0; SVG, WebP and GIF are optional extra candidates.
 var iconFormatPreference = []string{"png", "svg", "webp", "gif"}
+
+func recognizedIconFormat(ext string) bool {
+	return slices.Contains(iconFormatPreference, ext)
+}
 
 // DiscoverIcon returns the absolute path of the best usable portable plugin
 // icon for the package at root, or "" when the package provides none.
@@ -53,7 +50,7 @@ func DiscoverIcon(root string) string {
 			continue
 		}
 		ext := strings.TrimPrefix(name, "icon.")
-		if ext == "" || strings.Contains(ext, ".") || !recognizedIconFormats[ext] {
+		if ext == "" || strings.Contains(ext, ".") || !recognizedIconFormat(ext) {
 			continue
 		}
 		if !entry.Type().IsRegular() {
