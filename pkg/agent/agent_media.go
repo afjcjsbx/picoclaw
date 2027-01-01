@@ -264,17 +264,26 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 		return dataURL
 	}
 	if opts.lazyFiles {
-		if info.Size() > int64(opts.maxSize) {
-			logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
-				"path":     localPath,
-				"size":     info.Size(),
-				"max_size": opts.maxSize,
-			})
+		if mediaFileTooLarge(localPath, info.Size(), opts.maxSize) {
 			return ""
 		}
 		return common.FileMediaRef(mime, localPath)
 	}
 	return encodeFileToDataURL(localPath, mime, info, opts.maxSize)
+}
+
+// mediaFileTooLarge reports whether a media payload exceeds maxSize bytes,
+// logging why it was skipped.
+func mediaFileTooLarge(localPath string, size int64, maxSize int) bool {
+	if size <= int64(maxSize) {
+		return false
+	}
+	logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
+		"path":     localPath,
+		"size":     size,
+		"max_size": maxSize,
+	})
+	return true
 }
 
 // canonicalAudioMIME normalizes audio metadata to an audio/* MIME type for
@@ -344,12 +353,7 @@ func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, b
 // payloads above maxSize bytes. Returns an empty string when the file is too
 // large or cannot be encoded.
 func encodeFileToDataURL(localPath, mime string, info os.FileInfo, maxSize int) string {
-	if info.Size() > int64(maxSize) {
-		logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
-			"path":     localPath,
-			"size":     info.Size(),
-			"max_size": maxSize,
-		})
+	if mediaFileTooLarge(localPath, info.Size(), maxSize) {
 		return ""
 	}
 
