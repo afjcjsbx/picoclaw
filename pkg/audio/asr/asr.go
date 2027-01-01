@@ -23,6 +23,71 @@ type TranscriptionResponse struct {
 	Text     string  `json:"text"`
 	Language string  `json:"language,omitempty"`
 	Duration float64 `json:"duration,omitempty"`
+
+	// Usage is the provider-reported usage of the transcription request, when
+	// the provider returns one (for example OpenRouter's audio endpoint).
+	Usage *TranscriptionUsage `json:"usage,omitempty"`
+	// GenerationID is the provider's request identifier from the
+	// X-Generation-Id response header, when present.
+	GenerationID string `json:"generation_id,omitempty"`
+	// Model is the configured model name or alias that served the call. It is
+	// not part of the provider response; transcribers fill it for usage
+	// accounting.
+	Model string `json:"-"`
+}
+
+// TranscriptionUsage is the provider-reported usage of one speech-to-text
+// request. OpenRouter returns it in the response body's "usage" object.
+type TranscriptionUsage struct {
+	Seconds      float64 `json:"seconds,omitempty"`
+	TotalTokens  int     `json:"total_tokens,omitempty"`
+	InputTokens  int     `json:"input_tokens,omitempty"`
+	OutputTokens int     `json:"output_tokens,omitempty"`
+	CostUSD      float64 `json:"cost,omitempty"`
+}
+
+// HasUsage reports whether the transcription usage carries any counters.
+func (u *TranscriptionUsage) HasUsage() bool {
+	if u == nil {
+		return false
+	}
+	return u.Seconds > 0 || u.TotalTokens > 0 || u.InputTokens > 0 ||
+		u.OutputTokens > 0 || u.CostUSD > 0
+}
+
+// UsageInfo converts the transcription usage into the shared usage shape used
+// by session counters and the usage ledger.
+func (u *TranscriptionUsage) UsageInfo() providers.UsageInfo {
+	if u == nil {
+		return providers.UsageInfo{}
+	}
+	total := u.TotalTokens
+	if total <= 0 {
+		total = u.InputTokens + u.OutputTokens
+	}
+	return providers.UsageInfo{
+		PromptTokens:     u.InputTokens,
+		CompletionTokens: u.OutputTokens,
+		TotalTokens:      total,
+		CostUSD:          u.CostUSD,
+		AudioSeconds:     u.Seconds,
+		Requests:         1,
+	}
+}
+
+// transcriptionUsageFromUsageInfo converts an LLM-style usage report returned
+// by a multimodal model used for transcription.
+func transcriptionUsageFromUsageInfo(u *providers.UsageInfo) *TranscriptionUsage {
+	if u == nil || !u.HasUsage() {
+		return nil
+	}
+	return &TranscriptionUsage{
+		Seconds:      u.AudioSeconds,
+		TotalTokens:  u.TotalOrSum(),
+		InputTokens:  u.PromptTokens,
+		OutputTokens: u.CompletionTokens,
+		CostUSD:      u.CostUSD,
+	}
 }
 
 func supportsAudioTranscription(modelCfg *config.ModelConfig) bool {

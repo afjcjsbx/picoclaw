@@ -14,9 +14,10 @@ import (
 )
 
 type AudioModelTranscriber struct {
-	provider providers.LLMProvider
-	modelID  string
-	prompt   string
+	provider  providers.LLMProvider
+	modelID   string
+	modelName string
+	prompt    string
 }
 
 const (
@@ -40,10 +41,16 @@ func NewAudioModelTranscriber(modelCfg *config.ModelConfig) *AudioModelTranscrib
 		return nil
 	}
 
+	modelName := strings.TrimSpace(modelCfg.ModelName)
+	if modelName == "" {
+		modelName = modelID
+	}
+
 	return &AudioModelTranscriber{
-		provider: provider,
-		modelID:  modelID,
-		prompt:   defaultTranscriptionPrompt,
+		provider:  provider,
+		modelID:   modelID,
+		modelName: modelName,
+		prompt:    defaultTranscriptionPrompt,
 	}
 }
 
@@ -87,7 +94,15 @@ func (t *AudioModelTranscriber) Transcribe(ctx context.Context, audioFilePath st
 		"transcription_preview": utils.Truncate(text, 50),
 	})
 
-	return &TranscriptionResponse{Text: text}, nil
+	model := t.modelName
+	if model == "" {
+		model = t.modelID
+	}
+	return &TranscriptionResponse{
+		Text:  text,
+		Usage: transcriptionUsageFromUsageInfo(resp.Usage),
+		Model: model,
+	}, nil
 }
 
 func (t *AudioModelTranscriber) Name() string {

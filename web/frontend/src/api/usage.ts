@@ -10,6 +10,7 @@ export interface Totals {
   cache_creation_tokens?: number
   reasoning_tokens?: number
   cost_usd?: number
+  audio_seconds?: number
 }
 
 export interface ModelTotals extends Totals {

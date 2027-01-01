@@ -25,6 +25,7 @@ type WhisperTranscriber struct {
 	apiBase      string
 	modelID      string
 	providerName string
+	usageModel   string
 	httpClient   *http.Client
 }
 
@@ -46,6 +47,9 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 	)
 	if tr == nil {
 		return nil
+	}
+	if modelName := strings.TrimSpace(modelCfg.ModelName); modelName != "" {
+		tr.usageModel = modelName
 	}
 
 	logger.DebugCF("voice", "Creating whisper transcriber", map[string]any{
@@ -69,6 +73,7 @@ func newWhisperTranscriber(apiKey, apiBase, modelID, providerName string) *Whisp
 		apiBase:      strings.TrimRight(apiBase, "/"),
 		modelID:      modelID,
 		providerName: providerName,
+		usageModel:   modelID,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
@@ -182,14 +187,28 @@ func (t *WhisperTranscriber) doRequest(
 		logger.ErrorCF("voice", "Failed to unmarshal whisper response", map[string]any{"error": err})
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
+	result.GenerationID = strings.TrimSpace(resp.Header.Get("X-Generation-Id"))
+	result.Model = t.usageModel
+	if result.Model == "" {
+		result.Model = t.modelID
+	}
 
-	logger.InfoCF("voice", "Whisper transcription completed successfully", map[string]any{
+	logFields := map[string]any{
 		"duration_seconds":      result.Duration,
+		"generation_id":         result.GenerationID,
 		"language":              result.Language,
 		"provider":              t.providerName,
 		"text_length":           len(result.Text),
 		"transcription_preview": utils.Truncate(result.Text, 50),
-	})
+	}
+	if result.Usage != nil {
+		logFields["usage_audio_seconds"] = result.Usage.Seconds
+		logFields["usage_cost_usd"] = result.Usage.CostUSD
+		logFields["usage_input_tokens"] = result.Usage.InputTokens
+		logFields["usage_output_tokens"] = result.Usage.OutputTokens
+		logFields["usage_total_tokens"] = result.Usage.TotalTokens
+	}
+	logger.InfoCF("voice", "Whisper transcription completed successfully", logFields)
 
 	return &result, nil
 }

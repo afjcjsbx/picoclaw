@@ -151,3 +151,85 @@ func TestLedgerFileIsNotASession(t *testing.T) {
 		t.Fatalf("ReadSessionUsage = %d entries, err = %v; want 1", len(entries), err)
 	}
 }
+
+func TestRecordUsageRecordsStandaloneCallInCountersAndLedger(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	before := time.Now()
+
+	u := providers.UsageInfo{
+		PromptTokens:     83,
+		CompletionTokens: 30,
+		TotalTokens:      113,
+		CostUSD:          0.000508,
+		AudioSeconds:     9.2,
+	}
+	if err := store.RecordUsage(ctx, "s", "openrouter-stt", u); err != nil {
+		t.Fatalf("RecordUsage: %v", err)
+	}
+
+	got := mustSessionUsage(t, store, "s")
+	if got.Requests != 1 || got.Turns != 0 || got.InputTokens != 83 || got.OutputTokens != 30 ||
+		got.TotalTokens != 113 || got.CostUSD != 0.000508 || got.AudioSeconds != 9.2 {
+		t.Fatalf("session usage = %+v", got.Totals)
+	}
+	if len(got.Models) != 1 || got.Models[0].Model != "openrouter-stt" ||
+		got.Models[0].InputTokens != 83 || got.Models[0].Turns != 0 {
+		t.Fatalf("models = %+v", got.Models)
+	}
+
+	entries, first, err := readLedger(store.dir, time.Time{})
+	if err != nil {
+		t.Fatalf("ScanUsageLedger: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("ledger entries = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.Session != "s" || e.Model != "openrouter-stt" || e.InputTokens != 83 || e.OutputTokens != 30 ||
+		e.TotalTokens != 113 || e.CostUSD != 0.000508 || e.AudioSeconds != 9.2 ||
+		e.Requests != 1 || e.Turns != 0 {
+		t.Fatalf("entry = %+v", e)
+	}
+	if e.Time.Before(before) || first.IsZero() {
+		t.Errorf("entry time = %v, first = %v; want recorded now", e.Time, first)
+	}
+
+	// A later assistant message keeps the standalone call in the counters.
+	if addErr := store.AddFullMessage(ctx, "s", usageMessage("chat-model", 100, 10)); addErr != nil {
+		t.Fatalf("AddFullMessage: %v", addErr)
+	}
+	combined := mustSessionUsage(t, store, "s")
+	if combined.Requests != 2 || combined.Turns != 1 || combined.InputTokens != 183 ||
+		combined.TotalTokens != 223 || combined.AudioSeconds != 9.2 {
+		t.Fatalf("combined usage = %+v", combined.Totals)
+	}
+	if len(combined.Models) != 2 {
+		t.Fatalf("combined models = %+v, want STT and chat rows", combined.Models)
+	}
+
+	rows, err := ReadSessionUsage(store.dir)
+	if err != nil {
+		t.Fatalf("ReadSessionUsage: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Key != "s" || rows[0].Usage.AudioSeconds != 9.2 {
+		t.Fatalf("ReadSessionUsage = %+v", rows)
+	}
+}
+
+func TestRecordUsageIgnoresEmptyUsageAndRequiresSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	if err := store.RecordUsage(ctx, "s", "m", providers.UsageInfo{}); err != nil {
+		t.Fatalf("RecordUsage(empty): %v", err)
+	}
+	if got := mustSessionUsage(t, store, "s"); !got.Empty() {
+		t.Fatalf("usage = %+v, want empty", got)
+	}
+	if entries, _, _ := readLedger(store.dir, time.Time{}); len(entries) != 0 {
+		t.Fatalf("ledger entries = %+v, want none", entries)
+	}
+	if err := store.RecordUsage(ctx, " ", "m", providers.UsageInfo{TotalTokens: 1}); err == nil {
+		t.Fatal("RecordUsage with empty session key = nil, want error")
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/usage"
@@ -333,6 +334,68 @@ func (s *JSONLStore) recordUsage(sessionKey string, meta *SessionMeta, msg provi
 		meta.Usage = &usage.Summary{}
 	}
 	meta.Usage.AddMessage(msg.ModelName, *msg.Usage)
+}
+
+// RecordUsage adds the usage of a metered call that is not part of a stored
+// assistant message, such as a speech-to-text request, to the session's
+// cumulative counters and to the usage ledger. A metadata write failure is
+// returned; a ledger failure is logged and does not undo the counters.
+func (s *JSONLStore) RecordUsage(
+	_ context.Context, sessionKey, model string, u providers.UsageInfo,
+) error {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return fmt.Errorf("memory: record usage: session key is required")
+	}
+	if !u.HasUsage() {
+		return nil
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = usage.UnknownModel
+	}
+
+	var single usage.Summary
+	if !single.AddCall(model, u) {
+		return nil
+	}
+
+	l := s.sessionLock(sessionKey)
+	l.Lock()
+	defer l.Unlock()
+
+	meta, err := s.readMeta(sessionKey)
+	if err != nil {
+		return err
+	}
+	if !meta.UsageTracked {
+		s.ensureUsageTracked(sessionKey, &meta)
+	}
+	if meta.Usage == nil {
+		meta.Usage = &usage.Summary{}
+	}
+	meta.Usage.AddCall(model, u)
+	now := time.Now()
+	if meta.CreatedAt.IsZero() {
+		meta.CreatedAt = now
+	}
+	meta.UpdatedAt = now
+	if writeErr := s.writeMeta(sessionKey, meta); writeErr != nil {
+		return writeErr
+	}
+
+	line, err := json.Marshal(usage.LedgerEntry{
+		Time:    now,
+		Session: sessionKey,
+		Model:   model,
+		Totals:  single.Totals,
+	})
+	if err != nil {
+		log.Printf("memory: encode usage ledger entry: %v", err)
+		return nil
+	}
+	s.appendLedger(append(line, '\n'))
+	return nil
 }
 
 // resetUsageCounters marks the counters stale so they are rebuilt from the

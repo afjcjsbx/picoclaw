@@ -9,26 +9,42 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/usage"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
+// transcriptionUsage is the usage reported by one successful transcription,
+// ready to be recorded under the model that served it.
+type transcriptionUsage struct {
+	Model string
+	Usage providers.UsageInfo
+}
+
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) (bus.InboundMessage, bool) {
+	prepared, hadAudio, usages := al.transcribeAudioInMessageWithUsage(ctx, msg)
+	al.recordInboundTranscriptionUsage(ctx, msg, usages)
+	return prepared, hadAudio
+}
+
+func (al *AgentLoop) transcribeAudioInMessageWithUsage(
+	ctx context.Context, msg bus.InboundMessage,
+) (bus.InboundMessage, bool, []transcriptionUsage) {
 	cfg := al.GetConfig()
 	if cfg == nil || !al.hasAudioMedia(msg) {
-		return msg, false
+		return msg, false, nil
 	}
 	opts := mediaResolveOptionsFor(cfg)
 	opts.withAudioModels(cfg, al.nativeAudioModels(msg)...)
 	if al.mediaStore == nil {
 		// Refs are not resolved without a store, so inline audio reaches a
 		// native model untouched.
-		return msg, opts.includeAudio
+		return msg, opts.includeAudio, nil
 	}
 	if !opts.includeAudio && al.transcriber == nil {
-		return msg, false
+		return msg, false, nil
 	}
 
-	content, keptMedia, inline, attempted := al.transcribeAudioRefs(ctx, msg.Content, msg.Media, opts)
+	content, keptMedia, inline, attempted, usages := al.transcribeAudioRefs(ctx, msg.Content, msg.Media, opts)
 	if inline > 0 {
 		logger.InfoCF("voice", "Passing audio directly to audio-capable model", map[string]any{
 			"channel": msg.Channel,
@@ -37,13 +53,13 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		})
 	}
 	if len(attempted) == 0 {
-		return msg, inline > 0
+		return msg, inline > 0, usages
 	}
 
 	al.sendTranscriptionFeedback(ctx, msg.Channel, msg.ChatID, msg.MessageID, attempted)
 	msg.Content = content
 	msg.Media = keptMedia
-	return msg, true
+	return msg, true, usages
 }
 
 // transcribeUninlinableAudio transcribes the audio refs of a steering message
@@ -55,29 +71,52 @@ func (al *AgentLoop) transcribeUninlinableAudio(
 	msg providers.Message,
 	opts mediaResolveOptions,
 ) providers.Message {
+	prepared, _ := al.transcribeUninlinableAudioWithUsage(ctx, msg, opts)
+	return prepared
+}
+
+// transcribeUninlinableAudioForSession is transcribeUninlinableAudio with the
+// turn's session attached, so reported usage is recorded for that session.
+func (al *AgentLoop) transcribeUninlinableAudioForSession(
+	ctx context.Context,
+	agent *AgentInstance,
+	sessionKey string,
+	msg providers.Message,
+	opts mediaResolveOptions,
+) providers.Message {
+	prepared, usages := al.transcribeUninlinableAudioWithUsage(ctx, msg, opts)
+	recordTranscriptionUsages(ctx, agent, sessionKey, usages)
+	return prepared
+}
+
+func (al *AgentLoop) transcribeUninlinableAudioWithUsage(
+	ctx context.Context,
+	msg providers.Message,
+	opts mediaResolveOptions,
+) (providers.Message, []transcriptionUsage) {
 	if al.transcriber == nil || al.mediaStore == nil || len(msg.Media) == 0 {
-		return msg
+		return msg, nil
 	}
-	content, keptMedia, _, attempted := al.transcribeAudioRefs(ctx, msg.Content, msg.Media, opts)
+	content, keptMedia, _, attempted, usages := al.transcribeAudioRefs(ctx, msg.Content, msg.Media, opts)
 	if len(attempted) == 0 {
-		return msg
+		return msg, usages
 	}
 	msg.Content = content
 	msg.Media = keptMedia
-	return msg
+	return msg, usages
 }
 
 // transcribeAudioRefs walks the media refs of a message and transcribes the
 // audio clips that opts would not send inline. It returns the content with the
 // transcripts in place of their annotations, the refs that stay attached, how
-// many clips stay inline, and the result of every transcription attempt (empty
-// for a failed one).
+// many clips stay inline, the result of every transcription attempt (empty for
+// a failed one), and the usage reported by successful transcriptions.
 func (al *AgentLoop) transcribeAudioRefs(
 	ctx context.Context,
 	content string,
 	refs []string,
 	opts mediaResolveOptions,
-) (newContent string, keptMedia []string, inline int, attempted []string) {
+) (newContent string, keptMedia []string, inline int, attempted []string, usages []transcriptionUsage) {
 	// Every audio clip takes one slot, so a transcript lines up with the
 	// annotation it belongs to even when a clip before it stays inline or could
 	// not be transcribed.
@@ -121,11 +160,21 @@ func (al *AgentLoop) transcribeAudioRefs(
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
+		if result != nil && result.Usage != nil && result.Usage.HasUsage() {
+			model := strings.TrimSpace(result.Model)
+			if model == "" {
+				model = al.fallbackTranscriptionModel()
+			}
+			usages = append(usages, transcriptionUsage{
+				Model: model,
+				Usage: result.Usage.UsageInfo(),
+			})
+		}
 		slots = append(slots, result.Text)
 		attempted = append(attempted, result.Text)
 	}
 	if len(attempted) == 0 {
-		return content, keptMedia, inline, attempted
+		return content, keptMedia, inline, attempted, usages
 	}
 
 	// Replace audio annotations sequentially with transcriptions.
@@ -148,7 +197,66 @@ func (al *AgentLoop) transcribeAudioRefs(
 			newContent += "\n[voice: " + slots[idx] + "]"
 		}
 	}
-	return newContent, keptMedia, inline, attempted
+	return newContent, keptMedia, inline, attempted, usages
+}
+
+func (al *AgentLoop) fallbackTranscriptionModel() string {
+	if cfg := al.GetConfig(); cfg != nil {
+		if name := strings.TrimSpace(cfg.Voice.ModelName); name != "" {
+			return name
+		}
+	}
+	if al.transcriber != nil {
+		if name := strings.TrimSpace(al.transcriber.Name()); name != "" {
+			return name
+		}
+	}
+	return usage.UnknownModel
+}
+
+func (al *AgentLoop) recordInboundTranscriptionUsage(
+	ctx context.Context, msg bus.InboundMessage, usages []transcriptionUsage,
+) {
+	if len(usages) == 0 || msg.Channel == "system" {
+		return
+	}
+	normalized := bus.NormalizeInboundMessage(msg)
+	route, agent, err := al.resolveMessageRoute(normalized)
+	if err != nil {
+		logger.WarnCF("voice", "Failed to resolve session for transcription usage", map[string]any{
+			"error": err.Error(),
+		})
+		return
+	}
+	if agent == nil {
+		return
+	}
+	allocation := al.allocateRouteSession(route, normalized)
+	sessionKey := resolveScopeKey(allocation.SessionKey, effectiveSessionKey(normalized))
+	recordTranscriptionUsages(ctx, agent, sessionKey, usages)
+}
+
+// RecordTranscriptionUsage attributes transcription usage performed outside the
+// agent turn loop (for example by the realtime voice agent) to the session the
+// message would route to.
+func (al *AgentLoop) RecordTranscriptionUsage(
+	ctx context.Context, msg bus.InboundMessage, model string, u providers.UsageInfo,
+) {
+	if al == nil || !u.HasUsage() {
+		return
+	}
+	al.recordInboundTranscriptionUsage(ctx, msg, []transcriptionUsage{{Model: model, Usage: u}})
+}
+
+func recordTranscriptionUsages(
+	ctx context.Context, agent *AgentInstance, sessionKey string, usages []transcriptionUsage,
+) {
+	if agent == nil {
+		return
+	}
+	for _, u := range usages {
+		recordSessionUsage(ctx, agent.Sessions, sessionKey, u.Model, u.Usage)
+	}
 }
 
 func (al *AgentLoop) sendTranscriptionFeedback(

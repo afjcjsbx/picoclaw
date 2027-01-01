@@ -34,6 +34,10 @@ type sessionUsageStore interface {
 	SessionUsage(ctx context.Context, sessionKey string) (usage.Summary, error)
 }
 
+type sessionUsageRecorder interface {
+	RecordUsage(ctx context.Context, sessionKey, model string, u providers.UsageInfo) error
+}
+
 // MetadataAwareSessionStore exposes structured session metadata operations.
 type MetadataAwareSessionStore interface {
 	EnsureSessionMetadata(sessionKey string, scope *SessionScope, aliases []string)
@@ -228,6 +232,22 @@ func (b *JSONLBackend) SessionUsage(ctx context.Context, sessionKey string) (usa
 		return usage.Summary{}, err
 	}
 	return counters.SessionUsage(ctx, key)
+}
+
+// RecordUsage adds usage from a metered call that is not attached to a stored
+// message, such as a speech-to-text request, resolving aliases first.
+func (b *JSONLBackend) RecordUsage(
+	ctx context.Context, sessionKey, model string, u providers.UsageInfo,
+) error {
+	recorder, ok := b.store.(sessionUsageRecorder)
+	if !ok {
+		return fmt.Errorf("session: store does not record usage")
+	}
+	key, err := b.resolveSessionKey(ctx, sessionKey)
+	if err != nil {
+		return err
+	}
+	return recorder.RecordUsage(ctx, key, model, u)
 }
 
 // Save persists session state. Since the JSONL store fsyncs every write
