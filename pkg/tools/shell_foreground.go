@@ -270,7 +270,18 @@ func (t *ExecTool) runSync(
 		forLLM += "\n\n" + timeoutBackgroundGuidance
 	}
 
-	return newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	res := newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	if outcome.exitCode != nil {
+		captured := output
+		if captured == execNoOutputText {
+			captured = ""
+		}
+		res.ShellProfile = &toolshared.ShellProfileResult{
+			Output:   captured,
+			ExitCode: *outcome.exitCode,
+		}
+	}
+	return res
 }
 
 // execTruncatedGuidance points the model at the saved artifact instead of

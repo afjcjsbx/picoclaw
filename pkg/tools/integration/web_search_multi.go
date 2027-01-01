@@ -17,7 +17,7 @@ type webSearchProvider struct {
 }
 
 type multiSearchOutcome struct {
-	result string
+	result SearchOutput
 	err    error
 }
 
@@ -30,10 +30,10 @@ func (t *WebSearchTool) searchMulti(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	candidates := append([]webSearchProvider(nil), t.multiProviders...)
 	if len(candidates) == 0 {
-		return "", fmt.Errorf("search provider is not configured")
+		return SearchOutput{}, fmt.Errorf("search provider is not configured")
 	}
 
 	if t.shuffleProviders != nil {
@@ -88,7 +88,7 @@ func (t *WebSearchTool) searchMulti(
 			if ctx.Err() != nil {
 				cancel()
 				wg.Wait()
-				return "", ctx.Err()
+				return SearchOutput{}, ctx.Err()
 			}
 			if outcome.err == nil && !isEmptySearchResult(outcome.result) {
 				cancel()
@@ -104,18 +104,21 @@ func (t *WebSearchTool) searchMulti(
 		case <-ctx.Done():
 			cancel()
 			wg.Wait()
-			return "", ctx.Err()
+			return SearchOutput{}, ctx.Err()
 		}
 	}
 
 	if lastErr != nil {
-		return "", fmt.Errorf("all search providers failed, last error: %w", lastErr)
+		return SearchOutput{}, fmt.Errorf("all search providers failed, last error: %w", lastErr)
 	}
-	return fmt.Sprintf("No results for: %s", query), nil
+	return noSearchResults(query), nil
 }
 
-func isEmptySearchResult(result string) bool {
-	trimmed := strings.TrimSpace(result)
+func isEmptySearchResult(result SearchOutput) bool {
+	if len(result.Items) > 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(result.Text)
 	if trimmed == "" {
 		return true
 	}

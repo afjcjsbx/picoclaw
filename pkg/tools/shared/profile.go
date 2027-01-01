@@ -23,6 +23,33 @@ type ToolProfileResult struct {
 	Result map[string]any `json:"result"`
 }
 
+// ShellProfileResult carries the structured shell result used by the portable
+// PostToolUse shell profile instead of re-parsing the rendered output.
+type ShellProfileResult struct {
+	Output   string
+	ExitCode int
+}
+
+// WebSearchProfileItem is one source entry returned by a web search tool.
+type WebSearchProfileItem struct {
+	URL     string
+	Title   string
+	Snippet string
+}
+
+// WebSearchProfileResult carries the structured web.search result used by the
+// portable PostToolUse web.search profile.
+type WebSearchProfileResult struct {
+	Items []WebSearchProfileItem
+}
+
+// WebFetchProfileResult carries the structured web.fetch result used by the
+// portable PostToolUse web.fetch profile.
+type WebFetchProfileResult struct {
+	StatusCode int
+	Content    string
+}
+
 // PortableProfiler is implemented by tools whose defined operation maps to an
 // Agent Plugins portable tool profile. Implementations classify calls from the
 // tool's own defined operation and pending input, never from tool name guessing.

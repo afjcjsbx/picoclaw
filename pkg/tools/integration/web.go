@@ -90,6 +90,10 @@ var (
 	// on the blank lines between them. Search snippets are collapsed with it
 	// without flattening their line structure.
 	reBlankLineRuns = regexp.MustCompile(`\n(?:[ \t]*\n)+`)
+
+	// rePerplexityNumberedEntry matches the numbered title line requested from
+	// the Perplexity search prompt.
+	rePerplexityNumberedEntry = regexp.MustCompile(`^\d+\.\s+(.+)$`)
 )
 
 type APIKeyPool struct {
@@ -130,8 +134,16 @@ func (it *APIKeyIterator) Next() (string, bool) {
 	return key, true
 }
 
+// SearchOutput is the structured result of one search provider call: the
+// rendered text returned to the model plus the source entries that text makes
+// available to it.
+type SearchOutput struct {
+	Text  string
+	Items []SearchResultItem
+}
+
 type SearchProvider interface {
-	Search(ctx context.Context, query string, count int, rangeCode string) (string, error)
+	Search(ctx context.Context, query string, count int, rangeCode string) (SearchOutput, error)
 }
 
 type SearchResultItem struct {
@@ -139,6 +151,40 @@ type SearchResultItem struct {
 	URL       string
 	Snippet   string
 	Published string
+}
+
+func noSearchResults(query string) SearchOutput {
+	return SearchOutput{Text: fmt.Sprintf("No results for: %s", query)}
+}
+
+// buildSearchOutput renders the shared search result layout and returns the
+// structured source entries alongside it. Empty source entries are ignored and
+// a missing title falls back to the URL.
+func buildSearchOutput(header string, intro []string, items []SearchResultItem) SearchOutput {
+	lines := []string{header}
+	for _, text := range intro {
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	normalized := make([]SearchResultItem, 0, len(items))
+	for _, item := range items {
+		if strings.TrimSpace(item.URL) == "" {
+			continue
+		}
+		title := item.Title
+		if strings.TrimSpace(title) == "" {
+			title = item.URL
+		}
+		item.Title = title
+		published := ""
+		if item.Published != "" {
+			published = "Published: " + item.Published
+		}
+		lines = appendSearchResult(lines, len(normalized)+1, title, item.URL, published, item.Snippet)
+		normalized = append(normalized, item)
+	}
+	return SearchOutput{Text: strings.Join(lines, "\n"), Items: normalized}
 }
 
 // appendSearchResult appends one result using the shared layout: a numbered
@@ -392,9 +438,9 @@ func (p *BraveSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	searchURL := fmt.Sprintf("https://api.search.brave.com/res/v1/web/search?q=%s&count=%d",
@@ -414,7 +460,7 @@ func (p *BraveSearchProvider) Search(
 
 		req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 
 		req.Header.Set("Accept", "application/json")
@@ -435,7 +481,7 @@ func (p *BraveSearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		var searchResp struct {
@@ -450,7 +496,7 @@ func (p *BraveSearchProvider) Search(
 
 		if err := json.Unmarshal(body, &searchResp); err != nil {
 			// Log error body for debugging
-			return "", fmt.Errorf("failed to parse response: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 		}
 
 		results := searchResp.Web.Results
@@ -468,22 +514,24 @@ func (p *BraveSearchProvider) Search(
 					"status":       status,
 					"body_preview": bodyPreview,
 				})
-			return fmt.Sprintf("No results for: %s", query), nil
+			return noSearchResults(query), nil
 		}
 
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s", query))
-		for i, item := range results {
-			if i >= count {
+		items := make([]SearchResultItem, 0, count)
+		for _, item := range results {
+			if len(items) >= count {
 				break
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Description)
+			items = append(items, SearchResultItem{
+				Title:   item.Title,
+				URL:     item.URL,
+				Snippet: item.Description,
+			})
 		}
-
-		return strings.Join(lines, "\n"), nil
+		return buildSearchOutput(fmt.Sprintf("Results for: %s", query), nil, items), nil
 	}
 
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
 type TavilySearchProvider struct {
@@ -498,9 +546,9 @@ func (p *TavilySearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	searchURL := p.baseURL
@@ -532,12 +580,12 @@ func (p *TavilySearchProvider) Search(
 
 		bodyBytes, err := json.Marshal(payload)
 		if err != nil {
-			return "", fmt.Errorf("failed to marshal payload: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 		}
 
 		req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewBuffer(bodyBytes))
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 
 		req.Header.Set("Content-Type", "application/json")
@@ -558,7 +606,7 @@ func (p *TavilySearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		var searchResp struct {
@@ -570,27 +618,29 @@ func (p *TavilySearchProvider) Search(
 		}
 
 		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 		}
 
 		results := searchResp.Results
 		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+			return noSearchResults(query), nil
 		}
 
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s (via Tavily)", query))
-		for i, item := range results {
-			if i >= count {
+		items := make([]SearchResultItem, 0, count)
+		for _, item := range results {
+			if len(items) >= count {
 				break
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Content)
+			items = append(items, SearchResultItem{
+				Title:   item.Title,
+				URL:     item.URL,
+				Snippet: item.Content,
+			})
 		}
-
-		return strings.Join(lines, "\n"), nil
+		return buildSearchOutput(fmt.Sprintf("Results for: %s (via Tavily)", query), nil, items), nil
 	}
 
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
 type KagiSearchProvider struct {
@@ -605,9 +655,9 @@ func (p *KagiSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	client := p.client
@@ -624,7 +674,7 @@ func (p *KagiSearchProvider) Search(
 		Lens       *kagiLens `json:"lens,omitempty"`
 	}{query, "search", "json", count, true, mapKagiLensTimeFilter(rangeCode, time.Now().UTC())})
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 	searchURL := kagiServerURL(p.baseURL) + "/search"
 
@@ -639,7 +689,7 @@ func (p *KagiSearchProvider) Search(
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(payload))
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
@@ -657,17 +707,23 @@ func (p *KagiSearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		results, err := parseKagiSearchResults(body, count)
 		if err != nil {
-			return "", err
+			return SearchOutput{}, err
 		}
-		return formatKagiSearchResults(query, results), nil
+		if len(results) == 0 {
+			return noSearchResults(query), nil
+		}
+		if len(results) > count {
+			results = results[:count]
+		}
+		return buildSearchOutput(fmt.Sprintf("Results for: %s (via Kagi)", query), nil, results), nil
 	}
 
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
 // KeenableSearchProvider searches the web through the Keenable API.
@@ -686,7 +742,7 @@ func (p *KeenableSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	baseURL := strings.TrimSuffix(p.baseURL, "/")
 	if baseURL == "" {
 		baseURL = keenableDefaultBaseURL
@@ -703,7 +759,7 @@ func (p *KeenableSearchProvider) Search(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	// Collect the attempts up front: every configured key, or a single
@@ -733,7 +789,7 @@ func (p *KeenableSearchProvider) Search(
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(bodyBytes))
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Keenable-Title", keenableAppTitle)
@@ -762,7 +818,7 @@ func (p *KeenableSearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		var searchResp struct {
@@ -774,34 +830,36 @@ func (p *KeenableSearchProvider) Search(
 			} `json:"results"`
 		}
 		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 		}
 
 		results := searchResp.Results
 		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+			return noSearchResults(query), nil
 		}
 
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s (via Keenable)", query))
-		for i, item := range results {
-			if i >= count {
+		items := make([]SearchResultItem, 0, count)
+		for _, item := range results {
+			if len(items) >= count {
 				break
 			}
 			content := item.Snippet
 			if content == "" {
 				content = item.Description
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, content)
+			items = append(items, SearchResultItem{
+				Title:   item.Title,
+				URL:     item.URL,
+				Snippet: content,
+			})
 		}
-
-		return strings.Join(lines, "\n"), nil
+		return buildSearchOutput(fmt.Sprintf("Results for: %s (via Keenable)", query), nil, items), nil
 	}
 
 	if keyless {
-		return "", lastErr
+		return SearchOutput{}, lastErr
 	}
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
 // FirecrawlSearchProvider searches the web through Firecrawl's v2 search API.
@@ -820,7 +878,7 @@ func (p *FirecrawlSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	baseURL := strings.TrimSuffix(strings.TrimSpace(p.baseURL), "/")
 	if baseURL == "" {
 		baseURL = firecrawlDefaultBaseURL
@@ -836,7 +894,7 @@ func (p *FirecrawlSearchProvider) Search(
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	var apiKeys []string
@@ -859,7 +917,7 @@ func (p *FirecrawlSearchProvider) Search(
 	for _, apiKey := range apiKeys {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(bodyBytes))
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if apiKey != "" {
@@ -887,7 +945,7 @@ func (p *FirecrawlSearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		var searchResp struct {
@@ -901,51 +959,35 @@ func (p *FirecrawlSearchProvider) Search(
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 		}
 		if !searchResp.Success && len(searchResp.Data.Web) == 0 {
-			return "", fmt.Errorf("firecrawl search failed: %s", errorBodySnippet(body, maxErrorBodyBytes))
+			return SearchOutput{}, fmt.Errorf("firecrawl search failed: %s", errorBodySnippet(body, maxErrorBodyBytes))
 		}
 
 		results := searchResp.Data.Web
 		if len(results) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+			return noSearchResults(query), nil
 		}
 
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Results for: %s (via Firecrawl)", query))
-		for i, item := range results {
-			if i >= count {
+		items := make([]SearchResultItem, 0, count)
+		for _, item := range results {
+			if len(items) >= count {
 				break
 			}
-			lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Description)
+			items = append(items, SearchResultItem{
+				Title:   item.Title,
+				URL:     item.URL,
+				Snippet: item.Description,
+			})
 		}
-		return strings.Join(lines, "\n"), nil
+		return buildSearchOutput(fmt.Sprintf("Results for: %s (via Firecrawl)", query), nil, items), nil
 	}
 
 	if keyless {
-		return "", lastErr
+		return SearchOutput{}, lastErr
 	}
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
-}
-
-func formatKagiSearchResults(query string, results []SearchResultItem) string {
-	if len(results) == 0 {
-		return fmt.Sprintf("No results for: %s", query)
-	}
-	lines := []string{fmt.Sprintf("Results for: %s (via Kagi)", query)}
-	for i, item := range results {
-		title := item.Title
-		if title == "" {
-			title = item.URL
-		}
-		published := ""
-		if item.Published != "" {
-			published = "Published: " + item.Published
-		}
-		lines = appendSearchResult(lines, i+1, title, item.URL, published, item.Snippet)
-	}
-	return strings.Join(lines, "\n")
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
 }
 
 func kagiServerURL(baseURL string) string {
@@ -1077,9 +1119,9 @@ func (p *GeminiSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if strings.TrimSpace(p.apiKey) == "" {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 	model := strings.TrimSpace(p.model)
 	if model == "" {
@@ -1094,7 +1136,7 @@ func (p *GeminiSearchProvider) Search(
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	endpoint := fmt.Sprintf(
@@ -1103,7 +1145,7 @@ func (p *GeminiSearchProvider) Search(
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBuffer(bodyBytes))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Goog-Api-Key", p.apiKey)
@@ -1111,10 +1153,10 @@ func (p *GeminiSearchProvider) Search(
 
 	body, status, err := sendSearchRequest(p.client, req)
 	if err != nil {
-		return "", err
+		return SearchOutput{}, err
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf(
+		return SearchOutput{}, fmt.Errorf(
 			"gemini search api error (status %d): %s",
 			status,
 			errorBodySnippet(body, maxErrorBodyBytes),
@@ -1139,35 +1181,39 @@ func (p *GeminiSearchProvider) Search(
 		} `json:"candidates"`
 	}
 	if err := json.Unmarshal(body, &searchResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 	if len(searchResp.Candidates) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
+		return noSearchResults(query), nil
 	}
 
 	candidate := searchResp.Candidates[0]
-	lines := []string{fmt.Sprintf("Results for: %s (via Gemini Google Search)", query)}
+	parts := make([]string, 0, len(candidate.Content.Parts))
 	for _, part := range candidate.Content.Parts {
-		if strings.TrimSpace(part.Text) != "" {
-			lines = append(lines, strings.TrimSpace(part.Text))
-		}
+		parts = append(parts, part.Text)
 	}
-	citationCount := 0
+	items := make([]SearchResultItem, 0, count)
 	for _, chunk := range candidate.GroundingMetadata.GroundingChunks {
+		if len(items) >= count {
+			break
+		}
 		if strings.TrimSpace(chunk.Web.URI) == "" {
 			continue
 		}
-		citationCount++
 		title := strings.TrimSpace(chunk.Web.Title)
 		if title == "" {
 			title = chunk.Web.URI
 		}
-		lines = appendSearchResult(lines, citationCount, title, chunk.Web.URI)
-		if citationCount >= count {
-			break
-		}
+		items = append(items, SearchResultItem{
+			Title: title,
+			URL:   chunk.Web.URI,
+		})
 	}
-	return strings.Join(lines, "\n"), nil
+	return buildSearchOutput(
+		fmt.Sprintf("Results for: %s (via Gemini Google Search)", query),
+		parts,
+		items,
+	), nil
 }
 
 func stripTags(content string) string {
@@ -1185,9 +1231,9 @@ func (p *PerplexitySearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.keyPool == nil || len(p.keyPool.keys) == 0 {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	searchURL := "https://api.perplexity.ai/chat/completions"
@@ -1225,7 +1271,7 @@ func (p *PerplexitySearchProvider) Search(
 
 		payloadBytes, err := json.Marshal(payload)
 		if err != nil {
-			return "", fmt.Errorf("failed to marshal request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to marshal request: %w", err)
 		}
 
 		req, err := http.NewRequestWithContext(
@@ -1235,7 +1281,7 @@ func (p *PerplexitySearchProvider) Search(
 			strings.NewReader(string(payloadBytes)),
 		)
 		if err != nil {
-			return "", fmt.Errorf("failed to create request: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 		}
 
 		req.Header.Set("Content-Type", "application/json")
@@ -1253,7 +1299,7 @@ func (p *PerplexitySearchProvider) Search(
 			if retryableSearchStatus(status) {
 				continue
 			}
-			return "", lastErr
+			return SearchOutput{}, lastErr
 		}
 
 		var searchResp struct {
@@ -1262,24 +1308,95 @@ func (p *PerplexitySearchProvider) Search(
 					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
+			Citations     []string `json:"citations"`
+			SearchResults []struct {
+				Title string `json:"title"`
+				URL   string `json:"url"`
+			} `json:"search_results"`
 		}
 
 		if err := json.Unmarshal(body, &searchResp); err != nil {
-			return "", fmt.Errorf("failed to parse response: %w", err)
+			return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 		}
 
 		if len(searchResp.Choices) == 0 {
-			return fmt.Sprintf("No results for: %s", query), nil
+			return noSearchResults(query), nil
 		}
 
-		return fmt.Sprintf(
-			"Results for: %s (via Perplexity)\n%s",
-			query,
-			searchResp.Choices[0].Message.Content,
+		content := strings.TrimSpace(searchResp.Choices[0].Message.Content)
+		items := make([]SearchResultItem, 0, count)
+		for _, result := range searchResp.SearchResults {
+			if len(items) >= count {
+				break
+			}
+			if strings.TrimSpace(result.URL) == "" {
+				continue
+			}
+			items = append(items, SearchResultItem{Title: result.Title, URL: result.URL})
+		}
+		if len(items) == 0 {
+			for _, citation := range searchResp.Citations {
+				if len(items) >= count {
+					break
+				}
+				if strings.TrimSpace(citation) == "" {
+					continue
+				}
+				items = append(items, SearchResultItem{URL: citation})
+			}
+		}
+		if len(items) == 0 {
+			items = parsePerplexityNumberedItems(content, count)
+		}
+		return buildSearchOutput(
+			fmt.Sprintf("Results for: %s (via Perplexity)", query),
+			[]string{content},
+			items,
 		), nil
 	}
 
-	return "", fmt.Errorf("all api keys failed, last error: %w", lastErr)
+	return SearchOutput{}, fmt.Errorf("all api keys failed, last error: %w", lastErr)
+}
+
+// parsePerplexityNumberedItems extracts the numbered title/URL layout the
+// Perplexity prompt asks the model for. Free-form answers without that layout
+// return no items rather than inventing sources.
+func parsePerplexityNumberedItems(content string, limit int) []SearchResultItem {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	items := make([]SearchResultItem, 0, limit)
+	for i := 0; i < len(lines) && len(items) < limit; {
+		match := rePerplexityNumberedEntry.FindStringSubmatch(strings.TrimSpace(lines[i]))
+		if match == nil {
+			i++
+			continue
+		}
+		title := strings.TrimSpace(match[1])
+		i++
+		resultURL := ""
+		if i < len(lines) {
+			candidate := strings.TrimSpace(lines[i])
+			if candidate != "" && !rePerplexityNumberedEntry.MatchString(candidate) {
+				resultURL = candidate
+				i++
+			}
+		}
+		var details []string
+		for i < len(lines) && rePerplexityNumberedEntry.FindStringSubmatch(strings.TrimSpace(lines[i])) == nil {
+			if detail := strings.TrimSpace(lines[i]); detail != "" {
+				details = append(details, detail)
+			}
+			i++
+		}
+		if strings.TrimSpace(resultURL) == "" {
+			continue
+		}
+		items = append(items, SearchResultItem{
+			Title:   title,
+			URL:     resultURL,
+			Snippet: strings.Join(details, "\n"),
+		})
+	}
+	return items
 }
 
 type SearXNGSearchProvider struct {
@@ -1293,9 +1410,9 @@ func (p *SearXNGSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.baseURL == "" {
-		return "", errors.New("no SearXNG URL provided")
+		return SearchOutput{}, errors.New("no SearXNG URL provided")
 	}
 
 	searchURL := fmt.Sprintf("%s/search?q=%s&format=json&categories=general",
@@ -1307,7 +1424,7 @@ func (p *SearXNGSearchProvider) Search(
 
 	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	client := p.client
@@ -1316,12 +1433,12 @@ func (p *SearXNGSearchProvider) Search(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return SearchOutput{}, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SearXNG returned status %d", resp.StatusCode)
+		return SearchOutput{}, fmt.Errorf("SearXNG returned status %d", resp.StatusCode)
 	}
 
 	var result struct {
@@ -1336,14 +1453,14 @@ func (p *SearXNGSearchProvider) Search(
 
 	body, err := readSearchBody(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to read response: %w", err)
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 
 	if len(result.Results) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
+		return noSearchResults(query), nil
 	}
 
 	// Limit results to requested count
@@ -1351,13 +1468,15 @@ func (p *SearXNGSearchProvider) Search(
 		result.Results = result.Results[:count]
 	}
 
-	// Format results in standard PicoClaw format
-	lines := []string{fmt.Sprintf("Results for: %s (via SearXNG)", query)}
-	for i, r := range result.Results {
-		lines = appendSearchResult(lines, i+1, r.Title, r.URL, r.Content)
+	items := make([]SearchResultItem, 0, len(result.Results))
+	for _, r := range result.Results {
+		items = append(items, SearchResultItem{
+			Title:   r.Title,
+			URL:     r.URL,
+			Snippet: r.Content,
+		})
 	}
-
-	return strings.Join(lines, "\n"), nil
+	return buildSearchOutput(fmt.Sprintf("Results for: %s (via SearXNG)", query), nil, items), nil
 }
 
 type GLMSearchProvider struct {
@@ -1373,9 +1492,9 @@ func (p *GLMSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.apiKey == "" {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	searchURL := p.baseURL
@@ -1396,12 +1515,12 @@ func (p *GLMSearchProvider) Search(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1409,11 +1528,11 @@ func (p *GLMSearchProvider) Search(
 
 	body, status, err := sendSearchRequest(p.client, req)
 	if err != nil {
-		return "", err
+		return SearchOutput{}, err
 	}
 
 	if status != http.StatusOK {
-		return "", fmt.Errorf(
+		return SearchOutput{}, fmt.Errorf(
 			"GLM Search API error (status %d): %s",
 			status,
 			errorBodySnippet(body, maxErrorBodyBytes),
@@ -1429,24 +1548,26 @@ func (p *GLMSearchProvider) Search(
 	}
 
 	if err := json.Unmarshal(body, &searchResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 
 	results := searchResp.SearchResult
 	if len(results) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
+		return noSearchResults(query), nil
 	}
 
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Results for: %s (via GLM Search)", query))
-	for i, item := range results {
-		if i >= count {
+	items := make([]SearchResultItem, 0, count)
+	for _, item := range results {
+		if len(items) >= count {
 			break
 		}
-		lines = appendSearchResult(lines, i+1, item.Title, item.Link, item.Content)
+		items = append(items, SearchResultItem{
+			Title:   item.Title,
+			URL:     item.Link,
+			Snippet: item.Content,
+		})
 	}
-
-	return strings.Join(lines, "\n"), nil
+	return buildSearchOutput(fmt.Sprintf("Results for: %s (via GLM Search)", query), nil, items), nil
 }
 
 type BaiduSearchProvider struct {
@@ -1461,9 +1582,9 @@ func (p *BaiduSearchProvider) Search(
 	query string,
 	count int,
 	rangeCode string,
-) (string, error) {
+) (SearchOutput, error) {
 	if p.apiKey == "" {
-		return "", errors.New("no API key provided")
+		return SearchOutput{}, errors.New("no API key provided")
 	}
 
 	searchURL := p.baseURL
@@ -1487,12 +1608,12 @@ func (p *BaiduSearchProvider) Search(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1500,17 +1621,17 @@ func (p *BaiduSearchProvider) Search(
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("baidu search request failed: %w", err)
+		return SearchOutput{}, fmt.Errorf("baidu search request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := readSearchBody(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf(
+		return SearchOutput{}, fmt.Errorf(
 			"baidu search API error %d: %s",
 			resp.StatusCode,
 			errorBodySnippet(body, maxErrorBodyBytes),
@@ -1525,22 +1646,25 @@ func (p *BaiduSearchProvider) Search(
 		} `json:"references"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return SearchOutput{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 
 	if len(result.References) == 0 {
-		return fmt.Sprintf("No results for: %s", query), nil
+		return noSearchResults(query), nil
 	}
 
-	lines := []string{fmt.Sprintf("Results for: %s (via Baidu Search)", query)}
-	for i, item := range result.References {
-		if i >= count {
+	items := make([]SearchResultItem, 0, count)
+	for _, item := range result.References {
+		if len(items) >= count {
 			break
 		}
-		lines = appendSearchResult(lines, i+1, item.Title, item.URL, item.Content)
+		items = append(items, SearchResultItem{
+			Title:   item.Title,
+			URL:     item.URL,
+			Snippet: item.Content,
+		})
 	}
-
-	return strings.Join(lines, "\n"), nil
+	return buildSearchOutput(fmt.Sprintf("Results for: %s (via Baidu Search)", query), nil, items), nil
 }
 
 type WebSearchTool struct {
@@ -1553,11 +1677,20 @@ type WebSearchTool struct {
 	shuffleProviders func([]webSearchProvider)
 }
 
-func (t *WebSearchTool) searchResult(result string) *toolshared.ToolResult {
+func (t *WebSearchTool) searchResult(result SearchOutput) *toolshared.ToolResult {
+	items := make([]toolshared.WebSearchProfileItem, 0, len(result.Items))
+	for _, item := range result.Items {
+		items = append(items, toolshared.WebSearchProfileItem{
+			URL:     item.URL,
+			Title:   item.Title,
+			Snippet: item.Snippet,
+		})
+	}
 	return &toolshared.ToolResult{
-		ForLLM:          result,
-		ForUser:         result,
-		UntrustedSource: security.SourceWebSearch,
+		ForLLM:           result.Text,
+		ForUser:          result.Text,
+		UntrustedSource:  security.SourceWebSearch,
+		WebSearchProfile: &toolshared.WebSearchProfileResult{Items: items},
 	}
 }
 
@@ -2129,7 +2262,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 			return toolshared.ErrorResult("search provider is not configured")
 		}
 		var lastErr error
-		var lastResult string
+		var lastResult SearchOutput
 		hadEmpty := false
 		for _, candidate := range candidates {
 			count64, countErr := toolshared.Int64Arg(args, "count", int64(candidate.maxResults))
@@ -2519,6 +2652,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
 		UntrustedSource:  security.SourceWebFetch,
+		WebFetchProfile: &toolshared.WebFetchProfileResult{
+			StatusCode: resp.StatusCode,
+			Content:    text,
+		},
 	}
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays

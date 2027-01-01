@@ -126,6 +126,19 @@ type ToolResult struct {
 	// CallToolResult (including a server isError result) rather than an MCP
 	// protocol or transport failure. It gates the portable mcp tool profile.
 	MCPResultPresent bool `json:"-"`
+
+	// ShellProfile carries the structured captured output and exit code of a
+	// completed foreground shell run. Nil when the exit code is unavailable or
+	// the call is not a shell profile result.
+	ShellProfile *ShellProfileResult `json:"-"`
+
+	// WebSearchProfile carries the structured sources returned by a web search
+	// tool. Nil when the result was not produced by a web.search match.
+	WebSearchProfile *WebSearchProfileResult `json:"-"`
+
+	// WebFetchProfile carries the HTTP status and returned content of a web
+	// fetch. Nil when the HTTP response status is unavailable.
+	WebFetchProfile *WebFetchProfileResult `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

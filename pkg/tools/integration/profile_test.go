@@ -18,9 +18,17 @@ func TestWebSearchPortableProfile(t *testing.T) {
 	}
 	result, ok := tool.PortableToolProfileResult(
 		map[string]any{"query": "portable hooks"},
-		&toolshared.ToolResult{ForLLM: "Results for: portable hooks\n" +
-			"1. First result\n   https://example.org/a\n   first snippet\n" +
-			"2. Second result\n   https://example.org/b\n"},
+		&toolshared.ToolResult{
+			ForLLM: "Results for: portable hooks\n" +
+				"1. First result\n   https://example.org/a\n   first snippet\n" +
+				"2. Second result\n   https://example.org/b\n",
+			WebSearchProfile: &toolshared.WebSearchProfileResult{
+				Items: []toolshared.WebSearchProfileItem{
+					{URL: "https://example.org/a", Title: "First result", Snippet: "first snippet"},
+					{URL: "https://example.org/b", Title: "Second result"},
+				},
+			},
+		},
 	)
 	if !ok {
 		t.Fatal("missing web.search profile")
@@ -40,7 +48,10 @@ func TestWebSearchPortableProfile(t *testing.T) {
 	}
 	empty, ok := tool.PortableToolProfileResult(
 		map[string]any{"query": "nothing"},
-		&toolshared.ToolResult{ForLLM: "No results for: nothing"},
+		&toolshared.ToolResult{
+			ForLLM:           "No results for: nothing",
+			WebSearchProfile: &toolshared.WebSearchProfileResult{},
+		},
 	)
 	if !ok {
 		t.Fatal("missing empty web.search profile")
@@ -55,6 +66,12 @@ func TestWebSearchPortableProfile(t *testing.T) {
 	)
 	if !ok || failed.Result["error"] != "search failed" {
 		t.Fatalf("failed = %+v ok=%v", failed, ok)
+	}
+	if _, ok := tool.PortableToolProfileResult(
+		map[string]any{"query": "prose only"},
+		&toolshared.ToolResult{ForLLM: "1. Looks like a result\n   https://example.org/c"},
+	); ok {
+		t.Fatal("successful result without structured sources must omit web.search profile")
 	}
 }
 
@@ -71,6 +88,10 @@ func TestWebFetchPortableProfile(t *testing.T) {
 		map[string]any{"url": "https://example.org/docs"},
 		&toolshared.ToolResult{
 			ForLLM: "URL: https://example.org/docs\nStatus: 404\nExtractor: text\nTruncated: false\nLength: 6\n\nnot found",
+			WebFetchProfile: &toolshared.WebFetchProfileResult{
+				StatusCode: 404,
+				Content:    "not found",
+			},
 		},
 	)
 	if !ok || result.Result["status_code"] != 404 {
@@ -86,5 +107,11 @@ func TestWebFetchPortableProfile(t *testing.T) {
 		&toolshared.ToolResult{ForLLM: "request failed", IsError: true},
 	); ok {
 		t.Fatal("missing status must omit web.fetch profile")
+	}
+	if _, ok := tool.PortableToolProfileResult(
+		map[string]any{"url": "https://example.org/docs"},
+		&toolshared.ToolResult{ForLLM: "URL: https://example.org/docs\nStatus: 200\n\nprose"},
+	); ok {
+		t.Fatal("result without structured fetch data must omit web.fetch profile")
 	}
 }

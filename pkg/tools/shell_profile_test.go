@@ -18,7 +18,8 @@ func TestExecPortableProfile(t *testing.T) {
 	result, ok := tool.PortableToolProfileResult(
 		map[string]any{"command": "npm test"},
 		&toolshared.ToolResult{
-			ForLLM: "[exec] {\"exitCode\":3,\"timedOut\":false}\nboom\n\n[Output truncated: note]\n",
+			ForLLM:       "[exec] {\"exitCode\":3,\"timedOut\":false}\nboom\n\n[Output truncated: note]\n",
+			ShellProfile: &toolshared.ShellProfileResult{Output: "boom", ExitCode: 3},
 		},
 	)
 	if !ok || result.Result["output"] != "boom" || result.Result["exit_code"] != 3 {
