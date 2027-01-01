@@ -1863,6 +1863,8 @@ export function ChatPage() {
             sessionId={activeSessionId}
             active={subagents.active}
             recent={subagents.recent}
+            defaultModelName={defaultModelName}
+            onOpenFile={handleOpenFile}
           />
 
           <ChatComposer

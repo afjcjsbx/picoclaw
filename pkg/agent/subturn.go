@@ -407,6 +407,7 @@ func spawnSubTurn(
 	childTS.depth = parentTS.depth + 1
 	childTS.parentTurnID = parentTS.turnID
 	childTS.parentTurnState = parentTS
+	childTS.setLiveTranscript([]providers.Message{{Role: "user", Content: userMessage}})
 	childTS.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	childTS.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
 	childTS.al = al                  // back-ref for hard abort cascade

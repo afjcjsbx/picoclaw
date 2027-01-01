@@ -137,10 +137,10 @@ func TestTrimSubagentTask(t *testing.T) {
 		t.Fatalf("trimSubagentTask() = %q, want %q", got, "hello")
 	}
 
-	long := strings.Repeat("a", 700)
+	long := strings.Repeat("a", 4200)
 	got := trimSubagentTask(long)
-	if runes := []rune(got); len(runes) != 601 {
-		t.Fatalf("trimmed rune length = %d, want 601", len(runes))
+	if runes := []rune(got); len(runes) != 4001 {
+		t.Fatalf("trimmed rune length = %d, want 4001", len(runes))
 	}
 	if !strings.HasSuffix(got, "…") {
 		t.Fatalf("trimmed task should end with ellipsis: %q", got)
