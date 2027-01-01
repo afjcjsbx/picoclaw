@@ -515,6 +515,21 @@ func TestIMAP_PollingFallbackWhenIdleFails(t *testing.T) {
 
 }
 
+func TestIMAP_SkipsOversizedMessageByRFC822Size(t *testing.T) {
+	srv := newTestIMAP(t, nil)
+	srv.deliver(fixture("small@x", alice, "small one", "x"))
+	srv.deliver(fixture("huge@x", alice, "huge one", strings.Repeat("x", 400)))
+	srv.deliver(fixture("after@x", alice, "after huge", "x"))
+
+	c, mb := imapChannel(t, srv, func(s *config.MailSettings, _ *config.Channel) {
+		s.MaxMessageBytes = 300
+	})
+	startChannel(t, c)
+	if got := subjects(collect(t, mb, 2)); !slices.Equal(got, []string{"small one", "after huge"}) {
+		t.Fatalf("got %v, want small and after-huge messages only", got)
+	}
+}
+
 func TestIMAP_FetchesInBatchesOfTen(t *testing.T) {
 	srv := newTestIMAP(t, nil)
 	const total = 25

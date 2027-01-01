@@ -13,7 +13,7 @@ func crlf(s string) []byte {
 
 func mustParse(t *testing.T, raw string, maxAttach int) *parsedMail {
 	t.Helper()
-	pm, err := parseMail(crlf(raw), maxAttach)
+	pm, err := parseMail(crlf(raw), maxAttach, 1<<20)
 	if err != nil {
 		t.Fatalf("parseMail: %v", err)
 	}
@@ -328,6 +328,18 @@ func TestParseMail_AttachmentSizeCap(t *testing.T) {
 	}
 	if pm := mustParse(t, raw, 5); len(pm.attachments) != 0 || pm.droppedAttachments != 3 {
 		t.Errorf("cap 5: attachments = %d dropped = %d, want 0 and 3", len(pm.attachments), pm.droppedAttachments)
+	}
+}
+
+func TestParseMail_MessageSizeCap(t *testing.T) {
+	raw := crlf("From: a@example.com\nSubject: big\nContent-Type: text/plain\n\n" +
+		strings.Repeat("x", 200) + "\n")
+	if _, err := parseMail(raw, 1<<20, len(raw)-1); err == nil ||
+		!strings.Contains(err.Error(), "max_message_bytes") {
+		t.Fatalf("oversized message err = %v", err)
+	}
+	if _, err := parseMail(raw, 1<<20, len(raw)); err != nil {
+		t.Fatalf("message at the cap rejected: %v", err)
 	}
 }
 

@@ -33,6 +33,7 @@ const (
 	defaultPollInterval       = 60 * time.Second
 	defaultIdleTimeout        = 29 * time.Minute // RFC 2177: re-issue IDLE before the server's 30 minute limit
 	defaultMaxAttachmentBytes = 10 << 20
+	defaultMaxMessageBytes    = 25 << 20
 	defaultSubject            = "PicoClaw"
 
 	// maxFetchBatch bounds how many messages are held in memory per FETCH.
@@ -73,6 +74,7 @@ type MailChannel struct {
 	pollInterval time.Duration
 	idleTimeout  time.Duration
 	maxAttach    int
+	maxMessage   int
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -140,10 +142,14 @@ func NewMailChannel(
 		pollInterval: durationOr(cfg.PollIntervalSecs, defaultPollInterval),
 		idleTimeout:  durationOr(cfg.IdleTimeoutSecs, defaultIdleTimeout),
 		maxAttach:    cfg.MaxAttachmentBytes,
+		maxMessage:   cfg.MaxMessageBytes,
 		seen:         newSeenSet(maxSeenIDs),
 	}
 	if c.maxAttach <= 0 {
 		c.maxAttach = defaultMaxAttachmentBytes
+	}
+	if c.maxMessage <= 0 {
+		c.maxMessage = defaultMaxMessageBytes
 	}
 	c.useOAuth = cfg.OAuthToken.String() != ""
 	c.tokenSource = func(context.Context) (string, error) { return cfg.OAuthToken.String(), nil }

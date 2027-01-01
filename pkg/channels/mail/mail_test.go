@@ -144,15 +144,20 @@ func TestNewMailChannel_Defaults(t *testing.T) {
 	if c.maxAttach != 10<<20 {
 		t.Errorf("max attachment = %d", c.maxAttach)
 	}
+	if c.maxMessage != 25<<20 {
+		t.Errorf("max message = %d, want 25 MiB", c.maxMessage)
+	}
 	if c.folder() != "INBOX" {
 		t.Errorf("folder = %q", c.folder())
 	}
 
 	c, _ = newTestChannel(t, func(s *config.MailSettings, _ *config.Channel) {
-		s.PollIntervalSecs, s.IdleTimeoutSecs, s.MaxAttachmentBytes, s.IMAPFolder = 5, 90, 123, "Bot"
+		s.PollIntervalSecs, s.IdleTimeoutSecs, s.MaxAttachmentBytes, s.MaxMessageBytes, s.IMAPFolder = 5, 90, 123, 456, "Bot"
 	})
-	if c.pollInterval != 5*time.Second || c.idleTimeout != 90*time.Second || c.maxAttach != 123 || c.folder() != "Bot" {
-		t.Errorf("overrides ignored: %v %v %d %q", c.pollInterval, c.idleTimeout, c.maxAttach, c.folder())
+	if c.pollInterval != 5*time.Second || c.idleTimeout != 90*time.Second ||
+		c.maxAttach != 123 || c.maxMessage != 456 || c.folder() != "Bot" {
+		t.Errorf("overrides ignored: %v %v %d %d %q",
+			c.pollInterval, c.idleTimeout, c.maxAttach, c.maxMessage, c.folder())
 	}
 }
 

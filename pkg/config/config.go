@@ -1464,6 +1464,7 @@ type MailSettings struct {
 	ObserverMode         bool         `json:"observer_mode,omitempty"        yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_OBSERVER_MODE"`
 	PlainTextOnly        bool         `json:"plain_text_only,omitempty"      yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_PLAIN_TEXT_ONLY"`
 	MaxAttachmentBytes   int          `json:"max_attachment_bytes,omitempty" yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_MAX_ATTACHMENT_BYTES"`
+	MaxMessageBytes      int          `json:"max_message_bytes,omitempty"    yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_MAX_MESSAGE_BYTES"`
 }
 
 // SlackWebhookSettings configures the output-only Slack webhook channel.

@@ -179,26 +179,55 @@ func (c *MailChannel) fetchNew(ctx context.Context, cl *imapclient.Client) error
 // observer mode never writes a flag.
 func (c *MailChannel) fetchAndDispatch(ctx context.Context, cl *imapclient.Client, uids []imap.UID) error {
 	section := &imap.FetchItemBodySection{Peek: true}
-	opts := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
+	sizeOpts := &imap.FetchOptions{UID: true, RFC822Size: true}
+	bodyOpts := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 
 	for start := 0; start < len(uids); start += maxFetchBatch {
 		batch := uids[start:min(start+maxFetchBatch, len(uids))]
-		msgs, err := cl.Fetch(imap.UIDSetNum(batch...), opts).Collect()
+		// Check RFC822.SIZE before downloading bodies so a giant message cannot
+		// exhaust memory on a small device; oversized mail is skipped.
+		sizes, err := cl.Fetch(imap.UIDSetNum(batch...), sizeOpts).Collect()
 		if err != nil {
-			return fmt.Errorf("imap fetch: %w", err)
+			return fmt.Errorf("imap fetch sizes: %w", err)
 		}
-		sort.Slice(msgs, func(i, j int) bool { return msgs[i].UID < msgs[j].UID })
+		sort.Slice(sizes, func(i, j int) bool { return sizes[i].UID < sizes[j].UID })
+		var wanted []imap.UID
+		for _, m := range sizes {
+			if c.maxMessage > 0 && m.RFC822Size > int64(c.maxMessage) {
+				logger.WarnCF("mail", "Skipping mail over max_message_bytes", map[string]any{
+					"uid": m.UID, "size": m.RFC822Size, "limit": c.maxMessage,
+				})
+				continue
+			}
+			wanted = append(wanted, m.UID)
+		}
+		bodies := make(map[imap.UID][]byte, len(wanted))
+		if len(wanted) > 0 {
+			msgs, err := cl.Fetch(imap.UIDSetNum(wanted...), bodyOpts).Collect()
+			if err != nil {
+				return fmt.Errorf("imap fetch: %w", err)
+			}
+			for _, m := range msgs {
+				if raw := m.FindBodySection(section); raw != nil {
+					bodies[m.UID] = raw
+				}
+			}
+		}
 
-		for _, m := range msgs {
+		for _, m := range sizes {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			raw := m.FindBodySection(section)
+			if c.maxMessage > 0 && m.RFC822Size > int64(c.maxMessage) {
+				c.nextUID = max(c.nextUID, m.UID+1)
+				continue
+			}
+			raw := bodies[m.UID]
 			if raw == nil {
 				c.nextUID = max(c.nextUID, m.UID+1)
 				continue
 			}
-			pm, err := parseMail(raw, c.maxAttach)
+			pm, err := parseMail(raw, c.maxAttach, c.maxMessage)
 			if err != nil {
 				logger.WarnCF("mail", "Skipping unparsable mail", map[string]any{"uid": m.UID, "error": err.Error()})
 				c.nextUID = max(c.nextUID, m.UID+1)

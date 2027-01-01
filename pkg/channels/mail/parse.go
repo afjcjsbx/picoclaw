@@ -46,9 +46,14 @@ type parsedMail struct {
 	droppedAttachments int
 }
 
-// parseMail parses a raw message. Attachments are collected up to maxAttachBytes
-// in total; the rest is counted in droppedAttachments.
-func parseMail(raw []byte, maxAttachBytes int) (*parsedMail, error) {
+// parseMail parses a raw message. Messages larger than maxMessageBytes are
+// rejected, as are text parts larger than the same limit. Attachments are
+// collected up to maxAttachBytes in total; the rest is counted in
+// droppedAttachments.
+func parseMail(raw []byte, maxAttachBytes, maxMessageBytes int) (*parsedMail, error) {
+	if maxMessageBytes > 0 && len(raw) > maxMessageBytes {
+		return nil, fmt.Errorf("message exceeds max_message_bytes (%d)", maxMessageBytes)
+	}
 	mr, err := gomail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !message.IsUnknownCharset(err) {
 		return nil, fmt.Errorf("parse mail: %w", err)
@@ -84,7 +89,10 @@ func parseMail(raw []byte, maxAttachBytes int) (*parsedMail, error) {
 		inlineText := isInline && (ct == "text/plain" || ct == "text/html" || ct == "")
 
 		if inlineText {
-			data, _ := io.ReadAll(part.Body)
+			data, err := readPartLimited(part.Body, maxMessageBytes)
+			if err != nil {
+				return nil, err
+			}
 			switch {
 			case ct == "text/html" && !haveHTML:
 				htmlBody, haveHTML = string(data), true
@@ -130,6 +138,20 @@ func parseMail(raw []byte, maxAttachBytes int) (*parsedMail, error) {
 		pm.body = "(no readable content)"
 	}
 	return pm, nil
+}
+
+func readPartLimited(r io.Reader, limit int) ([]byte, error) {
+	if limit <= 0 {
+		return io.ReadAll(r)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("message body exceeds max_message_bytes (%d)", limit)
+	}
+	return data, nil
 }
 
 // takeTextAttachment removes the first text attachment from the list and

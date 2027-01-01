@@ -88,6 +88,7 @@ picoclaw gateway
 | `observer_mode` | `false` | Read-only shared-mailbox mode; only dispatches mail addressed to the bot (To/Cc/Delivered-To/X-Original-To), see below |
 | `plain_text_only` | `false` | Send `text/plain` only, no HTML part |
 | `max_attachment_bytes` | `10485760` | Cap, in total, for attachments in either direction |
+| `max_message_bytes` | `26214400` | Inbound message cap (25 MiB); larger messages are skipped using `RFC822.SIZE` before downloading, and oversized text parts are rejected |
 
 `password`, `smtp_password` and `oauth_token` are secrets: supply them through `.security.yml` (`channel_list.mail.settings.*`) or the `PICOCLAW_CHANNELS_MAIL_PASSWORD`, `..._SMTP_PASSWORD` and `..._OAUTH_TOKEN` environment variables. See the [security configuration guide](../../security/security_configuration).
 
@@ -99,6 +100,7 @@ picoclaw gateway
 - **Reconnection.** A dropped connection is retried with exponential backoff, 1 s doubling up to 1 min. Mail that arrived meanwhile is fetched on reconnect.
 - **UID threshold.** On the first connection the channel records `UIDNEXT` and from then on only fetches `UID threshold:*`, advancing the threshold. If the server changes `UIDVALIDITY` the cursor starts over.
 - **Deduplication.** Messages are also de-duplicated by `Message-ID` in memory. A mail without one gets a stable synthetic ID (SHA-256 over host, user, folder, `UIDVALIDITY` and UID); synthetic IDs are never put in reply headers.
+- **Size limits.** `max_message_bytes` (default 25 MiB) caps inbound messages: `RFC822.SIZE` is checked before downloading the body, oversized messages are skipped and logged, and text bodies are read with the same limit. `max_attachment_bytes` caps attachments (as a total in both directions).
 - **Batches.** Mail is downloaded 10 messages at a time, so a large backlog does not exhaust memory.
 
 ### Active mode (default) and `observer_mode`
