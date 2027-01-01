@@ -126,6 +126,9 @@ type ToolResult struct {
 	// CallToolResult (including a server isError result) rather than an MCP
 	// protocol or transport failure. It gates the portable mcp tool profile.
 	MCPResultPresent bool `json:"-"`
+	// MCPCallToolResult is the completed MCP CallToolResult object returned to
+	// the agent, preserving its content types, structuredContent and isError.
+	MCPCallToolResult map[string]any `json:"-"`
 
 	// ShellProfile carries the structured captured output and exit code of a
 	// completed foreground shell run. Nil when the exit code is unavailable or

@@ -31,20 +31,12 @@ func (t *MCPTool) PortableToolProfileResult(
 	result *toolshared.ToolResult,
 ) (toolshared.ToolProfileResult, bool) {
 	input, ok := t.PortableToolProfile(args)
-	if !ok || result == nil || !result.MCPResultPresent {
+	if !ok || result == nil || !result.MCPResultPresent || result.MCPCallToolResult == nil {
 		return toolshared.ToolProfileResult{}, false
-	}
-	content := []any{}
-	if text := result.ContentForLLM(); text != "" {
-		content = append(content, map[string]any{"type": "text", "text": text})
-	}
-	mcpResult := map[string]any{"content": content}
-	if result.IsError {
-		mcpResult["isError"] = true
 	}
 	return toolshared.ToolProfileResult{
 		Name:   input.Name,
 		Input:  input.Input,
-		Result: mcpResult,
+		Result: result.MCPCallToolResult,
 	}, true
 }
