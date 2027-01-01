@@ -92,6 +92,8 @@ picoclaw gateway
 
 `password`, `smtp_password` and `oauth_token` are secrets: supply them through `.security.yml` (`channel_list.mail.settings.*`) or the `PICOCLAW_CHANNELS_MAIL_PASSWORD`, `..._SMTP_PASSWORD` and `..._OAUTH_TOKEN` environment variables. See the [security configuration guide](../../security/security_configuration).
 
+> ⚠️ **Cleartext IMAP:** `imap_plaintext: true` sends the IMAP password or XOAUTH2 bearer token without TLS. It is accepted only for loopback hosts; any other host additionally requires `allow_insecure: true`, which should be reserved for a trusted local bridge or private tunnel.
+
 ---
 
 ## 📥 Reading the mailbox
