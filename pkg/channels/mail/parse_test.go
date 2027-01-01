@@ -51,8 +51,9 @@ Second line
 	if pm.body != "First line\r\nSecond line" {
 		t.Errorf("body = %q", pm.body)
 	}
-	if pm.automated || pm.authFailed {
-		t.Errorf("plain mail flagged automated=%v authFailed=%v", pm.automated, pm.authFailed)
+	if pm.automated || pm.authFailed || pm.authenticated {
+		t.Errorf("plain mail flagged automated=%v authFailed=%v authenticated=%v",
+			pm.automated, pm.authFailed, pm.authenticated)
 	}
 }
 
@@ -408,6 +409,32 @@ func TestAuthenticationFailed(t *testing.T) {
 	}
 }
 
+func TestSenderAuthenticated(t *testing.T) {
+	tests := []struct {
+		name, results, sender string
+		want                  bool
+	}{
+		{"missing header", "", "alice@example.org", false},
+		{"dmarc pass", "mx.example.com; spf=pass; dkim=pass header.d=example.org; dmarc=pass header.from=example.org",
+			"alice@example.org", true},
+		{"dkim aligned", "mx; dkim=pass header.d=example.org header.s=s", "alice@example.org", true},
+		{"dkim subdomain aligned", "mx; dkim=pass header.d=mail.example.org", "alice@example.org", true},
+		{"dkim unaligned", "mx; dkim=pass header.d=evil.net", "alice@example.org", false},
+		{"dkim missing domain", "mx; dkim=pass", "alice@example.org", false},
+		{"dmarc wrong from", "mx; dmarc=pass header.from=evil.net", "alice@example.org", false},
+		{"spf alone is not aligned auth", "mx; spf=pass smtp.mailfrom=alice@example.org", "alice@example.org", false},
+		{"no at in sender", "mx; dmarc=pass", "alice", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := senderAuthenticated(tt.results, tt.sender); got != tt.want {
+				t.Errorf("senderAuthenticated(%q, %q) = %v, want %v",
+					tt.results, tt.sender, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseMail_FlagsFromHeaders(t *testing.T) {
 	pm := mustParse(t, `
 From: MAILER-DAEMON@example.com
@@ -422,5 +449,8 @@ body
 	}
 	if !pm.authFailed {
 		t.Error("authFailed not set")
+	}
+	if pm.authenticated {
+		t.Error("authenticated set despite failed authentication")
 	}
 }

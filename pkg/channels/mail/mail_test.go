@@ -372,6 +372,24 @@ func TestDispatch_SelfMailWithDisplayNameFromAddress(t *testing.T) {
 	noInbound(t, mb, 50*time.Millisecond)
 }
 
+func TestDispatch_RequiresSenderAuthentication(t *testing.T) {
+	strict, mb := newTestChannel(t, func(_ *config.MailSettings, _ *config.Channel) {
+		// Keep the secure default: authentication header is required.
+	})
+	strict.cfg.AllowUnauthenticated = false
+	if err := strict.dispatch(context.Background(), parsed("alice@example.org", "spoofed", "body"), 1); err != nil {
+		t.Fatal(err)
+	}
+	noInbound(t, mb, 50*time.Millisecond)
+
+	pm := parsed("alice@example.org", "authenticated", "body")
+	pm.authenticated = true
+	if err := strict.dispatch(context.Background(), pm, 2); err != nil {
+		t.Fatal(err)
+	}
+	nextInbound(t, mb)
+}
+
 func TestDispatch_ReplyTo(t *testing.T) {
 	tests := []struct {
 		name, replyTo, wantChat string
@@ -469,7 +487,9 @@ func TestDispatch_SavesAttachmentsInWorkspace(t *testing.T) {
 	bc := &config.Channel{AllowFrom: config.FlexibleStringSlice{"@example.org"}}
 	c, err := NewMailChannel(
 		bc,
-		&config.MailSettings{IMAPHost: "h", SMTPHost: "h", Username: "bot@example.com"},
+		&config.MailSettings{
+			IMAPHost: "h", SMTPHost: "h", Username: "bot@example.com", AllowUnauthenticated: true,
+		},
 		mb,
 		workspace,
 	)

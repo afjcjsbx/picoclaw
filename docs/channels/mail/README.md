@@ -60,7 +60,7 @@ picoclaw gateway
 
 **4. Send a mail** from an allowed address to the mailbox. The reply arrives in the same thread. Each correspondent has one conversation (session), whatever the subject.
 
-> `allow_from` is **mandatory**. The `From` header is trivially forged, so an open mailbox would let anyone drive the agent. Use `"*"` only if you really mean it.
+> `allow_from` is **mandatory**, but the `From` header alone is trivially forged. By default the channel only accepts a sender when the receiving MTA's topmost `Authentication-Results` header records `dmarc=pass` or `dkim=pass` aligned with the `From` domain; a missing header is treated as unauthenticated and dropped. Set `allow_unauthenticated: true` only when your MTA/delivery setup is trusted and does not add that header. Mail content is untrusted input even after authentication: keep tools and exec behind the provider's normal approval/sandboxing controls.
 
 ---
 
@@ -81,6 +81,7 @@ picoclaw gateway
 | `smtp_username`, `smtp_password` | `username`, `password` | Separate SMTP credentials. `smtp_password` is a **secret** |
 | `oauth_token` | – | OAuth2 access token. When set, XOAUTH2 replaces the passwords. **Secret** |
 | `from_address` | `username` | Sender address, e.g. `Support <support@example.com>` |
+| `allow_unauthenticated` | `false` | Accept mail when the receiving MTA did not add a passing, aligned `dmarc=pass`/`dkim=pass` in the topmost `Authentication-Results` (only for a trusted local MTA or local delivery) |
 | `default_subject` | `PicoClaw` | Subject for mails that do not answer another mail |
 | `poll_interval_secs` | `60` | Polling period when the server has no IDLE |
 | `idle_timeout_secs` | `1740` | IDLE is re-issued this often (29 min, per RFC 2177). The IMAP library additionally renews it every 28 min, so the effective period is the smaller of the two |
@@ -136,7 +137,7 @@ Further guards, all applied before anything reaches the agent:
 
 - **`Reply-To` is honored only if it is allowed too**; otherwise the answer goes to `From`. A permitted sender cannot redirect replies to an arbitrary address.
 - **Automated mail is dropped**: `Auto-Submitted` other than `no`, `Precedence: bulk|list|junk`, and bounces from `mailer-daemon`/`postmaster`. Replies carry `Auto-Submitted: auto-generated` so other bots do the same. This prevents mail loops.
-- **Failed authentication is dropped**: when the receiving MTA's topmost `Authentication-Results` records `spf=fail`, `dkim=fail` or `dmarc=fail`.
+- **Sender authentication is required by default**: the topmost `Authentication-Results` must record an aligned `dmarc=pass` or `dkim=pass`; a missing header is rejected unless `allow_unauthenticated` is set. Explicit `spf=fail`, `dkim=fail` or `dmarc=fail` results are always dropped. SPF alone is not treated as aligned sender authentication.
 - **Header injection is prevented**: line breaks in subjects are flattened so a sender cannot inject headers into replies.
 
 ---

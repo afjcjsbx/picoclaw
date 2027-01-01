@@ -85,7 +85,8 @@ func TestManagerRunsTheMailChannelFromConfig(t *testing.T) {
 	}
 	waitIdle(t, srv, 1)
 
-	srv.deliver(fixture("m1@example.org", alice, "Via the manager", "Hello bot"))
+	srv.deliver(fixture("m1@example.org", alice, "Via the manager", "Hello bot",
+		"Authentication-Results: mx.example.com; dmarc=pass header.from=example.org"))
 	in := nextInbound(t, mb)
 	if in.Channel != "mail" || in.Content != "Subject: Via the manager\n\nHello bot" {
 		t.Fatalf("inbound = %q on %q", in.Content, in.Channel)

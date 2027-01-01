@@ -238,8 +238,10 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 		logger.DebugCF("mail", "Ignored automated or self-sent mail", map[string]any{"sender": pm.sender})
 		return nil
 	}
-	if pm.authFailed {
-		logger.WarnCF("mail", "Dropped mail that failed SPF/DKIM/DMARC", map[string]any{"sender": pm.sender})
+	if pm.authFailed || (!pm.authenticated && !c.cfg.AllowUnauthenticated) {
+		logger.WarnCF("mail", "Dropped mail without accepted SPF/DKIM/DMARC authentication", map[string]any{
+			"sender": pm.sender,
+		})
 		return nil
 	}
 

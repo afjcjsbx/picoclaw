@@ -38,12 +38,13 @@ func testTLS(t *testing.T) (server, client *tls.Config) {
 func newTestChannel(t *testing.T, mutate func(*config.MailSettings, *config.Channel)) (*MailChannel, *bus.MessageBus) {
 	t.Helper()
 	settings := &config.MailSettings{
-		IMAPHost:         "127.0.0.1",
-		IMAPPlaintext:    true,
-		SMTPHost:         "127.0.0.1",
-		Username:         "bot@example.com",
-		Password:         *config.NewSecureString("secret"),
-		PollIntervalSecs: 1,
+		IMAPHost:             "127.0.0.1",
+		IMAPPlaintext:        true,
+		SMTPHost:             "127.0.0.1",
+		Username:             "bot@example.com",
+		Password:             *config.NewSecureString("secret"),
+		PollIntervalSecs:     1,
+		AllowUnauthenticated: true, // test fixtures have no MTA Authentication-Results
 	}
 	bc := &config.Channel{
 		Type:      config.ChannelMail,

@@ -33,6 +33,9 @@ type parsedMail struct {
 
 	// automated is set for auto-generated mail (RFC 3834), bulk mail and bounces.
 	automated bool
+	// authenticated is set when the receiving MTA's topmost Authentication-Results
+	// records an aligned dmarc=pass or dkim=pass for the From domain.
+	authenticated bool
 	// authFailed is set when the receiving MTA recorded a failed SPF, DKIM or
 	// DMARC check in its Authentication-Results header.
 	authFailed bool
@@ -163,7 +166,9 @@ func (pm *parsedMail) fillHeaders(h *gomail.Header) {
 	pm.subject = sanitizeSubject(subject)
 
 	pm.automated = isAutomated(h.Get("Auto-Submitted"), h.Get("Precedence"), pm.sender)
-	pm.authFailed = authenticationFailed(h.Get("Authentication-Results"))
+	results := h.Get("Authentication-Results")
+	pm.authFailed = authenticationFailed(results)
+	pm.authenticated = senderAuthenticated(results, pm.sender)
 }
 
 // partFilename returns the attachment filename, preferring Content-Disposition
@@ -215,15 +220,72 @@ func isAutomated(autoSubmitted, precedence, sender string) bool {
 
 // authenticationFailed reports whether the topmost Authentication-Results
 // header (added by our own MTA) records a failed SPF, DKIM or DMARC check.
-// A missing header means nothing was checked and is not treated as a failure.
 func authenticationFailed(results string) bool {
-	for _, field := range strings.FieldsFunc(strings.ToLower(results), func(r rune) bool {
-		return r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
-	}) {
+	for _, field := range authResultFields(results) {
 		switch field {
 		case "spf=fail", "dkim=fail", "dmarc=fail":
 			return true
 		}
 	}
 	return false
+}
+
+// senderAuthenticated reports whether the topmost Authentication-Results
+// header records dmarc=pass or dkim=pass whose signing domain aligns with the
+// From address domain. A missing header means unauthenticated.
+func senderAuthenticated(results, sender string) bool {
+	fromDomain := addressDomain(sender)
+	if fromDomain == "" {
+		return false
+	}
+	for _, clause := range strings.Split(results, ";") {
+		fields := strings.Fields(strings.ToLower(clause))
+		for _, field := range fields {
+			switch field {
+			case "dmarc=pass":
+				if domain := authResultParam(fields, "header.from="); domain != "" &&
+					!domainsAligned(domain, fromDomain) {
+					continue
+				}
+				return true
+			case "dkim=pass":
+				if domain := authResultParam(fields, "header.d="); domainsAligned(domain, fromDomain) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func authResultFields(results string) []string {
+	return strings.FieldsFunc(strings.ToLower(results), func(r rune) bool {
+		return r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	})
+}
+
+func authResultParam(fields []string, prefix string) string {
+	for _, field := range fields {
+		if value, ok := strings.CutPrefix(field, prefix); ok {
+			return strings.Trim(value, "\"'<>")
+		}
+	}
+	return ""
+}
+
+func addressDomain(addr string) string {
+	_, domain, ok := strings.Cut(strings.ToLower(strings.TrimSpace(addr)), "@")
+	if !ok {
+		return ""
+	}
+	return domain
+}
+
+func domainsAligned(a, b string) bool {
+	a = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a)), ".")
+	b = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(b)), ".")
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
 }
