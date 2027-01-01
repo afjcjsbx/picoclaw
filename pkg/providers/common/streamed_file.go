@@ -191,7 +191,8 @@ func (r *base64FileReader) Close() error {
 // fileMediaPart is the chat-completions content part for a file media entry,
 // or nil when the type is unsupported or the file is unreadable.
 func fileMediaPart(mime, path string) map[string]any {
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		log.Printf("common: skipping media file: %v", err)
 		return nil
 	}
@@ -207,6 +208,11 @@ func fileMediaPart(mime, path string) map[string]any {
 		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": newStreamedFile(path, header)}}
 	case strings.HasPrefix(mime, "audio/"):
 		format, _, _ := strings.Cut(strings.TrimPrefix(mime, "audio/"), ";")
+		format = normalizeAudioFormat(format)
+		if format == "" || info.Size() == 0 {
+			log.Printf("common: skipping empty or unsupported audio file %q", path)
+			return nil
+		}
 		return map[string]any{
 			"type":        "input_audio",
 			"input_audio": map[string]any{"data": newStreamedFile(path, ""), "format": format},

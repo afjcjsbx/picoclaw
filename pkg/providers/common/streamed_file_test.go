@@ -88,15 +88,19 @@ func TestFileMediaRef_ForgedEntryIsNotTrusted(t *testing.T) {
 // File media must reach the wire exactly like the same bytes as a data URL.
 func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 	cases := []struct {
-		name, mime string
-		size       int
+		name, mime, audioFormat string
+		size                    int
+		unknownLength           bool
 	}{
-		{"a.png", "image/png", 10 << 10}, // below the data-URL streaming threshold
-		{"b.png", "image/png", 300 << 10},
-		{"c.mp4", "video/mp4", 200<<10 + 1}, // not a multiple of 3: padding
-		{"d.wav", "audio/wav", 70<<10 + 2},
-		{"e.png", "image/png", 0},
-		{"f.png", "image/png; charset=utf-8", 10 << 10}, // safe space in a MIME parameter
+		{"a.png", "image/png", "", 10 << 10, false}, // below the data-URL streaming threshold
+		{"b.png", "image/png", "", 300 << 10, false},
+		{"c.mp4", "video/mp4", "", 200<<10 + 1, false}, // not a multiple of 3: padding
+		{"d.wav", "audio/wav", "wav", 70<<10 + 2, false},
+		{"d2.mp3", "audio/mpeg", "mp3", 70<<10 + 1, false},
+		{"d3.wav", "audio/x-wav", "wav", 70<<10 + 2, false},
+		{"d4.wav", "audio/wav", "", 0, true}, // empty audio is skipped by both paths
+		{"e.png", "image/png", "", 0, false},
+		{"f.png", "image/png; charset=utf-8", "", 10 << 10, false}, // safe space in a MIME parameter
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,7 +113,13 @@ func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 			if tc.mime[:5] == "video" && !bytes.Contains(viaFile, []byte(`"video_url"`)) {
 				t.Fatal("video must be sent as a video_url part")
 			}
-			if tc.mime[:5] == "audio" {
+			if !bytes.Equal(viaFile, viaURL) {
+				t.Fatalf("file body differs from the data URL body (%d vs %d bytes)", len(viaFile), len(viaURL))
+			}
+			if tc.unknownLength && n != -1 || !tc.unknownLength && n != int64(len(viaFile)) {
+				t.Fatalf("body length = %d, want %d (unknown=%v)", n, len(viaFile), tc.unknownLength)
+			}
+			if tc.audioFormat != "" {
 				// Audio is a bare base64 field plus a format, not a data URL.
 				var v struct {
 					Messages []struct {
@@ -125,14 +135,9 @@ func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := v.Messages[0].Content[1].InputAudio
-				if got.Format != "wav" || got.Data != base64.StdEncoding.EncodeToString(content) {
+				if got.Format != tc.audioFormat || got.Data != base64.StdEncoding.EncodeToString(content) {
 					t.Fatalf("input_audio = format %q, %d chars", got.Format, len(got.Data))
 				}
-				return
-			}
-			if !bytes.Equal(viaFile, viaURL) || n != int64(len(viaFile)) {
-				t.Fatalf("file body differs from the data URL body (%d vs %d bytes), length=%d",
-					len(viaFile), len(viaURL), n)
 			}
 		})
 	}
