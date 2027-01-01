@@ -238,15 +238,78 @@ func (s *workspaceState) checkStmt(stmt *syntax.Stmt, depth int) error {
 	case *syntax.TestClause:
 		return s.checkTestExpr(cmd.X)
 	case *syntax.ForClause:
-		if iter, ok := cmd.Loop.(*syntax.WordIter); ok {
-			for _, item := range iter.Items {
+		switch loop := cmd.Loop.(type) {
+		case *syntax.WordIter:
+			for _, item := range loop.Items {
 				if err := s.checkWord(s.expandWord(item, false), false); err != nil {
 					return err
 				}
 			}
+		case *syntax.CStyleLoop:
+			for _, expr := range []syntax.ArithmExpr{loop.Init, loop.Cond, loop.Post} {
+				if err := s.checkArithmExpr(expr); err != nil {
+					return err
+				}
+			}
+		}
+	case *syntax.ArithmCmd:
+		if err := s.checkArithmExpr(cmd.X); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// checkArithmExpr applies the workspace word checks to the words of an
+// arithmetic expression. It does not recurse into command substitutions:
+// their Stmt nodes are visited by the main syntax.Walk.
+func (s *workspaceState) checkArithmExpr(expr syntax.ArithmExpr) error {
+	if expr == nil {
+		return nil
+	}
+	var violation error
+	syntax.Walk(expr, func(node syntax.Node) bool {
+		if violation != nil {
+			return false
+		}
+		switch n := node.(type) {
+		case *syntax.Stmt:
+			return false
+		case *syntax.Word:
+			violation = s.checkWord(s.expandWord(n, false), false)
+			return violation == nil
+		case *syntax.BinaryArithm:
+			if isArithAssignOperator(n.Op) && !s.policy.ProtectedOnly && isPathEnvTarget(n.X) {
+				violation = newWorkspaceError(
+					"path environment override cannot be validated under workspace restriction",
+				)
+				return false
+			}
+		}
+		return true
+	})
+	return violation
+}
+
+func isArithAssignOperator(op syntax.BinAritOperator) bool {
+	switch op {
+	case syntax.Assgn, syntax.AddAssgn, syntax.SubAssgn, syntax.MulAssgn,
+		syntax.QuoAssgn, syntax.RemAssgn, syntax.PowAssgn,
+		syntax.AndAssgn, syntax.OrAssgn, syntax.XorAssgn,
+		syntax.ShlAssgn, syntax.ShrAssgn,
+		syntax.AndBoolAssgn, syntax.OrBoolAssgn, syntax.XorBoolAssgn:
+		return true
+	}
+	return false
+}
+
+func isPathEnvTarget(expr syntax.ArithmExpr) bool {
+	target, ok := expr.(*syntax.Word)
+	if !ok || len(target.Parts) != 1 {
+		return false
+	}
+	lit, ok := target.Parts[0].(*syntax.Lit)
+	return ok && isPathEnvName(lit.Value)
 }
 
 func (s *workspaceState) checkTestExpr(expr syntax.TestExpr) error {
