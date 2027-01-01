@@ -92,6 +92,25 @@ func TestNewMailChannel_Validation(t *testing.T) {
 			func(_ *config.MailSettings, bc *config.Channel) { bc.AllowFrom = config.FlexibleStringSlice{"*"} },
 			"",
 		},
+		{
+			"plaintext IMAP to a remote host is refused",
+			func(s *config.MailSettings, _ *config.Channel) { s.IMAPPlaintext = true },
+			"allow_insecure",
+		},
+		{
+			"plaintext IMAP to a remote host with allow_insecure",
+			func(s *config.MailSettings, _ *config.Channel) {
+				s.IMAPPlaintext, s.AllowInsecure = true, true
+			},
+			"",
+		},
+		{
+			"plaintext IMAP to loopback is allowed",
+			func(s *config.MailSettings, _ *config.Channel) {
+				s.IMAPPlaintext, s.IMAPHost = true, "127.0.0.1"
+			},
+			"",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

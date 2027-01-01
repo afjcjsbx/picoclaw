@@ -71,7 +71,8 @@ picoclaw gateway
 | `imap_host` | – | IMAP server (required) |
 | `imap_port` | `993` (`143` with `imap_plaintext`) | IMAP port; implicit TLS |
 | `imap_folder` | `INBOX` | Mailbox folder to watch |
-| `imap_plaintext` | `false` | Talk IMAP without TLS (local bridges and tests only) |
+| `imap_plaintext` | `false` | Talk IMAP without TLS. Credentials are sent in cleartext, so non-loopback hosts also require `allow_insecure` |
+| `allow_insecure` | `false` | Explicitly allow cleartext IMAP credentials to a non-loopback host (local bridges and tests only; see warning below) |
 | `smtp_host` | – | SMTP server (required) |
 | `smtp_port` | `587` | `465` or `smtp_implicit_tls` use implicit TLS; otherwise STARTTLS is used whenever the server offers it |
 | `smtp_implicit_tls` | `false` | Force implicit TLS on a non-465 port |

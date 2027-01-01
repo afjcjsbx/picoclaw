@@ -1447,6 +1447,7 @@ type MailSettings struct {
 	IMAPPort           int          `json:"imap_port,omitempty"            yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_IMAP_PORT"`
 	IMAPFolder         string       `json:"imap_folder,omitempty"          yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_IMAP_FOLDER"`
 	IMAPPlaintext      bool         `json:"imap_plaintext,omitempty"       yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_IMAP_PLAINTEXT"`
+	AllowInsecure      bool         `json:"allow_insecure,omitempty"       yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_ALLOW_INSECURE"`
 	SMTPHost           string       `json:"smtp_host"                      yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_SMTP_HOST"`
 	SMTPPort           int          `json:"smtp_port,omitempty"            yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_SMTP_PORT"`
 	SMTPImplicitTLS    bool         `json:"smtp_implicit_tls,omitempty"    yaml:"-"                       env:"PICOCLAW_CHANNELS_MAIL_SMTP_IMPLICIT_TLS"`

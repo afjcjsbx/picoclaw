@@ -100,6 +100,11 @@ func NewMailChannel(
 	if cfg.SMTPHost == "" {
 		return nil, fmt.Errorf("mail smtp_host is required")
 	}
+	if cfg.IMAPPlaintext && !isLocalhost(cfg.IMAPHost) && !cfg.AllowInsecure {
+		return nil, fmt.Errorf(
+			"mail imap_plaintext sends credentials in cleartext; use TLS, a loopback host, or set allow_insecure",
+		)
+	}
 	selfAddr, err := mail.ParseAddress(fromAddress(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("mail from_address (or an address as username) is required: %w", err)

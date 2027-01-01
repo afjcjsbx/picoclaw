@@ -397,7 +397,11 @@ func (a *smtpXOAuth2) Next(fromServer []byte, more bool) ([]byte, error) {
 }
 
 func isLocalhost(name string) bool {
-	return name == "localhost" || name == "127.0.0.1" || name == "::1"
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(name, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 // readCapped reads a file, refusing anything larger than limit bytes.
