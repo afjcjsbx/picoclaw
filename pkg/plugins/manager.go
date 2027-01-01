@@ -335,9 +335,8 @@ func (p *packagePlugin) loadServer(
 			report(fmt.Errorf("panic: %v", panicValue))
 		}
 		publish(Capabilities{
-			Tools:         pluginTools,
-			Hooks:         hooks,
-			PortableHooks: p.portableHooks,
+			Tools: pluginTools,
+			Hooks: hooks,
 		})
 	}()
 	if spec.Type == "stdio" && pc.DataDir == "" {

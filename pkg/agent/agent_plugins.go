@@ -35,12 +35,11 @@ type pluginSkillRegistration struct {
 	id      string
 }
 type pluginBinding struct {
-	manager  *plugins.Manager
-	portable *portableHookRuntime
-	mu       sync.Mutex
-	tools    []pluginRegistration
-	skills   []pluginSkillRegistration
-	hooks    []string
+	manager *plugins.Manager
+	mu      sync.Mutex
+	tools   []pluginRegistration
+	skills  []pluginSkillRegistration
+	hooks   []string
 }
 
 func pluginAllowsAgent(entry config.PluginEntryConfig, id string) bool {
@@ -69,15 +68,6 @@ func pluginToolDeferred(discovery config.ToolDiscoveryConfig, override *bool) bo
 	return true
 }
 
-// portableRuntimeLocked returns the per-loop portable hook runtime, lazily
-// initializing it. The caller must hold al.plugins.mu.
-func (al *AgentLoop) portableRuntimeLocked() *portableHookRuntime {
-	if al.plugins.portable == nil {
-		al.plugins.portable = newPortableHookRuntime()
-	}
-	return al.plugins.portable
-}
-
 // startPlugins starts the plugin manager if needed. Access is serialized by
 // al.plugins.mu, which protects both the binding and the portable runtime.
 func (al *AgentLoop) startPlugins() *plugins.Manager {
@@ -86,7 +76,6 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if al.plugins.closed {
 		return nil
 	}
-	portable := al.portableRuntimeLocked()
 	if al.plugins.binding != nil {
 		return al.plugins.binding.manager
 	}
@@ -96,12 +85,17 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if !cfg.Plugins.Enabled {
 		return nil
 	}
-	binding := &pluginBinding{portable: portable}
+	portable := al.plugins.portable
+	if portable == nil {
+		portable = newPortableHookRuntime()
+		al.plugins.portable = portable
+	}
+	binding := &pluginBinding{}
 	binding.manager = plugins.NewManager(
 		cfg.Plugins,
 		cfg.WorkspacePath(),
 		func(ctx context.Context, capabilities plugins.Capabilities) []plugins.Diagnostic {
-			return al.publishPlugin(ctx, binding, registry, cfg, capabilities)
+			return al.publishPlugin(ctx, binding, portable, registry, cfg, capabilities)
 		},
 	)
 	al.plugins.binding = binding
@@ -127,6 +121,7 @@ func (al *AgentLoop) waitPlugins(ctx context.Context) {
 func (al *AgentLoop) publishPlugin(
 	ctx context.Context,
 	binding *pluginBinding,
+	portable *portableHookRuntime,
 	registry *AgentRegistry,
 	cfg *config.Config,
 	capabilities plugins.Capabilities,
@@ -143,8 +138,8 @@ func (al *AgentLoop) publishPlugin(
 	}
 	binding.mu.Lock()
 	defer binding.mu.Unlock()
-	if binding.portable != nil {
-		binding.portable.setPlugin(
+	if portable != nil && len(capabilities.PortableHooks) > 0 {
+		portable.setPlugin(
 			capabilities.ID,
 			capabilities.Entry.Agents,
 			capabilities.PortableHooks,
@@ -321,6 +316,7 @@ func (al *AgentLoop) closePlugins(final bool) {
 	if binding == nil {
 		if al.plugins.portable != nil {
 			al.plugins.portable.clearPlugins()
+			al.plugins.portable = nil
 		}
 		return
 	}
@@ -329,6 +325,7 @@ func (al *AgentLoop) closePlugins(final bool) {
 	// cannot re-register portable hooks for an unloaded binding.
 	if al.plugins.portable != nil {
 		al.plugins.portable.clearPlugins()
+		al.plugins.portable = nil
 	}
 	for _, name := range binding.hooks {
 		al.UnmountHook(name)

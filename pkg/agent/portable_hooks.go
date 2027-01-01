@@ -126,15 +126,15 @@ func (r *portableHookRuntime) handlers(event, agentID string) []plugins.Portable
 	return result
 }
 
-// portableRuntime returns the per-loop portable hook runtime, lazily creating
-// it on first use. It returns nil only when there is no AgentLoop.
+// portableRuntime returns the per-loop portable hook runtime when plugins are
+// enabled and loaded, or nil otherwise.
 func (al *AgentLoop) portableRuntime() *portableHookRuntime {
 	if al == nil {
 		return nil
 	}
 	al.plugins.mu.Lock()
 	defer al.plugins.mu.Unlock()
-	return al.portableRuntimeLocked()
+	return al.plugins.portable
 }
 
 func portableHookTimeout(cfg *config.Config) time.Duration {
