@@ -76,6 +76,10 @@ func (p *GeminiProvider) GetDefaultModel() string {
 	return geminiDefaultModel
 }
 
+// AcceptsFileMedia reports whether file media refs are streamed into the
+// request's inlineData fields.
+func (p *GeminiProvider) AcceptsFileMedia() bool { return p != nil }
+
 func (p *GeminiProvider) SupportsThinking() bool {
 	return true
 }
@@ -496,6 +500,23 @@ func buildGeminiToolCall(part geminiPart) ToolCall {
 func buildInlineMediaParts(media []string) []geminiPart {
 	parts := make([]geminiPart, 0, len(media))
 	for _, mediaURL := range media {
+		if ref, ok := common.ParseFileMediaRef(mediaURL); ok {
+			mimeType := inlineMediaMIME(ref.MIME)
+			if mimeType == "" {
+				continue
+			}
+			data := common.FileMediaData(ref)
+			if data == nil {
+				continue
+			}
+			parts = append(parts, geminiPart{
+				InlineData: &geminiInlineData{
+					MIMEType: mimeType,
+					Data:     data,
+				},
+			})
+			continue
+		}
 		mimeType, data, ok := parseBase64DataURL(mediaURL)
 		if !ok || (!strings.HasPrefix(mimeType, "image/") && !strings.HasPrefix(mimeType, "audio/")) {
 			continue
@@ -508,6 +529,17 @@ func buildInlineMediaParts(media []string) []geminiPart {
 		})
 	}
 	return parts
+}
+
+// inlineMediaMIME returns the MIME type for an inlineData media part when it is
+// an image or audio clip Gemini accepts inline, or "" otherwise.
+func inlineMediaMIME(mime string) string {
+	mimeType, _, _ := strings.Cut(mime, ";")
+	mimeType = strings.TrimSpace(mimeType)
+	if !strings.HasPrefix(mimeType, "image/") && !strings.HasPrefix(mimeType, "audio/") {
+		return ""
+	}
+	return mimeType
 }
 
 func buildGeminiFunctionResponse(
@@ -534,6 +566,22 @@ func buildGeminiFunctionResponse(
 func buildFunctionResponseMediaParts(media []string) []geminiFunctionResponsePart {
 	parts := make([]geminiFunctionResponsePart, 0, len(media))
 	for i, mediaURL := range media {
+		if ref, ok := common.ParseFileMediaRef(mediaURL); ok {
+			data := common.FileMediaData(ref)
+			if data == nil {
+				continue
+			}
+			mimeType, _, _ := strings.Cut(ref.MIME, ";")
+			mimeType = strings.TrimSpace(mimeType)
+			parts = append(parts, geminiFunctionResponsePart{
+				InlineData: &geminiInlineData{
+					MIMEType:    mimeType,
+					Data:        data,
+					DisplayName: defaultFunctionResponseDisplayName(mimeType, i+1),
+				},
+			})
+			continue
+		}
 		mimeType, data, ok := parseBase64DataURL(mediaURL)
 		if !ok {
 			continue

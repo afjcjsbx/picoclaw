@@ -307,6 +307,17 @@ func fileMediaPart(ref FileMediaRef) map[string]any {
 	return mediaWirePart(kind, format, newStreamedFileSized(ref.Path, header, info.Size()))
 }
 
+// FileMediaData returns a streamed bare-base64 blob for ref, or nil when the
+// file is missing or unreadable. Providers whose wire format carries base64
+// directly (for example Gemini inlineData) use it to stream file media too.
+func FileMediaData(ref FileMediaRef) *StreamedFile {
+	info, ok := readableMediaFile(ref.Path)
+	if !ok {
+		return nil
+	}
+	return newStreamedFileSized(ref.Path, "", info.Size())
+}
+
 // MaterializeFileMedia replaces every file media entry with the equivalent data
 // URL, reading the file in full: what providers without FileMediaCapable need.
 // Entries whose file cannot be read are dropped. Messages are copied, never

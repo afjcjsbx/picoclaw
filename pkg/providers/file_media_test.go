@@ -62,7 +62,7 @@ func TestFactoryProvidersReportFileMediaCapability(t *testing.T) {
 		{"anthropic native messages", config.ModelConfig{
 			Model: "anthropic-messages/claude-sonnet-4", APIBase: "https://api.anthropic.com/v1",
 		}, false},
-		{"gemini native", config.ModelConfig{Model: "gemini/gemini-2.5-pro"}, false},
+		{"gemini native", config.ModelConfig{Model: "gemini/gemini-2.5-pro"}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
