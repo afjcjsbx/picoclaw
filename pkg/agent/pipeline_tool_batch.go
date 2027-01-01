@@ -347,16 +347,18 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	}
 
 	portableAllow := false
-	if decision, reason := al.portablePreToolUse(
+	decision, reason := al.portablePreToolUse(
 		b.turnCtx, ts, pc.tc.ID, pc.name, pc.args,
-	); decision == "deny" {
+	)
+	if decision == "deny" {
 		b.deny(
 			pc,
 			hookDeniedToolContent("Tool execution denied by hook", reason),
 			hookDeniedHint,
 		)
 		return pc, toolStepContinue
-	} else if decision == "allow" {
+	}
+	if decision == "allow" {
 		portableAllow = true
 	}
 
