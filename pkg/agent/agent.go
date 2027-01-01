@@ -27,6 +27,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/state"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
@@ -331,6 +332,27 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				}
 
 				content := al.secureInboundContent(msg)
+
+				// A steered follow-up is still a newly submitted external user
+				// request, so run UserPromptSubmit before admitting it.
+				denyReason, contexts := al.portableUserPromptSubmit(
+					ctx,
+					agentID,
+					sessionKey,
+					al.agentWorkspace(agentID),
+					content,
+				)
+				if denyReason != "" {
+					al.publishActiveTurnCommandReply(ctx, msg, sessionKey, denyReason)
+					continue
+				}
+				for _, hookContext := range contexts {
+					content += "\n\n" + wrapHookContext(
+						al.GetConfig(),
+						hookContext,
+						security.SourcePluginHook,
+					)
+				}
 
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{

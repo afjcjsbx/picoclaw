@@ -120,7 +120,7 @@ func (al *AgentLoop) ProcessHeartbeat(
 			SenderID: "heartbeat",
 		}
 	}
-	return al.runAgentLoop(ctx, agent, processOptions{
+	opts := processOptions{
 		Dispatch:             dispatch,
 		DefaultResponse:      "",
 		EnableSummary:        false,
@@ -128,7 +128,21 @@ func (al *AgentLoop) ProcessHeartbeat(
 		SuppressToolFeedback: true,
 		NoHistory:            true, // Don't load session history for heartbeat
 		TokenBudgetExempt:    true, // Heartbeats have no user sender to charge
-	})
+	}
+	// Heartbeats are newly submitted external programmatic requests, so the
+	// portable UserPromptSubmit hook applies before the agent processes them.
+	denyReason, contexts := al.portableUserPromptSubmit(
+		ctx,
+		agent.ID,
+		dispatch.SessionKey,
+		agent.Workspace,
+		dispatch.UserMessage,
+	)
+	if denyReason != "" {
+		return denyReason, nil
+	}
+	opts.HookContext = append(opts.HookContext, contexts...)
+	return al.runAgentLoop(ctx, agent, opts)
 }
 
 func (al *AgentLoop) prepareInboundMessageForAgent(

@@ -486,6 +486,53 @@ func TestPortableHooksStopAtToolDeliveryBoundary(t *testing.T) {
 	}
 }
 
+func TestPortableHooksUserPromptSubmitHeartbeat(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "hooks.log")
+	writePortableHookPlugin(t, root, portableHookBehavior{
+		LogPath:            logPath,
+		PromptContext:      "HEARTBEAT_CONTEXT",
+		DenyPromptContains: "blocked",
+		DenyReason:         "heartbeat blocked",
+	}, []string{plugins.HookEventUserPromptSubmit})
+	provider := &portableHookProvider{}
+	al, _, cleanup := newPortableHookTestLoop(t, provider, root)
+	defer cleanup()
+	al.RegisterTool(&portableRecordingTool{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+
+	response, err := al.ProcessHeartbeat(ctx, "blocked tick", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response != "heartbeat blocked" || provider.calls != 0 {
+		t.Fatalf("response = %q provider calls = %d", response, provider.calls)
+	}
+
+	if _, err := al.ProcessHeartbeat(ctx, "allowed tick", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls == 0 {
+		t.Fatal("allowed heartbeat was not processed")
+	}
+	foundContext := false
+	for _, message := range provider.messages[0] {
+		if strings.Contains(message.Content, "HEARTBEAT_CONTEXT") {
+			foundContext = true
+		}
+	}
+	if !foundContext {
+		t.Fatalf("heartbeat request missing hook context: %+v", provider.messages[0])
+	}
+	entries := readPortableHookLog(t, logPath)
+	if got := countPortableEvents(entries, plugins.HookEventUserPromptSubmit); got != 2 {
+		t.Fatalf("UserPromptSubmit events = %d, want 2", got)
+	}
+}
+
 func TestPortableHooksUserPromptAndToolDeny(t *testing.T) {
 	root := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "hooks.log")
