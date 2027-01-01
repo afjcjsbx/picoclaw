@@ -26,7 +26,8 @@ type parsedMail struct {
 	messageID  string // without angle brackets, empty when the header is missing
 	sender     string // lowercased address from From
 	senderName string
-	replyTo    string // lowercased address from Reply-To, empty when absent
+	replyTo    string   // lowercased address from Reply-To, empty when absent
+	recipients []string // lowercased addresses from To, Cc and delivery headers
 	references []string
 	subject    string
 	body       string
@@ -144,6 +145,19 @@ func (pm *parsedMail) takeTextAttachment() string {
 	return ""
 }
 
+func (pm *parsedMail) addressedTo(addr string) bool {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	if addr == "" {
+		return false
+	}
+	for _, r := range pm.recipients {
+		if r == addr {
+			return true
+		}
+	}
+	return false
+}
+
 func (pm *parsedMail) fillHeaders(h *gomail.Header) {
 	if from, _ := h.AddressList("From"); len(from) > 0 {
 		pm.sender = strings.ToLower(strings.TrimSpace(from[0].Address))
@@ -153,6 +167,16 @@ func (pm *parsedMail) fillHeaders(h *gomail.Header) {
 		pm.replyTo = strings.ToLower(strings.TrimSpace(rt[0].Address))
 	}
 	pm.messageID, _ = h.MessageID()
+
+	for _, key := range []string{"To", "Cc", "Delivered-To", "X-Original-To", "Resent-To", "Resent-Cc"} {
+		if list, _ := h.AddressList(key); len(list) > 0 {
+			for _, addr := range list {
+				if a := strings.ToLower(strings.TrimSpace(addr.Address)); a != "" {
+					pm.recipients = append(pm.recipients, a)
+				}
+			}
+		}
+	}
 
 	// RFC 5322 3.6.4: a reply's chain is the parent's References, falling back
 	// to a single-id In-Reply-To.

@@ -85,7 +85,7 @@ picoclaw gateway
 | `default_subject` | `PicoClaw` | Subject for mails that do not answer another mail |
 | `poll_interval_secs` | `60` | Polling period when the server has no IDLE |
 | `idle_timeout_secs` | `1740` | IDLE is re-issued this often (29 min, per RFC 2177). The IMAP library additionally renews it every 28 min, so the effective period is the smaller of the two |
-| `observer_mode` | `false` | See below |
+| `observer_mode` | `false` | Read-only shared-mailbox mode; only dispatches mail addressed to the bot (To/Cc/Delivered-To/X-Original-To), see below |
 | `plain_text_only` | `false` | Send `text/plain` only, no HTML part |
 | `max_attachment_bytes` | `10485760` | Cap, in total, for attachments in either direction |
 
@@ -108,6 +108,8 @@ picoclaw gateway
 | At start | Reads every **unseen** mail | Ignores the whole backlog, starts at `UIDNEXT` |
 | Fetch | `BODY[]`, which sets `\Seen` | `BODY.PEEK[]`; the mailbox is selected read-only and no flag is ever written |
 | Use it when | The mailbox belongs to the bot | A person also reads the mailbox |
+
+In `observer_mode` the channel only dispatches mail addressed to the bot address (`from_address`, or the address in `username`): `To`, `Cc`, `Delivered-To`, `X-Original-To`, `Resent-To` and `Resent-Cc` are checked. Mail intended for other people in a shared mailbox is ignored. If the mailbox delivers to an alias that is not the configured bot address, make `from_address` that alias or use a dedicated folder.
 
 ### What the agent sees
 

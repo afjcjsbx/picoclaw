@@ -390,6 +390,25 @@ func TestDispatch_RequiresSenderAuthentication(t *testing.T) {
 	nextInbound(t, mb)
 }
 
+func TestDispatch_ObserverModeRequiresBotRecipient(t *testing.T) {
+	c, mb := newTestChannel(t, func(s *config.MailSettings, _ *config.Channel) {
+		s.ObserverMode = true
+	})
+	pm := parsed("alice@example.org", "for a human", "body")
+	pm.recipients = []string{"human@example.org"}
+	if err := c.dispatch(context.Background(), pm, 1); err != nil {
+		t.Fatal(err)
+	}
+	noInbound(t, mb, 50*time.Millisecond)
+
+	pm2 := parsed("alice@example.org", "for the bot", "body")
+	pm2.recipients = []string{"bot@example.com"}
+	if err := c.dispatch(context.Background(), pm2, 2); err != nil {
+		t.Fatal(err)
+	}
+	nextInbound(t, mb)
+}
+
 func TestDispatch_ReplyTo(t *testing.T) {
 	tests := []struct {
 		name, replyTo, wantChat string

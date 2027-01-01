@@ -244,6 +244,12 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 		})
 		return nil
 	}
+	if c.cfg.ObserverMode && !pm.addressedTo(c.selfAddress) {
+		logger.DebugCF("mail", "Ignored observer-mode mail not addressed to the bot", map[string]any{
+			"sender": pm.sender,
+		})
+		return nil
+	}
 
 	id := pm.messageID
 	if id == "" {

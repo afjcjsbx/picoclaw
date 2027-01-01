@@ -69,6 +69,27 @@ body
 	}
 }
 
+func TestParseMail_Recipients(t *testing.T) {
+	pm := mustParse(t, `
+From: a@example.com
+To: Alice <Alice@Example.org>, bot@example.com
+Cc: Carol <carol@example.org>
+Delivered-To: bot@example.com
+Subject: s
+
+body
+`, 1<<20)
+	if !pm.addressedTo("BOT@example.com") {
+		t.Error("bot address not found in To")
+	}
+	if !pm.addressedTo("carol@example.org") {
+		t.Error("Cc recipient not found")
+	}
+	if pm.addressedTo("other@example.org") {
+		t.Error("unrelated address reported as recipient")
+	}
+}
+
 func TestParseMail_References(t *testing.T) {
 	tests := []struct {
 		name    string
