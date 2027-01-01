@@ -32,15 +32,16 @@ func (t *ExecTool) PortableToolProfileResult(
 	result *toolshared.ToolResult,
 ) (toolshared.ToolProfileResult, bool) {
 	input, ok := t.PortableToolProfile(args)
-	if !ok || result == nil || result.ShellProfile == nil {
+	if !ok || result == nil || result.PortableProfile == nil || result.PortableProfile.Shell == nil {
 		return toolshared.ToolProfileResult{}, false
 	}
+	shell := result.PortableProfile.Shell
 	return toolshared.ToolProfileResult{
 		Name:  input.Name,
 		Input: input.Input,
 		Result: map[string]any{
-			"output":    result.ShellProfile.Output,
-			"exit_code": result.ShellProfile.ExitCode,
+			"output":    shell.Output,
+			"exit_code": shell.ExitCode,
 		},
 	}, true
 }

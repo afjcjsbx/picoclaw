@@ -36,11 +36,11 @@ func (t *WebSearchTool) PortableToolProfileResult(
 	if result.IsError {
 		projected["error"] = result.ContentForLLM()
 	} else {
-		if result.WebSearchProfile == nil {
+		if result.PortableProfile == nil || result.PortableProfile.WebSearch == nil {
 			return toolshared.ToolProfileResult{}, false
 		}
 		items := []any{}
-		for _, item := range result.WebSearchProfile.Items {
+		for _, item := range result.PortableProfile.WebSearch.Items {
 			if strings.TrimSpace(item.URL) == "" {
 				continue
 			}
@@ -85,10 +85,11 @@ func (t *WebFetchTool) PortableToolProfileResult(
 	result *toolshared.ToolResult,
 ) (toolshared.ToolProfileResult, bool) {
 	input, ok := t.PortableToolProfile(args)
-	if !ok || result == nil || result.WebFetchProfile == nil {
+	if !ok || result == nil || result.PortableProfile == nil || result.PortableProfile.WebFetch == nil {
 		return toolshared.ToolProfileResult{}, false
 	}
-	status := result.WebFetchProfile.StatusCode
+	webFetch := result.PortableProfile.WebFetch
+	status := webFetch.StatusCode
 	if status < 100 || status > 599 {
 		return toolshared.ToolProfileResult{}, false
 	}
@@ -98,7 +99,7 @@ func (t *WebFetchTool) PortableToolProfileResult(
 		Result: map[string]any{
 			"status_code": status,
 			"content": []any{
-				map[string]any{"type": "text", "text": result.WebFetchProfile.Content},
+				map[string]any{"type": "text", "text": webFetch.Content},
 			},
 		},
 	}, true

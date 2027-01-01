@@ -122,30 +122,9 @@ type ToolResult struct {
 	// wrapped.
 	UntrustedSource security.ExternalContentSource `json:"-"`
 
-	// MCPResultPresent reports that this result came from a completed MCP
-	// CallToolResult (including a server isError result) rather than an MCP
-	// protocol or transport failure. It gates the portable mcp tool profile.
-	MCPResultPresent bool `json:"-"`
-	// MCPCallToolResult is the completed MCP CallToolResult object returned to
-	// the agent, preserving its content types, structuredContent and isError.
-	MCPCallToolResult map[string]any `json:"-"`
-
-	// ShellProfile carries the structured captured output and exit code of a
-	// completed foreground shell run. Nil when the exit code is unavailable or
-	// the call is not a shell profile result.
-	ShellProfile *ShellProfileResult `json:"-"`
-
-	// WebSearchProfile carries the structured sources returned by a web search
-	// tool. Nil when the result was not produced by a web.search match.
-	WebSearchProfile *WebSearchProfileResult `json:"-"`
-
-	// WebFetchProfile carries the HTTP status and returned content of a web
-	// fetch. Nil when the HTTP response status is unavailable.
-	WebFetchProfile *WebFetchProfileResult `json:"-"`
-
-	// FileReadProfile carries the raw returned bytes and media type when a
-	// read_file call returned binary content.
-	FileReadProfile *FileReadProfileResult `json:"-"`
+	// PortableProfile carries optional structured data for Agent Plugins
+	// portable PostToolUse profiles. Nil when no handler needed it.
+	PortableProfile *PortableProfile `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

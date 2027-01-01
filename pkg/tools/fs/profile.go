@@ -95,10 +95,14 @@ func (t *ReadFileTool) PortableToolProfileResult(
 		return toolshared.ToolProfileResult{}, false
 	}
 	projected := map[string]any{}
+	var fileRead *toolshared.FileReadProfileResult
+	if result.PortableProfile != nil {
+		fileRead = result.PortableProfile.FileRead
+	}
 	if result.IsError {
 		projected["error"] = result.ContentForLLM()
-	} else if result.FileReadProfile != nil && len(result.FileReadProfile.BinaryData) > 0 {
-		mediaType := result.FileReadProfile.MediaType
+	} else if fileRead != nil && len(fileRead.BinaryData) > 0 {
+		mediaType := fileRead.MediaType
 		if mediaType == "" {
 			mediaType = "application/octet-stream"
 		}
@@ -106,7 +110,7 @@ func (t *ReadFileTool) PortableToolProfileResult(
 			map[string]any{
 				"type":       "binary",
 				"media_type": mediaType,
-				"data":       base64.StdEncoding.EncodeToString(result.FileReadProfile.BinaryData),
+				"data":       base64.StdEncoding.EncodeToString(fileRead.BinaryData),
 			},
 		}
 	} else {

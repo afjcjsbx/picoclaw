@@ -146,12 +146,8 @@ type SearchProvider interface {
 	Search(ctx context.Context, query string, count int, rangeCode string) (SearchOutput, error)
 }
 
-type SearchResultItem struct {
-	Title     string
-	URL       string
-	Snippet   string
-	Published string
-}
+// SearchResultItem is one source entry returned by a search provider.
+type SearchResultItem = toolshared.WebSearchProfileItem
 
 func noSearchResults(query string) SearchOutput {
 	return SearchOutput{Text: fmt.Sprintf("No results for: %s", query)}
@@ -167,7 +163,7 @@ func buildSearchOutput(header string, intro []string, items []SearchResultItem) 
 			lines = append(lines, trimmed)
 		}
 	}
-	normalized := make([]SearchResultItem, 0, len(items))
+	normalized := items[:0]
 	for _, item := range items {
 		if strings.TrimSpace(item.URL) == "" {
 			continue
@@ -1677,21 +1673,18 @@ type WebSearchTool struct {
 	shuffleProviders func([]webSearchProvider)
 }
 
-func (t *WebSearchTool) searchResult(result SearchOutput) *toolshared.ToolResult {
-	items := make([]toolshared.WebSearchProfileItem, 0, len(result.Items))
-	for _, item := range result.Items {
-		items = append(items, toolshared.WebSearchProfileItem{
-			URL:     item.URL,
-			Title:   item.Title,
-			Snippet: item.Snippet,
-		})
+func (t *WebSearchTool) searchResult(ctx context.Context, result SearchOutput) *toolshared.ToolResult {
+	toolResult := &toolshared.ToolResult{
+		ForLLM:          result.Text,
+		ForUser:         result.Text,
+		UntrustedSource: security.SourceWebSearch,
 	}
-	return &toolshared.ToolResult{
-		ForLLM:           result.Text,
-		ForUser:          result.Text,
-		UntrustedSource:  security.SourceWebSearch,
-		WebSearchProfile: &toolshared.WebSearchProfileResult{Items: items},
+	if toolshared.PortableProfileCaptureEnabled(ctx) {
+		toolResult.PortableProfile = &toolshared.PortableProfile{
+			WebSearch: &toolshared.WebSearchProfileResult{Items: result.Items},
+		}
 	}
+	return toolResult
 }
 
 type WebSearchToolOptions struct {
@@ -2253,7 +2246,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 		if searchErr != nil {
 			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", searchErr))
 		}
-		return t.searchResult(result)
+		return t.searchResult(ctx, result)
 	}
 
 	if t.providerOrder != nil {
@@ -2283,10 +2276,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 				hadEmpty = true
 				continue
 			}
-			return t.searchResult(result)
+			return t.searchResult(ctx, result)
 		}
 		if hadEmpty {
-			return t.searchResult(lastResult)
+			return t.searchResult(ctx, lastResult)
 		}
 		if lastErr != nil {
 			return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", lastErr))
@@ -2316,7 +2309,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("search failed: %v", err))
 	}
-	return t.searchResult(result)
+	return t.searchResult(ctx, result)
 }
 
 type WebFetchTool struct {
@@ -2457,6 +2450,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		}
 		maxChars = int(mc)
 	}
+	captureProfile := toolshared.PortableProfileCaptureEnabled(ctx)
 
 	doFetch := func(ua string) (*http.Response, []byte, error) {
 		req, reqErr := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
@@ -2491,7 +2485,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResult(urlStr, resp, body)
+		return paymentRequiredResult(urlStr, resp, body, captureProfile)
 	}
 
 	if err != nil {
@@ -2503,9 +2497,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 					t.fetchLimitBytes,
 				),
 				resp,
+				captureProfile,
 			)
 		}
-		return webFetchErrorWithStatus(err.Error(), resp)
+		return webFetchErrorWithStatus(err.Error(), resp, captureProfile)
 	}
 
 	// Cloudflare (and similar WAFs) signal bot challenges with 403 + cf-mitigated: challenge.
@@ -2533,16 +2528,17 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 				return webFetchErrorWithStatus(
 					fmt.Sprintf("failed to read response: size exceeded %d bytes limit", t.fetchLimitBytes),
 					resp2,
+					captureProfile,
 				)
 			}
-			return webFetchErrorWithStatus(err2.Error(), resp2)
+			return webFetchErrorWithStatus(err2.Error(), resp2, captureProfile)
 		}
 	}
 
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResult(urlStr, resp, body)
+		return paymentRequiredResult(urlStr, resp, body, captureProfile)
 	}
 
 	bodyStr := string(body)
@@ -2620,7 +2616,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		}
 
 		if strings.TrimSpace(text) == "" {
-			return webFetchErrorWithStatus(noReadableContentMessage, resp)
+			return webFetchErrorWithStatus(noReadableContentMessage, resp, captureProfile)
 		}
 
 	default:
@@ -2654,10 +2650,14 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
 		UntrustedSource:  security.SourceWebFetch,
-		WebFetchProfile: &toolshared.WebFetchProfileResult{
-			StatusCode: resp.StatusCode,
-			Content:    text,
-		},
+	}
+	if captureProfile {
+		toolResult.PortableProfile = &toolshared.PortableProfile{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Content:    text,
+			},
+		}
 	}
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays
@@ -2700,12 +2700,14 @@ func hasHTMLPrefixFold(body, prefix string) bool {
 
 // webFetchErrorWithStatus builds a web.fetch diagnostic result that keeps the
 // available HTTP status so the portable web.fetch profile is still emitted.
-func webFetchErrorWithStatus(message string, resp *http.Response) *toolshared.ToolResult {
+func webFetchErrorWithStatus(message string, resp *http.Response, captureProfile bool) *toolshared.ToolResult {
 	res := toolshared.ErrorResult(message)
-	if resp != nil && resp.StatusCode >= 100 && resp.StatusCode <= 599 {
-		res.WebFetchProfile = &toolshared.WebFetchProfileResult{
-			StatusCode: resp.StatusCode,
-			Content:    message,
+	if captureProfile && resp != nil && resp.StatusCode >= 100 && resp.StatusCode <= 599 {
+		res.PortableProfile = &toolshared.PortableProfile{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Content:    message,
+			},
 		}
 	}
 	return res

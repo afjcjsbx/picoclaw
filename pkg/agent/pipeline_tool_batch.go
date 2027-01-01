@@ -433,6 +433,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}, toolOutputStreamInterval)
 		pc.execCtx = toolshared.WithToolOutputStreamer(pc.execCtx, pc.outputRelay.attach)
 	}
+	if al.portableCapturesToolProfiles(ts.agentID) {
+		pc.execCtx = toolshared.WithPortableProfileCapture(pc.execCtx)
+	}
 	if b.al.steering != nil {
 		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
 			return b.al.steering.readyScope(ts.sessionKey)

@@ -793,14 +793,16 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
 	result := newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
-	if isBinaryReadFileData(data) {
+	if toolshared.PortableProfileCaptureEnabled(ctx) && isBinaryReadFileData(data) {
 		mediaType := http.DetectContentType(data)
 		if mediaType == "" {
 			mediaType = "application/octet-stream"
 		}
-		result.FileReadProfile = &toolshared.FileReadProfileResult{
-			BinaryData: append([]byte(nil), data...),
-			MediaType:  mediaType,
+		result.PortableProfile = &toolshared.PortableProfile{
+			FileRead: &toolshared.FileReadProfileResult{
+				BinaryData: data,
+				MediaType:  mediaType,
+			},
 		}
 	}
 	return result

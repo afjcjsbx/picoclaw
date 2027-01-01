@@ -52,7 +52,7 @@ func TestReadFilePortableBinaryProfile(t *testing.T) {
 	}
 	tool := NewReadFileAutoTool(root, true, 1024, 10, 100)
 	args := map[string]any{"path": "blob.bin", "offset": 0, "length": 12}
-	result := tool.Execute(context.Background(), args)
+	result := tool.Execute(toolshared.WithPortableProfileCapture(context.Background()), args)
 	if result.IsError {
 		t.Fatalf("read failed: %s", result.ForLLM)
 	}

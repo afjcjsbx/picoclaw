@@ -31,12 +31,13 @@ func (t *MCPTool) PortableToolProfileResult(
 	result *toolshared.ToolResult,
 ) (toolshared.ToolProfileResult, bool) {
 	input, ok := t.PortableToolProfile(args)
-	if !ok || result == nil || !result.MCPResultPresent || result.MCPCallToolResult == nil {
+	if !ok || result == nil || result.PortableProfile == nil ||
+		!result.PortableProfile.MCPResultPresent || result.PortableProfile.MCPCallToolResult == nil {
 		return toolshared.ToolProfileResult{}, false
 	}
 	return toolshared.ToolProfileResult{
 		Name:   input.Name,
 		Input:  input.Input,
-		Result: result.MCPCallToolResult,
+		Result: result.PortableProfile.MCPCallToolResult,
 	}, true
 }

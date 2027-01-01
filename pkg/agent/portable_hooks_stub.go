@@ -18,6 +18,7 @@ func (al *AgentLoop) portableUserPromptSubmit(
 
 func (al *AgentLoop) preparePortableTurnContext(context.Context, *turnState, *turnExecution) {}
 func (al *AgentLoop) portableHasSessionStart(string) bool                                    { return false }
+func (al *AgentLoop) portableCapturesToolProfiles(string) bool                               { return false }
 
 func (al *AgentLoop) portablePreToolUse(
 	context.Context, *turnState, any, string, string, map[string]any,

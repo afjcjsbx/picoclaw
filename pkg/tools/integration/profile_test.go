@@ -26,10 +26,12 @@ func TestWebSearchPortableProfile(t *testing.T) {
 			ForLLM: "Results for: portable hooks\n" +
 				"1. First result\n   https://example.org/a\n   first snippet\n" +
 				"2. Second result\n   https://example.org/b\n",
-			WebSearchProfile: &toolshared.WebSearchProfileResult{
-				Items: []toolshared.WebSearchProfileItem{
-					{URL: "https://example.org/a", Title: "First result", Snippet: "first snippet"},
-					{URL: "https://example.org/b", Title: "Second result"},
+			PortableProfile: &toolshared.PortableProfile{
+				WebSearch: &toolshared.WebSearchProfileResult{
+					Items: []toolshared.WebSearchProfileItem{
+						{URL: "https://example.org/a", Title: "First result", Snippet: "first snippet"},
+						{URL: "https://example.org/b", Title: "Second result"},
+					},
 				},
 			},
 		},
@@ -53,8 +55,10 @@ func TestWebSearchPortableProfile(t *testing.T) {
 	empty, ok := tool.PortableToolProfileResult(
 		map[string]any{"query": "nothing"},
 		&toolshared.ToolResult{
-			ForLLM:           "No results for: nothing",
-			WebSearchProfile: &toolshared.WebSearchProfileResult{},
+			ForLLM: "No results for: nothing",
+			PortableProfile: &toolshared.PortableProfile{
+				WebSearch: &toolshared.WebSearchProfileResult{},
+			},
 		},
 	)
 	if !ok {
@@ -87,7 +91,10 @@ func TestWebSearchProfileIncludesEveryStructuredSource(t *testing.T) {
 		}), nil
 	})
 	tool := &WebSearchTool{provider: provider, maxResults: 5}
-	result := tool.Execute(context.Background(), map[string]any{"query": "q"})
+	result := tool.Execute(
+		toolshared.WithPortableProfileCapture(context.Background()),
+		map[string]any{"query": "q"},
+	)
 	if result.IsError {
 		t.Fatalf("Execute error: %s", result.ForLLM)
 	}
@@ -133,7 +140,10 @@ func TestPerplexitySearchIncludesCitationSources(t *testing.T) {
 		t.Fatalf("items = %+v", output.Items)
 	}
 	tool := &WebSearchTool{provider: provider, maxResults: 5}
-	result := tool.Execute(context.Background(), map[string]any{"query": "q"})
+	result := tool.Execute(
+		toolshared.WithPortableProfileCapture(context.Background()),
+		map[string]any{"query": "q"},
+	)
 	profile, ok := tool.PortableToolProfileResult(map[string]any{"query": "q"}, result)
 	if !ok {
 		t.Fatal("missing web.search profile")
@@ -164,15 +174,16 @@ func TestWebFetchProfileIncludesAvailableStatusOnDiagnostics(t *testing.T) {
 		t.Fatalf("NewWebFetchTool: %v", err)
 	}
 
+	captureCtx := toolshared.WithPortableProfileCapture(context.Background())
 	paymentURL := server.URL + "/payment"
-	payment := tool.Execute(context.Background(), map[string]any{"url": paymentURL})
+	payment := tool.Execute(captureCtx, map[string]any{"url": paymentURL})
 	paymentProfile, ok := tool.PortableToolProfileResult(map[string]any{"url": paymentURL}, payment)
 	if !ok || paymentProfile.Result["status_code"] != http.StatusPaymentRequired {
 		t.Fatalf("payment profile = %+v ok=%v", paymentProfile, ok)
 	}
 
 	emptyURL := server.URL + "/empty"
-	empty := tool.Execute(context.Background(), map[string]any{"url": emptyURL})
+	empty := tool.Execute(captureCtx, map[string]any{"url": emptyURL})
 	if !empty.IsError {
 		t.Fatalf("empty page should be an error result: %+v", empty)
 	}
@@ -200,9 +211,11 @@ func TestWebFetchPortableProfile(t *testing.T) {
 		map[string]any{"url": "https://example.org/docs"},
 		&toolshared.ToolResult{
 			ForLLM: "URL: https://example.org/docs\nStatus: 404\nExtractor: text\nTruncated: false\nLength: 6\n\nnot found",
-			WebFetchProfile: &toolshared.WebFetchProfileResult{
-				StatusCode: 404,
-				Content:    "not found",
+			PortableProfile: &toolshared.PortableProfile{
+				WebFetch: &toolshared.WebFetchProfileResult{
+					StatusCode: 404,
+					Content:    "not found",
+				},
 			},
 		},
 	)

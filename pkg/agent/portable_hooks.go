@@ -162,6 +162,10 @@ func (al *AgentLoop) portableHasSessionStart(agentID string) bool {
 	return al.portableHasHandlers(plugins.HookEventSessionStart, agentID)
 }
 
+func (al *AgentLoop) portableCapturesToolProfiles(agentID string) bool {
+	return al.portableHasHandlers(plugins.HookEventPostToolUse, agentID)
+}
+
 // portableRuntime returns the per-loop portable hook runtime when plugins are
 // enabled and loaded, or nil otherwise.
 func (al *AgentLoop) portableRuntime() *portableHookRuntime {

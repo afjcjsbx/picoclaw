@@ -1,5 +1,7 @@
 package toolshared
 
+import "context"
+
 // Portable tool profile names defined by Agent Plugins 1.1.0 §7.3.6.
 const (
 	ProfileMCP        = "mcp"
@@ -9,6 +11,27 @@ const (
 	ProfileWebFetch   = "web.fetch"
 	ProfileWebSearch  = "web.search"
 )
+
+type portableProfileCaptureKey struct{}
+
+// WithPortableProfileCapture marks a tool execution context whose result needs
+// structured data for portable PostToolUse profiles.
+func WithPortableProfileCapture(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, portableProfileCaptureKey{}, true)
+}
+
+// PortableProfileCaptureEnabled reports whether the tool should retain
+// structured profile data for this execution.
+func PortableProfileCaptureEnabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	enabled, _ := ctx.Value(portableProfileCaptureKey{}).(bool)
+	return enabled
+}
 
 // ToolProfile is the portable PreToolUse view of a pending tool call.
 type ToolProfile struct {
@@ -32,9 +55,22 @@ type ShellProfileResult struct {
 
 // WebSearchProfileItem is one source entry returned by a web search tool.
 type WebSearchProfileItem struct {
-	URL     string
-	Title   string
-	Snippet string
+	URL       string
+	Title     string
+	Snippet   string
+	Published string
+}
+
+// PortableProfile carries the optional structured data captured by a tool
+// result for portable PostToolUse profiles. It stays nil when no PostToolUse
+// handler needs it.
+type PortableProfile struct {
+	MCPResultPresent  bool
+	MCPCallToolResult map[string]any
+	Shell             *ShellProfileResult
+	WebSearch         *WebSearchProfileResult
+	WebFetch          *WebFetchProfileResult
+	FileRead          *FileReadProfileResult
 }
 
 // WebSearchProfileResult carries the structured web.search result used by the

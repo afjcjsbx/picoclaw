@@ -33,9 +33,11 @@ func TestMCPPortableProfile(t *testing.T) {
 	result, ok := tool.PortableToolProfileResult(
 		map[string]any{"query": "x"},
 		&toolshared.ToolResult{
-			ForLLM:            "found",
-			MCPResultPresent:  true,
-			MCPCallToolResult: completed,
+			ForLLM: "found",
+			PortableProfile: &toolshared.PortableProfile{
+				MCPResultPresent:  true,
+				MCPCallToolResult: completed,
+			},
 		},
 	)
 	if !ok {
@@ -72,10 +74,12 @@ func TestMCPPortableProfile(t *testing.T) {
 	errorResult, ok := tool.PortableToolProfileResult(
 		map[string]any{"query": "x"},
 		&toolshared.ToolResult{
-			ForLLM:            "MCP tool returned error: server error",
-			IsError:           true,
-			MCPResultPresent:  true,
-			MCPCallToolResult: errorObject,
+			ForLLM:  "MCP tool returned error: server error",
+			IsError: true,
+			PortableProfile: &toolshared.PortableProfile{
+				MCPResultPresent:  true,
+				MCPCallToolResult: errorObject,
+			},
 		},
 	)
 	if !ok || errorResult.Result["isError"] != true {

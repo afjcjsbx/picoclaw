@@ -3,6 +3,7 @@
 package integrationtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -202,15 +203,23 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
 		res.UntrustedSource = security.SourceAPI
-		res.MCPResultPresent = true
-		res.MCPCallToolResult = mcpCallToolResultObject(result)
+		if toolshared.PortableProfileCaptureEnabled(ctx) {
+			res.PortableProfile = &toolshared.PortableProfile{
+				MCPResultPresent:  true,
+				MCPCallToolResult: mcpCallToolResultObject(result),
+			}
+		}
 		return res
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
 	normalized := t.normalizeResultContent(ctx, result.Content)
-	normalized.MCPResultPresent = true
-	normalized.MCPCallToolResult = mcpCallToolResultObject(result)
+	if toolshared.PortableProfileCaptureEnabled(ctx) {
+		normalized.PortableProfile = &toolshared.PortableProfile{
+			MCPResultPresent:  true,
+			MCPCallToolResult: mcpCallToolResultObject(result),
+		}
+	}
 	return normalized
 }
 
@@ -223,7 +232,7 @@ func mcpCallToolResultObject(result *mcp.CallToolResult) map[string]any {
 	if err != nil {
 		return nil
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var object map[string]any
 	if err := decoder.Decode(&object); err != nil {
