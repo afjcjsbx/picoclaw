@@ -3,6 +3,9 @@
 package plugins
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,8 +152,27 @@ func TestDiscoverIcon(t *testing.T) {
 		}
 	}
 	writeTestFile(t, root, "assets/icon.svg", []byte("<svg/>"))
-	writeTestFile(t, root, "assets/icon.png", []byte("png"))
+	writeTestFile(t, root, "assets/icon.png", []byte("not a png"))
+	if icon := DiscoverIcon(root); icon != filepath.Join(root, "assets", "icon.svg") {
+		t.Fatalf("corrupt png should fall back to svg, got %q", icon)
+	}
+	writeTestFile(t, root, "assets/icon.png", testIconPNG(t))
 	if icon := DiscoverIcon(root); icon != filepath.Join(root, "assets", "icon.png") {
 		t.Fatalf("icon = %q", icon)
 	}
+	// A candidate that is well-formed XML but not an SVG root is ignored.
+	badSVG, _ := canonicalRoot(t.TempDir())
+	writeTestFile(t, badSVG, "assets/icon.svg", []byte("<html/>"))
+	if icon := DiscoverIcon(badSVG); icon != "" {
+		t.Fatalf("non-svg XML accepted: %q", icon)
+	}
+}
+
+func testIconPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
