@@ -182,6 +182,43 @@ func TestTurnStateTimingDoesNotCreateUsageWithoutTokensOrCost(t *testing.T) {
 	}
 }
 
+func TestTurnStateSnapshotIncludesSubagentMetadata(t *testing.T) {
+	ts := &turnState{
+		turnID:  "turn-1",
+		childID: "subturn-7",
+		label:   "review",
+		goal:    "check the patch",
+		agentID: "main",
+		agent: &AgentInstance{
+			Model:                   "provider/model",
+			ThinkingLevel:           ThinkingHigh,
+			ThinkingLevelConfigured: true,
+		},
+		channel: "pico",
+		chatID:  "pico:session-1",
+		depth:   1,
+	}
+	ts.AddUsage("provider/model", &providers.UsageInfo{
+		PromptTokens:     120,
+		CompletionTokens: 30,
+		TotalTokens:      150,
+	})
+
+	snapshot := ts.snapshot()
+	if snapshot.Model != "provider/model" {
+		t.Fatalf("Model = %q, want provider/model", snapshot.Model)
+	}
+	if snapshot.ThinkingLevel != "high" {
+		t.Fatalf("ThinkingLevel = %q, want high", snapshot.ThinkingLevel)
+	}
+	if snapshot.TotalTokens != 150 {
+		t.Fatalf("TotalTokens = %d, want 150", snapshot.TotalTokens)
+	}
+	if snapshot.ChatID != "pico:session-1" {
+		t.Fatalf("ChatID = %q, want pico:session-1", snapshot.ChatID)
+	}
+}
+
 func TestTurnStateAddUsageSplitsMultiModelTurns(t *testing.T) {
 	ts := &turnState{}
 	ts.AddUsage("light", &providers.UsageInfo{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110})

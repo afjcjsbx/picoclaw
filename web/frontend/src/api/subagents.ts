@@ -52,6 +52,12 @@ export interface SubagentDashboardUpdate {
 
 export interface SubagentActiveTask {
   turn_id: string
+  child_id?: string
+  label?: string
+  goal?: string
+  model?: string
+  thinking_level?: string
+  total_tokens?: number
   agent_id: string
   agent_name?: string
   parent_turn_id?: string
@@ -63,11 +69,17 @@ export interface SubagentActiveTask {
   iteration: number
   depth: number
   started_at?: string
+  status?: string
+  finished_at?: string
+  duration_ms?: number
+  reason?: string
+  result_summary?: string
 }
 
 export interface SubagentActiveResponse {
   runtime_available: boolean
   active: SubagentActiveTask[]
+  recent?: SubagentActiveTask[]
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -96,8 +108,11 @@ export function getSubagents(): Promise<SubagentDashboard> {
   return request<SubagentDashboard>("/api/agents/subagents")
 }
 
-export function getActiveSubagents(): Promise<SubagentActiveResponse> {
-  return request<SubagentActiveResponse>("/api/agents/subagents/active")
+export function getActiveSubagents(
+  chatId?: string,
+): Promise<SubagentActiveResponse> {
+  const query = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ""
+  return request<SubagentActiveResponse>(`/api/agents/subagents/active${query}`)
 }
 
 export function updateSubagents(

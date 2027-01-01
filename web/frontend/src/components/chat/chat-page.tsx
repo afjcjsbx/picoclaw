@@ -43,6 +43,7 @@ import { ConversationNavigator } from "@/components/chat/conversation-navigator"
 import { FilePreviewPanel } from "@/components/chat/file-preview-panel"
 import { ModelSelector } from "@/components/chat/model-selector"
 import { ScrollToBottomButton } from "@/components/chat/scroll-to-bottom-button"
+import { SubagentActivity } from "@/components/chat/subagent-activity"
 import { TypingIndicator } from "@/components/chat/typing-indicator"
 import { UserMessage } from "@/components/chat/user-message"
 import { PageHeader } from "@/components/page-header"
@@ -91,6 +92,7 @@ import {
   lastTurnWorkedMs,
   summarizeConversationUsage,
 } from "@/features/chat/usage"
+import { useActiveSubagents } from "@/hooks/use-active-subagents"
 import { useChatModels } from "@/hooks/use-chat-models"
 import { useGateway } from "@/hooks/use-gateway"
 import { usePicoChat } from "@/hooks/use-pico-chat"
@@ -963,6 +965,7 @@ export function ChatPage() {
   // isTyping only tracks the "waiting for the model" phase, while the activity
   // stream keeps reporting the session as running until the turn is complete.
   const isAgentRunning = isTyping || Boolean(sessionRunning[activeSessionId])
+  const subagents = useActiveSubagents(activeSessionId, isAgentRunning)
 
   const activeSplitGroup = splitGroups.find((group) =>
     group.includes(activeSessionId),
@@ -1854,6 +1857,12 @@ export function ChatPage() {
             multiple
             className="hidden"
             onChange={handleFileSelection}
+          />
+
+          <SubagentActivity
+            sessionId={activeSessionId}
+            active={subagents.active}
+            recent={subagents.recent}
           />
 
           <ChatComposer

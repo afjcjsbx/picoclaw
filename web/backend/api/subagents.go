@@ -65,23 +65,35 @@ type subagentDashboardRequest struct {
 }
 
 type subagentActiveTask struct {
-	TurnID       string `json:"turn_id"`
-	AgentID      string `json:"agent_id"`
-	AgentName    string `json:"agent_name,omitempty"`
-	ParentTurnID string `json:"parent_turn_id,omitempty"`
-	SessionKey   string `json:"session_key,omitempty"`
-	Channel      string `json:"channel,omitempty"`
-	ChatID       string `json:"chat_id,omitempty"`
-	Task         string `json:"task,omitempty"`
-	Phase        string `json:"phase"`
-	Iteration    int    `json:"iteration"`
-	Depth        int    `json:"depth"`
-	StartedAt    string `json:"started_at,omitempty"`
+	TurnID        string `json:"turn_id"`
+	ChildID       string `json:"child_id,omitempty"`
+	Label         string `json:"label,omitempty"`
+	Goal          string `json:"goal,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	TotalTokens   int    `json:"total_tokens,omitempty"`
+	AgentID       string `json:"agent_id"`
+	AgentName     string `json:"agent_name,omitempty"`
+	ParentTurnID  string `json:"parent_turn_id,omitempty"`
+	SessionKey    string `json:"session_key,omitempty"`
+	Channel       string `json:"channel,omitempty"`
+	ChatID        string `json:"chat_id,omitempty"`
+	Task          string `json:"task,omitempty"`
+	Phase         string `json:"phase"`
+	Iteration     int    `json:"iteration"`
+	Depth         int    `json:"depth"`
+	StartedAt     string `json:"started_at,omitempty"`
+	Status        string `json:"status,omitempty"`
+	FinishedAt    string `json:"finished_at,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	ResultSummary string `json:"result_summary,omitempty"`
 }
 
 type subagentActiveResponse struct {
 	RuntimeAvailable bool                 `json:"runtime_available"`
 	Active           []subagentActiveTask `json:"active"`
+	Recent           []subagentActiveTask `json:"recent"`
 }
 
 const gatewaySubagentsStatusPath = "/internal/subagents/status"
@@ -109,7 +121,10 @@ func (h *Handler) handleGetActiveSubagents(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResponse {
-	result := subagentActiveResponse{Active: make([]subagentActiveTask, 0)}
+	result := subagentActiveResponse{
+		Active: make([]subagentActiveTask, 0),
+		Recent: make([]subagentActiveTask, 0),
+	}
 	pidData := h.gatewayPIDForProxy()
 	if pidData == nil || pidData.Token == "" {
 		return result
@@ -117,6 +132,11 @@ func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResp
 
 	endpoint := h.gatewayProxyEndpoint(pidData)
 	endpoint.url.Path = gatewaySubagentsStatusPath
+	if chatID := strings.TrimSpace(r.URL.Query().Get("chat_id")); chatID != "" {
+		query := endpoint.url.Query()
+		query.Set("chat_id", chatID)
+		endpoint.url.RawQuery = query.Encode()
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint.url.String(), nil)
 	if err != nil {
 		return result
@@ -139,6 +159,9 @@ func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResp
 	}
 	if upstream.Active == nil {
 		upstream.Active = make([]subagentActiveTask, 0)
+	}
+	if upstream.Recent == nil {
+		upstream.Recent = make([]subagentActiveTask, 0)
 	}
 	return upstream
 }

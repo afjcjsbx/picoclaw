@@ -100,22 +100,24 @@ type turnResult struct {
 // =============================================================================
 
 type ActiveTurnInfo struct {
-	TurnID       string
-	ChildID      string
-	Label        string
-	Goal         string
-	Model        string
-	AgentID      string
-	SessionKey   string
-	Channel      string
-	ChatID       string
-	UserMessage  string
-	Phase        TurnPhase
-	Iteration    int
-	StartedAt    time.Time
-	Depth        int
-	ParentTurnID string
-	ChildTurnIDs []string
+	TurnID        string
+	ChildID       string
+	Label         string
+	Goal          string
+	Model         string
+	ThinkingLevel string
+	TotalTokens   int
+	AgentID       string
+	SessionKey    string
+	Channel       string
+	ChatID        string
+	UserMessage   string
+	Phase         TurnPhase
+	Iteration     int
+	StartedAt     time.Time
+	Depth         int
+	ParentTurnID  string
+	ChildTurnIDs  []string
 }
 
 // =============================================================================
@@ -564,27 +566,37 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 	defer ts.mu.RUnlock()
 
 	model := ""
+	thinkingLevel := ""
 	if ts.agent != nil {
 		model = ts.agent.Model
+		if ts.agent.ThinkingLevelConfigured {
+			thinkingLevel = string(ts.agent.ThinkingLevel)
+		}
+	}
+	totalTokens := 0
+	if ts.turnUsage != nil {
+		totalTokens = ts.turnUsage.TotalOrSum()
 	}
 
 	return ActiveTurnInfo{
-		TurnID:       ts.turnID,
-		ChildID:      ts.childID,
-		Label:        ts.label,
-		Goal:         ts.goal,
-		Model:        model,
-		AgentID:      ts.agentID,
-		SessionKey:   ts.sessionKey,
-		Channel:      ts.channel,
-		ChatID:       ts.chatID,
-		UserMessage:  ts.userMessage,
-		Phase:        ts.phase,
-		Iteration:    ts.iteration,
-		StartedAt:    ts.startedAt,
-		Depth:        ts.depth,
-		ParentTurnID: ts.parentTurnID,
-		ChildTurnIDs: append([]string(nil), ts.childTurnIDs...),
+		TurnID:        ts.turnID,
+		ChildID:       ts.childID,
+		Label:         ts.label,
+		Goal:          ts.goal,
+		Model:         model,
+		ThinkingLevel: thinkingLevel,
+		TotalTokens:   totalTokens,
+		AgentID:       ts.agentID,
+		SessionKey:    ts.sessionKey,
+		Channel:       ts.channel,
+		ChatID:        ts.chatID,
+		UserMessage:   ts.userMessage,
+		Phase:         ts.phase,
+		Iteration:     ts.iteration,
+		StartedAt:     ts.startedAt,
+		Depth:         ts.depth,
+		ParentTurnID:  ts.parentTurnID,
+		ChildTurnIDs:  append([]string(nil), ts.childTurnIDs...),
 	}
 }
 

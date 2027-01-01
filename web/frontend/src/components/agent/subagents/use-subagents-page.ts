@@ -25,7 +25,7 @@ export function useSubagentsPage() {
   })
   const activeQuery = useQuery({
     queryKey: [...SUBAGENTS_QUERY_KEY, "active"],
-    queryFn: getActiveSubagents,
+    queryFn: () => getActiveSubagents(),
     refetchInterval: 3000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,

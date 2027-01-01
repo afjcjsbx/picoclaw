@@ -318,6 +318,19 @@
     "invalidFile": "\"{{name}}\" není podporovaný typ souboru.",
     "fileTooLarge": "\"{{name}}\" překračuje limit {{size}}.",
     "fileReadFailed": "Čtení souboru \"{{name}}\" selhalo.",
+    "subagents": {
+      "count_one": "{{count}} subagent",
+      "count_other": "{{count}} subagentů",
+      "archiveFinished": "Archivovat dokončené subagenty",
+      "untitled": "Subagent",
+      "tokens": "{{tokens}} tokenů",
+      "status": {
+        "completed": "hotovo",
+        "failed": "selhalo",
+        "canceled": "zrušeno",
+        "timeout": "vypršel čas"
+      }
+    },
     "empty": {
       "noConfiguredModel": "Žádný model není nakonfigurován",
       "noConfiguredModelDescription": "Před zahájením chatu musíte nakonfigurovat alespoň jeden AI model s API klíčem.",

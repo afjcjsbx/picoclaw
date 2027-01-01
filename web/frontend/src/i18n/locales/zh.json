@@ -285,6 +285,19 @@
     "invalidFile": "“{{name}}”不是支持的文件类型。",
     "fileTooLarge": "“{{name}}”超过了 {{size}} 限制。",
     "fileReadFailed": "读取“{{name}}”失败。",
+    "subagents": {
+      "count_one": "{{count}} 个子代理",
+      "count_other": "{{count}} 个子代理",
+      "archiveFinished": "归档已完成的子代理",
+      "untitled": "子代理",
+      "tokens": "{{tokens}} tokens",
+      "status": {
+        "completed": "已完成",
+        "failed": "失败",
+        "canceled": "已取消",
+        "timeout": "已超时"
+      }
+    },
     "empty": {
       "noConfiguredModel": "尚未配置模型",
       "noConfiguredModelDescription": "请先配置至少一个带有 API Key 的 AI 模型，才能开始对话。",

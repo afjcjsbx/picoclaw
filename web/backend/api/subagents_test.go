@@ -153,6 +153,9 @@ func TestGetActiveSubagentsWithoutGateway(t *testing.T) {
 	if resp.Active == nil || len(resp.Active) != 0 {
 		t.Fatalf("active = %#v, want empty slice", resp.Active)
 	}
+	if resp.Recent == nil || len(resp.Recent) != 0 {
+		t.Fatalf("recent = %#v, want empty slice", resp.Recent)
+	}
 }
 
 func TestUpdateSubagentsRejectsUnknownTarget(t *testing.T) {
@@ -217,5 +220,8 @@ func TestGetActiveSubagentsFallsBackWhenGatewayIsUnavailable(t *testing.T) {
 	}
 	if resp.Active == nil || len(resp.Active) != 0 {
 		t.Fatalf("active = %#v, want empty slice", resp.Active)
+	}
+	if resp.Recent == nil || len(resp.Recent) != 0 {
+		t.Fatalf("recent = %#v, want empty slice", resp.Recent)
 	}
 }

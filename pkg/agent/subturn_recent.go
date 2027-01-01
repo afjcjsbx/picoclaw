@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,11 @@ type recentSubTurn struct {
 	agentID       string
 	label         string
 	goal          string
+	model         string
+	thinkingLevel string
+	totalTokens   int
+	channel       string
+	chatID        string
 	status        string
 	reason        string
 	duration      time.Duration
@@ -40,6 +46,26 @@ type recentSubTurn struct {
 	finishedAt    time.Time
 	resultSummary string
 	session       *ephemeralSessionStore
+}
+
+// RecentSubTurnInfo is a public snapshot of one recently finished sub-turn.
+type RecentSubTurnInfo struct {
+	ChildID       string
+	AgentID       string
+	Label         string
+	Goal          string
+	Model         string
+	ThinkingLevel string
+	TotalTokens   int
+	Channel       string
+	ChatID        string
+	Status        string
+	Reason        string
+	ResultSummary string
+	Depth         int
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	Duration      time.Duration
 }
 
 type recentSubTurnBucket struct {
@@ -139,6 +165,27 @@ func (s *subagentRecentStore) take(sessionKey, childID string) (*recentSubTurn, 
 	return nil, false
 }
 
+// snapshot returns copies of every retained entry across all sessions.
+func (s *subagentRecentStore) snapshot() []recentSubTurn {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.purgeLocked(time.Now())
+	var entries []recentSubTurn
+	for _, bucket := range s.bySession {
+		for _, entry := range bucket.entries {
+			if entry == nil {
+				continue
+			}
+			entries = append(entries, *entry)
+		}
+	}
+	return entries
+}
+
 func (s *subagentRecentStore) purgeLocked(now time.Time) {
 	for key, bucket := range s.bySession {
 		kept := bucket.entries[:0]
@@ -176,6 +223,46 @@ func (s *subagentRecentStore) enforceGlobalLocked() {
 	}
 }
 
+// ListRecentSubTurns returns recently finished sub-turns across all sessions,
+// newest first. Callers can filter by ChatID to scope the list to a chat.
+func (al *AgentLoop) ListRecentSubTurns() []RecentSubTurnInfo {
+	if al == nil || al.recentSubTurns == nil {
+		return nil
+	}
+	entries := al.recentSubTurns.snapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+	infos := make([]RecentSubTurnInfo, 0, len(entries))
+	for _, entry := range entries {
+		infos = append(infos, RecentSubTurnInfo{
+			ChildID:       entry.childID,
+			AgentID:       entry.agentID,
+			Label:         entry.label,
+			Goal:          entry.goal,
+			Model:         entry.model,
+			ThinkingLevel: entry.thinkingLevel,
+			TotalTokens:   entry.totalTokens,
+			Channel:       entry.channel,
+			ChatID:        entry.chatID,
+			Status:        entry.status,
+			Reason:        entry.reason,
+			ResultSummary: entry.resultSummary,
+			Depth:         entry.depth,
+			StartedAt:     entry.startedAt,
+			FinishedAt:    entry.finishedAt,
+			Duration:      entry.duration,
+		})
+	}
+	sort.SliceStable(infos, func(i, j int) bool {
+		if !infos[i].FinishedAt.Equal(infos[j].FinishedAt) {
+			return infos[i].FinishedAt.After(infos[j].FinishedAt)
+		}
+		return infos[i].ChildID < infos[j].ChildID
+	})
+	return infos
+}
+
 // rememberRecentSubTurn snapshots a completed child for the roster.
 func (al *AgentLoop) rememberRecentSubTurn(
 	parentTS *turnState,
@@ -190,15 +277,21 @@ func (al *AgentLoop) rememberRecentSubTurn(
 		return
 	}
 
+	snap := childTS.snapshot()
 	session, _ := childTS.session.(*ephemeralSessionStore)
 	entry := &recentSubTurn{
-		childID:   childTS.childID,
-		agentID:   childTS.agentID,
-		label:     childTS.label,
-		goal:      childTS.goal,
-		depth:     childTS.depth,
-		startedAt: childTS.startedAt,
-		session:   session,
+		childID:       childTS.childID,
+		agentID:       childTS.agentID,
+		label:         childTS.label,
+		goal:          childTS.goal,
+		model:         snap.Model,
+		thinkingLevel: snap.ThinkingLevel,
+		totalTokens:   snap.TotalTokens,
+		channel:       snap.Channel,
+		chatID:        snap.ChatID,
+		depth:         childTS.depth,
+		startedAt:     childTS.startedAt,
+		session:       session,
 	}
 	if entry.goal == "" {
 		entry.goal = subagentTaskFromPrompt(childTS.userMessage)
