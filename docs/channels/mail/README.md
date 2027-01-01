@@ -95,7 +95,7 @@ picoclaw gateway
 
 ## 📥 Reading the mailbox
 
-- **IDLE with polling fallback.** The server's capabilities are checked after login; without `IDLE` the channel polls every `poll_interval_secs`.
+- **IDLE with polling fallback.** The server's capabilities are checked after login; without `IDLE` (or when an IDLE attempt fails) the channel polls every `poll_interval_secs` without reconnecting.
 - **Reconnection.** A dropped connection is retried with exponential backoff, 1 s doubling up to 1 min. Mail that arrived meanwhile is fetched on reconnect.
 - **UID threshold.** On the first connection the channel records `UIDNEXT` and from then on only fetches `UID threshold:*`, advancing the threshold. If the server changes `UIDVALIDITY` the cursor starts over.
 - **Deduplication.** Messages are also de-duplicated by `Message-ID` in memory. A mail without one gets a stable synthetic ID (SHA-256 over host, user, folder, `UIDVALIDITY` and UID); synthetic IDs are never put in reply headers.

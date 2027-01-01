@@ -230,15 +230,7 @@ func (c *MailChannel) fetchAndDispatch(ctx context.Context, cl *imapclient.Clien
 // the server supports IDLE (renewed every idleTimeout), otherwise the poll interval.
 func (c *MailChannel) waitForMail(ctx context.Context, cl *imapclient.Client, notify <-chan struct{}) error {
 	if !cl.Caps().Has(imap.CapIdle) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-cl.Closed():
-			return errors.New("imap connection closed")
-		case <-time.After(c.pollInterval):
-		}
-		// NOOP both reports new mail and detects a dead connection.
-		return cl.Noop().Wait()
+		return c.pollMail(ctx, cl)
 	}
 
 	// go-imap also re-issues IDLE by itself every 28 minutes, so the effective
@@ -246,7 +238,10 @@ func (c *MailChannel) waitForMail(ctx context.Context, cl *imapclient.Client, no
 	// each time round.
 	idle, err := cl.Idle()
 	if err != nil {
-		return fmt.Errorf("imap idle: %w", err)
+		logger.WarnCF("mail", "IMAP IDLE failed, falling back to polling", map[string]any{
+			"error": err.Error(),
+		})
+		return c.pollMail(ctx, cl)
 	}
 	timer := time.NewTimer(c.idleTimeout)
 	defer timer.Stop()
@@ -266,7 +261,29 @@ func (c *MailChannel) waitForMail(ctx context.Context, cl *imapclient.Client, no
 	if err := idle.Wait(); err != nil && cause == nil {
 		cause = fmt.Errorf("imap idle: %w", err)
 	}
-	return cause
+	if cause != nil {
+		if ctx.Err() != nil {
+			return cause
+		}
+		logger.WarnCF("mail", "IMAP IDLE ended with error, falling back to polling", map[string]any{
+			"error": cause.Error(),
+		})
+		return c.pollMail(ctx, cl)
+	}
+	return nil
+}
+
+// pollMail waits one poll interval and runs NOOP, which both reports new mail
+// and detects a dead connection.
+func (c *MailChannel) pollMail(ctx context.Context, cl *imapclient.Client) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-cl.Closed():
+		return errors.New("imap connection closed")
+	case <-time.After(c.pollInterval):
+	}
+	return cl.Noop().Wait()
 }
 
 // sortedUIDs returns uids >= from in ascending order.

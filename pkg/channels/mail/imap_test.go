@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -257,6 +258,55 @@ func withoutIdle(t *testing.T, backend string) string {
 	return ln.Addr().String()
 }
 
+// rejectIdle fronts backend but replies NO to the IDLE command while still
+// advertising the capability, imitating a server whose IDLE is broken.
+func rejectIdle(t *testing.T, backend string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer client.Close()
+				server, err := net.Dial("tcp", backend)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				go func() {
+					_, _ = io.Copy(client, server)
+					_ = client.Close()
+				}()
+				r := bufio.NewReader(client)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					trimmed := strings.TrimSpace(line)
+					upper := strings.ToUpper(trimmed)
+					if strings.HasSuffix(upper, " IDLE") {
+						tag, _, _ := strings.Cut(trimmed, " ")
+						_, _ = io.WriteString(client, tag+" NO idling disabled\r\n")
+						continue
+					}
+					if _, err := io.WriteString(server, line); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
 // --- helpers ---------------------------------------------------------------
 
 // fixture builds a plain-text message. An empty msgID omits the Message-ID header.
@@ -442,6 +492,27 @@ func TestIMAP_PollingFallbackWhenServerLacksIdle(t *testing.T) {
 	if n := srv.idleCalls.Load(); n != 0 {
 		t.Errorf("IDLE was used %d times against a server that does not offer it", n)
 	}
+}
+
+func TestIMAP_PollingFallbackWhenIdleFails(t *testing.T) {
+	srv := newTestIMAP(t, nil)
+	addr := rejectIdle(t, srv.addr)
+	c, mb := newTestChannel(t, func(s *config.MailSettings, _ *config.Channel) {
+		s.IMAPPort = atoiPort(addr)
+		s.PollIntervalSecs = 1
+		s.ObserverMode = true
+	})
+	startChannel(t, c)
+	eventually(t, "the first SELECT", func() bool { return srv.selects.Load() >= 1 })
+
+	srv.deliver(fixture("idle-fail@x", alice, "polled after idle failure", "x"))
+	if got := subjects([]bus.InboundMessage{nextInbound(t, mb)})[0]; got != "polled after idle failure" {
+		t.Fatalf("got %q", got)
+	}
+	if n := srv.selects.Load(); n != 1 {
+		t.Errorf("session reconnected after IDLE failure (SELECTs = %d); want polling fallback", n)
+	}
+
 }
 
 func TestIMAP_FetchesInBatchesOfTen(t *testing.T) {
