@@ -41,9 +41,10 @@ type testIMAP struct {
 	addr string
 	tls  *tls.Config // non-nil: implicit TLS
 
-	srv       *imapserver.Server
-	idleCalls atomic.Int32
-	selects   atomic.Int32 // SELECTs completed, i.e. cursors captured
+	srv           *imapserver.Server
+	idleCalls     atomic.Int32
+	selects       atomic.Int32 // SELECTs completed, i.e. cursors captured
+	failFetchOnce atomic.Bool
 
 	mu         sync.Mutex
 	fetchSizes []int
@@ -177,6 +178,9 @@ func (s *testSession) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) err
 }
 
 func (s *testSession) Fetch(w *imapserver.FetchWriter, set imap.NumSet, o *imap.FetchOptions) error {
+	if s.srv.failFetchOnce.CompareAndSwap(true, false) {
+		return io.ErrUnexpectedEOF
+	}
 	if uids, ok := set.(imap.UIDSet); ok {
 		if nums, _ := uids.Nums(); len(nums) > 0 {
 			s.srv.mu.Lock()
@@ -549,6 +553,19 @@ func TestIMAP_AttachmentsAreSavedUnderTheSizeCap(t *testing.T) {
 	if !strings.Contains(m.Media[0], c.workspace) {
 		t.Errorf("attachment %q not under the workspace %q", m.Media[0], c.workspace)
 	}
+}
+
+func TestIMAP_InitialDrainFailureRetriesUnseen(t *testing.T) {
+	srv := newTestIMAP(t, nil)
+	u := srv.deliver(fixture("drain@x", alice, "drained after retry", "x"))
+	srv.failFetchOnce.Store(true)
+
+	c, mb := imapChannel(t, srv, nil)
+	startChannel(t, c)
+	if got := subjects([]bus.InboundMessage{nextInbound(t, mb)})[0]; got != "drained after retry" {
+		t.Fatalf("got %q, want the unseen mail re-drained after the failed fetch", got)
+	}
+	eventually(t, "\\Seen on the retried message", func() bool { return srv.seen(u) })
 }
 
 func TestIMAP_ReconnectsWithBackoffAndKeepsItsCursor(t *testing.T) {

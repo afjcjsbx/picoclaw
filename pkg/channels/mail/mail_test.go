@@ -409,6 +409,22 @@ func TestDispatch_ObserverModeRequiresBotRecipient(t *testing.T) {
 	nextInbound(t, mb)
 }
 
+func TestDispatch_PublishFailureDoesNotMarkSeen(t *testing.T) {
+	c, mb := newTestChannel(t, nil)
+	pm := parsed("alice@example.org", "retry me", "body")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.dispatch(ctx, pm, 1); err == nil {
+		t.Fatal("dispatch with canceled context succeeded")
+	}
+	if err := c.dispatch(context.Background(), pm, 1); err != nil {
+		t.Fatalf("retry after failed publish: %v", err)
+	}
+	if got := subjects([]bus.InboundMessage{nextInbound(t, mb)})[0]; got != "retry me" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestDispatch_ReplyTo(t *testing.T) {
 	tests := []struct {
 		name, replyTo, wantChat string

@@ -124,22 +124,23 @@ func (c *MailChannel) initCursor(ctx context.Context, cl *imapclient.Client, sel
 	if c.cursorSet && c.uidValidity == sel.UIDValidity {
 		return nil
 	}
-	c.cursorSet = true
-	c.uidValidity = sel.UIDValidity
-	c.nextUID = sel.UIDNext
-	if c.nextUID == 0 {
+	nextUID := sel.UIDNext
+	if nextUID == 0 {
 		// UIDNEXT is optional on SELECT; derive it so observer mode cannot
 		// mistake the whole mailbox for new mail.
 		data, err := cl.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 		if err != nil {
 			return fmt.Errorf("imap uid search: %w", err)
 		}
-		c.nextUID = 1
+		nextUID = 1
 		for _, uid := range data.AllUIDs() {
-			c.nextUID = max(c.nextUID, uid+1)
+			nextUID = max(nextUID, uid+1)
 		}
 	}
 	if c.cfg.ObserverMode {
+		c.cursorSet = true
+		c.uidValidity = sel.UIDValidity
+		c.nextUID = nextUID
 		return nil
 	}
 
@@ -147,7 +148,16 @@ func (c *MailChannel) initCursor(ctx context.Context, cl *imapclient.Client, sel
 	if err != nil {
 		return fmt.Errorf("imap search unseen: %w", err)
 	}
-	return c.fetchAndDispatch(ctx, cl, sortedUIDs(data.AllUIDs(), 0))
+	// Do not commit the cursor until the unseen drain succeeds: if it fails
+	// transiently, the next session must redo the drain instead of starting
+	// at UIDNEXT and skipping the unseen mail below it.
+	c.nextUID = nextUID
+	if err := c.fetchAndDispatch(ctx, cl, sortedUIDs(data.AllUIDs(), 0)); err != nil {
+		return err
+	}
+	c.cursorSet = true
+	c.uidValidity = sel.UIDValidity
+	return nil
 }
 
 // fetchNew fetches every message with UID >= the threshold and advances it.
@@ -162,10 +172,11 @@ func (c *MailChannel) fetchNew(ctx context.Context, cl *imapclient.Client) error
 	return c.fetchAndDispatch(ctx, cl, sortedUIDs(data.AllUIDs(), c.nextUID))
 }
 
-// fetchAndDispatch downloads uids in batches of maxFetchBatch. Active mode uses
-// BODY[], which sets \Seen; observer mode uses BODY.PEEK[] and never writes a flag.
+// fetchAndDispatch downloads uids in batches of maxFetchBatch. It always uses
+// BODY.PEEK[]; active mode marks \Seen only after a message is dispatched and
+// observer mode never writes a flag.
 func (c *MailChannel) fetchAndDispatch(ctx context.Context, cl *imapclient.Client, uids []imap.UID) error {
-	section := &imap.FetchItemBodySection{Peek: c.cfg.ObserverMode}
+	section := &imap.FetchItemBodySection{Peek: true}
 	opts := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 
 	for start := 0; start < len(uids); start += maxFetchBatch {
@@ -180,19 +191,32 @@ func (c *MailChannel) fetchAndDispatch(ctx context.Context, cl *imapclient.Clien
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			c.nextUID = max(c.nextUID, m.UID+1)
 			raw := m.FindBodySection(section)
 			if raw == nil {
+				c.nextUID = max(c.nextUID, m.UID+1)
 				continue
 			}
 			pm, err := parseMail(raw, c.maxAttach)
 			if err != nil {
 				logger.WarnCF("mail", "Skipping unparsable mail", map[string]any{"uid": m.UID, "error": err.Error()})
+				c.nextUID = max(c.nextUID, m.UID+1)
 				continue
 			}
 			if err := c.dispatch(ctx, pm, m.UID); err != nil {
 				return err
 			}
+			if !c.cfg.ObserverMode {
+				if err := cl.Store(
+					imap.UIDSetNum(m.UID),
+					&imap.StoreFlags{
+						Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen},
+					},
+					nil,
+				).Close(); err != nil {
+					return fmt.Errorf("imap mark seen: %w", err)
+				}
+			}
+			c.nextUID = max(c.nextUID, m.UID+1)
 		}
 		// A batch can be shorter than asked for when messages were expunged.
 		c.nextUID = max(c.nextUID, batch[len(batch)-1]+1)

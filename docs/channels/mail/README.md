@@ -106,7 +106,7 @@ picoclaw gateway
 | | Active | `observer_mode` |
 |-|--------|-----------------|
 | At start | Reads every **unseen** mail | Ignores the whole backlog, starts at `UIDNEXT` |
-| Fetch | `BODY[]`, which sets `\Seen` | `BODY.PEEK[]`; the mailbox is selected read-only and no flag is ever written |
+| Fetch | `BODY.PEEK[]`, then marks `\Seen` after the message is dispatched | `BODY.PEEK[]`; the mailbox is selected read-only and no flag is ever written |
 | Use it when | The mailbox belongs to the bot | A person also reads the mailbox |
 
 In `observer_mode` the channel only dispatches mail addressed to the bot address (`from_address`, or the address in `username`): `To`, `Cc`, `Delivered-To`, `X-Original-To`, `Resent-To` and `Resent-Cc` are checked. Mail intended for other people in a shared mailbox is ignored. If the mailbox delivers to an alias that is not the configured bot address, make `from_address` that alias or use a dedicated folder.

@@ -255,7 +255,7 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 	if id == "" {
 		id = c.syntheticID(uid)
 	}
-	if !c.seen.add(id) {
+	if c.seen.has(id) {
 		return nil
 	}
 
@@ -320,7 +320,11 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 		"subject": utils.Truncate(pm.subject, 50),
 		"files":   len(refs),
 	})
-	return c.HandleInboundContext(ctx, chatID, content, refs, inboundCtx, sender)
+	if err := c.HandleInboundContext(ctx, chatID, content, refs, inboundCtx, sender); err != nil {
+		return err
+	}
+	c.seen.add(id)
+	return nil
 }
 
 // syntheticID derives a stable ID from the mailbox position for messages that
@@ -464,6 +468,14 @@ type seenSet struct {
 
 func newSeenSet(limit int) *seenSet {
 	return &seenSet{limit: limit, ids: make(map[string]struct{}, limit)}
+}
+
+// has reports whether id has already been recorded.
+func (s *seenSet) has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.ids[id]
+	return ok
 }
 
 // add records id and reports whether it was new.
