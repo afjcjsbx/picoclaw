@@ -2497,14 +2497,15 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return toolshared.ErrorResult(
+			return webFetchErrorWithStatus(
 				fmt.Sprintf(
 					"failed to read response: size exceeded %d bytes limit",
 					t.fetchLimitBytes,
 				),
+				resp,
 			)
 		}
-		return toolshared.ErrorResult(err.Error())
+		return webFetchErrorWithStatus(err.Error(), resp)
 	}
 
 	// Cloudflare (and similar WAFs) signal bot challenges with 403 + cf-mitigated: challenge.
@@ -2529,11 +2530,12 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		default:
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err2, &maxBytesErr) {
-				return toolshared.ErrorResult(
+				return webFetchErrorWithStatus(
 					fmt.Sprintf("failed to read response: size exceeded %d bytes limit", t.fetchLimitBytes),
+					resp2,
 				)
 			}
-			return toolshared.ErrorResult(err2.Error())
+			return webFetchErrorWithStatus(err2.Error(), resp2)
 		}
 	}
 
@@ -2618,7 +2620,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		}
 
 		if strings.TrimSpace(text) == "" {
-			return toolshared.ErrorResult(noReadableContentMessage)
+			return webFetchErrorWithStatus(noReadableContentMessage, resp)
 		}
 
 	default:
@@ -2694,6 +2696,19 @@ func looksLikeHTML(body string) bool {
 
 func hasHTMLPrefixFold(body, prefix string) bool {
 	return len(body) >= len(prefix) && strings.EqualFold(body[:len(prefix)], prefix)
+}
+
+// webFetchErrorWithStatus builds a web.fetch diagnostic result that keeps the
+// available HTTP status so the portable web.fetch profile is still emitted.
+func webFetchErrorWithStatus(message string, resp *http.Response) *toolshared.ToolResult {
+	res := toolshared.ErrorResult(message)
+	if resp != nil && resp.StatusCode >= 100 && resp.StatusCode <= 599 {
+		res.WebFetchProfile = &toolshared.WebFetchProfileResult{
+			StatusCode: resp.StatusCode,
+			Content:    message,
+		}
+	}
+	return res
 }
 
 func (t *WebFetchTool) extractText(htmlContent string) string {

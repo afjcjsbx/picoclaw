@@ -46,8 +46,13 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *too
 
 	resultJSON, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
+		res := toolshared.ErrorResult(fmt.Sprintf("payment required (status %d): failed to marshal result: %v",
 			resp.StatusCode, err))
+		res.WebFetchProfile = &toolshared.WebFetchProfileResult{
+			StatusCode: resp.StatusCode,
+			Content:    res.ContentForLLM(),
+		}
+		return res
 	}
 
 	paymentOptions := 0
@@ -67,6 +72,10 @@ func paymentRequiredResult(urlStr string, resp *http.Response, body []byte) *too
 	return &toolshared.ToolResult{
 		ForLLM:  string(resultJSON),
 		ForUser: paymentRequiredUserMessage(urlStr, challenge),
+		WebFetchProfile: &toolshared.WebFetchProfileResult{
+			StatusCode: resp.StatusCode,
+			Content:    string(resultJSON),
+		},
 	}
 }
 
