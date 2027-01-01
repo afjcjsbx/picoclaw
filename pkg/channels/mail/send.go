@@ -68,17 +68,26 @@ func (c *MailChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 
 	var captions []string
 	var atts []attachment
+	total := 0
 	for _, part := range msg.Parts {
 		path, meta, err := store.ResolveWithMeta(part.Ref)
 		if err != nil {
 			logger.WarnCF("mail", "Cannot resolve media ref", map[string]any{"ref": part.Ref, "error": err.Error()})
 			continue
 		}
-		data, err := readCapped(path, c.maxAttach)
+		remaining := c.maxAttach - total
+		if remaining <= 0 {
+			logger.WarnCF("mail", "Skipping attachment over the total cap", map[string]any{
+				"file": path, "limit": c.maxAttach,
+			})
+			continue
+		}
+		data, err := readCapped(path, remaining)
 		if err != nil {
 			logger.WarnCF("mail", "Skipping attachment", map[string]any{"file": path, "error": err.Error()})
 			continue
 		}
+		total += len(data)
 		name := cmp.Or(part.Filename, meta.Filename, filepath.Base(path))
 		ct := cmp.Or(part.ContentType, meta.ContentType, "application/octet-stream")
 		atts = append(atts, attachment{name: cleanHeaderValue(name), contentType: ct, data: data})

@@ -704,6 +704,57 @@ func TestSendMedia(t *testing.T) {
 	}
 }
 
+func TestSendMedia_TotalAttachmentCap(t *testing.T) {
+	f := newFakeSMTP(t, nil, false)
+	c := runningChannel(t, f, func(s *config.MailSettings) { s.MaxAttachmentBytes = 64 })
+	store := media.NewFileMediaStore()
+	c.SetMediaStore(store)
+
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := store.Store(
+			p,
+			media.MediaMeta{
+				Filename:      name,
+				ContentType:   "application/octet-stream",
+				CleanupPolicy: media.CleanupPolicyForgetOnly,
+			},
+			"scope",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	first := write("first.bin", bytes.Repeat([]byte("a"), 40))
+	second := write("second.bin", bytes.Repeat([]byte("b"), 40))
+
+	_, err := c.SendMedia(context.Background(), bus.OutboundMediaMessage{
+		ChatID: "alice@example.org",
+		Parts: []bus.MediaPart{
+			{Ref: first, Caption: "first caption"},
+			{Ref: second, Caption: "second caption"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SendMedia: %v", err)
+	}
+	_, top := readMessage(t, []byte(f.next(t).data))
+	if len(top.children) != 2 {
+		t.Fatalf("children = %d, want body plus one attachment within the total cap", len(top.children))
+	}
+	if top.children[1].filename != "first.bin" {
+		t.Errorf("attachment = %q, want first.bin", top.children[1].filename)
+	}
+	if strings.Contains(top.children[0].children[0].body, "second caption") {
+		t.Errorf("caption of an attachment over the total cap leaked: %q", top.children[0].children[0].body)
+	}
+}
+
 func TestSendMedia_Guards(t *testing.T) {
 	f := newFakeSMTP(t, nil, false)
 	c := runningChannel(t, f, nil)
