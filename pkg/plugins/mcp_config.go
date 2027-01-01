@@ -19,15 +19,14 @@ import (
 )
 
 type ServerSpec struct {
-	Type       string                     `json:"type"`
-	Deferred   *bool                      `json:"deferred,omitempty"`
-	Command    string                     `json:"command,omitempty"`
-	Args       []string                   `json:"args,omitempty"`
-	Env        map[string]string          `json:"env,omitempty"`
-	Cwd        string                     `json:"cwd,omitempty"`
-	URL        string                     `json:"url,omitempty"`
-	Headers    map[string]string          `json:"headers,omitempty"`
-	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+	Type     string            `json:"type"`
+	Deferred *bool             `json:"deferred,omitempty"`
+	Command  string            `json:"command,omitempty"`
+	Args     []string          `json:"args,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
 }
 
 // ParseMCP parses mcp.json targeting any supported Agent Plugins release.
@@ -129,7 +128,7 @@ func parseServerConfig(raw []byte, allowDeferred, allowExtensions bool) (ServerS
 			return spec, fmt.Errorf("%s must not be null", key)
 		}
 		if key == "extensions" {
-			if _, err := parseExtensionsField(value); err != nil {
+			if err := validateExtensionsField(value); err != nil {
 				return spec, fmt.Errorf("extensions: %w", err)
 			}
 		}

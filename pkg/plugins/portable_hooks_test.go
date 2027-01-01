@@ -63,9 +63,6 @@ func TestDiscoverPortableHooks(t *testing.T) {
 	if session.Dir != root {
 		t.Fatalf("dir = %q, want plugin root", session.Dir)
 	}
-	if pre.Extensions["com.example.x"] == nil {
-		t.Fatalf("extensions = %v", pre.Extensions)
-	}
 	if post.Index != 0 {
 		t.Fatalf("post index = %d", post.Index)
 	}
@@ -115,9 +112,6 @@ func TestMCPExtensionsAndVersionMatching(t *testing.T) {
 	}
 	if _, ok := servers["ok"]; !ok || len(servers) != 1 || len(diagnostics) != 1 {
 		t.Fatalf("servers = %+v diagnostics = %+v", servers, diagnostics)
-	}
-	if servers["ok"].Extensions["com.example.x"] == nil {
-		t.Fatalf("extensions = %+v", servers["ok"].Extensions)
 	}
 	old := strings.ReplaceAll(valid, MCPSchema110, MCPSchema100)
 	if _, _, err = ParseMCPForPlugin([]byte(old), ManifestSchema110); err == nil ||

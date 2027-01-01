@@ -136,7 +136,7 @@ func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 				if err != nil {
 					return manifest, diagnostics, fmt.Errorf("extensions: %w", err)
 				}
-				manifest.Extensions = extensions
+				manifest.Extensions = keepImplementedExtensions(extensions)
 				continue
 			}
 			extensions, err := object(raw)
@@ -147,7 +147,7 @@ func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 				)
 				continue
 			}
-			manifest.Extensions = extensions
+			manifest.Extensions = keepImplementedExtensions(extensions)
 		default:
 			diagnostics = append(
 				diagnostics,
@@ -175,4 +175,21 @@ func parseExtensionsField(data []byte) (map[string]json.RawMessage, error) {
 		}
 	}
 	return extensions, nil
+}
+
+// validateExtensionsField checks the schema shape without retaining extension
+// payloads that this client does not implement.
+func validateExtensionsField(data []byte) error {
+	_, err := parseExtensionsField(data)
+	return err
+}
+
+// keepImplementedExtensions discards namespaces this client does not consume:
+// the specification requires ignoring their contents.
+func keepImplementedExtensions(extensions map[string]json.RawMessage) map[string]json.RawMessage {
+	raw, ok := extensions[ExtensionNamespace]
+	if !ok {
+		return nil
+	}
+	return map[string]json.RawMessage{ExtensionNamespace: raw}
 }

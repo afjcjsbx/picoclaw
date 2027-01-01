@@ -32,14 +32,13 @@ var portableHookEventOrder = []string{
 // Args have ${PLUGIN_ROOT}/${PLUGIN_DATA} expanded, and Env contains
 // PLUGIN_ROOT and PLUGIN_DATA as required by Agent Plugins §9.1.
 type PortableHook struct {
-	PluginID   string
-	Event      string
-	Index      int
-	Command    string
-	Args       []string
-	Dir        string
-	Env        []string
-	Extensions map[string]json.RawMessage
+	PluginID string
+	Event    string
+	Index    int
+	Command  string
+	Args     []string
+	Dir      string
+	Env      []string
 }
 
 // DiscoveryName identifies a handler in validation reports.
@@ -186,11 +185,9 @@ func parsePortableHandler(pc PluginContext, event string, index int, raw []byte)
 		}
 	}
 	if rawExtensions, ok := fields["extensions"]; ok {
-		extensions, err := parseExtensionsField(rawExtensions)
-		if err != nil {
+		if err := validateExtensionsField(rawExtensions); err != nil {
 			return handler, fmt.Errorf("extensions: %w", err)
 		}
-		handler.Extensions = extensions
 	}
 	if pc.DataDir == "" {
 		return handler, fmt.Errorf("plugin data directory is unavailable")
