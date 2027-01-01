@@ -2,7 +2,8 @@
 
 package builtin
 
-// VK is deprecated and intentionally opt-in: include channel_vk in a custom_channels build.
+// Mail and VK are intentionally opt-in: include channel_mail / channel_vk in a
+// custom_channels build.
 import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/a2a"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/deltachat"
@@ -11,7 +12,6 @@ import (
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/feishu"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/irc"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/line"
-	_ "github.com/afjcjsbx/picoclaw/pkg/channels/mail"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/maixcam"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/mqtt"
 	_ "github.com/afjcjsbx/picoclaw/pkg/channels/onebot"

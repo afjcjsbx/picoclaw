@@ -160,7 +160,7 @@ make install
 <details>
 <summary><b>自定义渠道构建</b></summary>
 
-默认构建包含所有内置渠道（包括邮件 Mail），但已弃用且需显式启用的驱动（例如 VK，需要 `custom_channels` 和 `channel_vk` 构建标签）除外。使用 `custom_channels` 时，需要添加 `channel_mail` 标签才会包含邮件驱动。自定义渠道选择、可选的 Seahorse 构建、SQLite 注意事项以及实测二进制体积记录在[自定义构建指南](https://afjcjsbx.github.io/picoclaw/guides/custom-builds.html)中。例如，以下命令仅使用 Telegram 构建：
+默认构建包含所有内置渠道，但需显式启用的驱动除外：邮件 Mail 需要 `custom_channels` 和 `channel_mail` 构建标签，已弃用的 VK 需要 `channel_vk`。自定义渠道选择、可选的 Seahorse 构建、SQLite 注意事项以及实测二进制体积记录在[自定义构建指南](https://afjcjsbx.github.io/picoclaw/guides/custom-builds.html)中。例如，以下命令仅使用 Telegram 构建：
 
 ```bash
 make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram'

@@ -4,6 +4,6 @@ package builtin_test
 
 import "testing"
 
-func TestMailFactoryRegisteredByDefault(t *testing.T) {
-	assertMailFactoryRegistration(t, true)
+func TestMailFactoryNotRegisteredByDefault(t *testing.T) {
+	assertMailFactoryRegistration(t, false)
 }
