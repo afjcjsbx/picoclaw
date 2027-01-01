@@ -287,7 +287,7 @@ func (al *AgentLoop) runTurn(
 			}
 			// Agent Plugins 1.1.0 Stop runs at the normal response boundary
 			// before the foreground turn would yield control.
-			if al.applyPortableStop(ctx, turnCtx, ts, exec) {
+			if al.applyPortableStop(ctx, turnCtx, ts, exec, false) {
 				messages = exec.messages
 				pendingMessages = exec.pendingMessages
 				finalContent = ""
@@ -334,9 +334,8 @@ func (al *AgentLoop) runTurn(
 				// - allResponsesHandled=false: coordinator applies DefaultResponse before finalize
 				if exec.allResponsesHandled {
 					finalContent = ""
-					exec.finalContent = handledToolResponseSummary
 				}
-				if al.applyPortableStopAfterResponse(
+				if al.applyPortableStop(
 					ctx, turnCtx, ts, exec, exec.allResponsesHandled,
 				) {
 					if exec.allResponsesHandled {

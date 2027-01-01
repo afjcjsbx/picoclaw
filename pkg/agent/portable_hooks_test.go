@@ -766,12 +766,12 @@ func TestPortableHookStopLimit(t *testing.T) {
 	exec := &turnExecution{}
 	for i := 0; i < maxPortableStopContinues; i++ {
 		exec.stopEligible = true
-		if !al.applyPortableStop(context.Background(), context.Background(), ts, exec) {
+		if !al.applyPortableStop(context.Background(), context.Background(), ts, exec, false) {
 			t.Fatalf("continuation %d was not honored", i)
 		}
 	}
 	exec.stopEligible = true
-	if al.applyPortableStop(context.Background(), context.Background(), ts, exec) {
+	if al.applyPortableStop(context.Background(), context.Background(), ts, exec, false) {
 		t.Fatal("continuation limit was not enforced")
 	}
 	if exec.continuationCount != maxPortableStopContinues {

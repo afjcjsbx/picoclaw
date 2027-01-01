@@ -635,27 +635,17 @@ func (al *AgentLoop) portablePostToolUse(
 	return contexts
 }
 
+// applyPortableStop runs the portable Stop hook at a normal foreground response
+// boundary. assistantPersisted skips persisting the response again when an
+// earlier terminal tool-delivery path already stored it.
 func (al *AgentLoop) applyPortableStop(
-	ctx context.Context,
-	turnCtx context.Context,
-	ts *turnState,
-	exec *turnExecution,
-) bool {
-	return al.applyPortableStopAfterResponse(ctx, turnCtx, ts, exec, false)
-}
-
-// applyPortableStopAfterResponse runs the portable Stop hook at a normal
-// foreground response boundary. assistantPersisted skips persisting the
-// response again when an earlier terminal tool-delivery path already stored it.
-func (al *AgentLoop) applyPortableStopAfterResponse(
 	ctx context.Context,
 	turnCtx context.Context,
 	ts *turnState,
 	exec *turnExecution,
 	assistantPersisted bool,
 ) bool {
-	if ts == nil || exec == nil || ts.parentTurnState != nil || !exec.stopEligible ||
-		exec.gracefulTerminal || exec.abortedByHook || exec.abortedByHardAbort {
+	if ts == nil || exec == nil || ts.parentTurnState != nil || !exec.stopEligible {
 		return false
 	}
 	exec.stopEligible = false
@@ -684,9 +674,13 @@ func (al *AgentLoop) applyPortableStopAfterResponse(
 	if len(reasons) == 0 {
 		return false
 	}
+	assistantContent := exec.finalContent
+	if exec.allResponsesHandled {
+		assistantContent = handledToolResponseSummary
+	}
 	assistantMsg := providers.Message{
 		Role:             "assistant",
-		Content:          exec.finalContent,
+		Content:          assistantContent,
 		ModelName:        exec.llmModelName,
 		ReasoningContent: responseReasoningContent(exec.response),
 		Usage:            ts.GetTurnUsage(),

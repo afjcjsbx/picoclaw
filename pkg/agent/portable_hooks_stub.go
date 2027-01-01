@@ -31,11 +31,7 @@ func (al *AgentLoop) portablePostToolUse(
 	return nil
 }
 
-func (al *AgentLoop) applyPortableStop(context.Context, context.Context, *turnState, *turnExecution) bool {
-	return false
-}
-
-func (al *AgentLoop) applyPortableStopAfterResponse(
+func (al *AgentLoop) applyPortableStop(
 	context.Context, context.Context, *turnState, *turnExecution, bool,
 ) bool {
 	return false
