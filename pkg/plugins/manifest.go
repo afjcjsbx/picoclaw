@@ -131,27 +131,23 @@ func ParseManifest(data []byte) (PluginManifest, []Diagnostic, error) {
 				manifest.Keywords = append(manifest.Keywords, keyword)
 			}
 		case "extensions":
-			extensions, err := object(raw)
-			if err != nil {
-				if is11 {
+			if is11 {
+				extensions, err := parseExtensionsField(raw)
+				if err != nil {
 					return manifest, diagnostics, fmt.Errorf("extensions: %w", err)
 				}
+				manifest.Extensions = extensions
+				continue
+			}
+			extensions, err := object(raw)
+			if err != nil {
 				diagnostics = append(
 					diagnostics,
 					Diagnostic{Component: "manifest", Message: "ignored non-object extensions"},
 				)
-			} else {
-				if is11 {
-					for _, namespace := range sortedKeys(extensions) {
-						if _, err := object(extensions[namespace]); err != nil {
-							return manifest, diagnostics, fmt.Errorf(
-								"extensions.%s: %w", namespace, err,
-							)
-						}
-					}
-				}
-				manifest.Extensions = extensions
+				continue
 			}
+			manifest.Extensions = extensions
 		default:
 			diagnostics = append(
 				diagnostics,
