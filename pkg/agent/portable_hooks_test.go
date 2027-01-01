@@ -19,6 +19,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/plugins"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
@@ -440,6 +441,70 @@ func TestPortableHooksLifecycle(t *testing.T) {
 	}
 	if got := countPortableEvents(entries, plugins.HookEventUserPromptSubmit); got != 2 {
 		t.Fatalf("UserPromptSubmit events = %d, want 2", got)
+	}
+}
+
+func TestPortableHooksSessionStartOnlyForNewSessionIdentity(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "hooks.log")
+	writePortableHookPlugin(t, root, portableHookBehavior{
+		LogPath:        logPath,
+		SessionContext: "SESSION_CONTEXT",
+	}, []string{plugins.HookEventSessionStart})
+
+	provider := &portableHookProvider{}
+	al, cfg, cleanup := newPortableHookTestLoop(t, provider, root)
+	al.RegisterTool(&portableRecordingTool{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	al.waitPlugins(ctx)
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	metaStore, ok := agent.Sessions.(session.MetadataAwareSessionStore)
+	if !ok {
+		t.Fatal("default agent session store is not metadata aware")
+	}
+	existingKey := session.BuildOpaqueSessionKey("existing-empty")
+	metaStore.EnsureSessionMetadata(existingKey, &session.SessionScope{
+		Version: session.ScopeVersionV1,
+		AgentID: "main",
+	}, nil)
+	if _, err := al.ProcessDirect(ctx, "first", existingKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := countPortableEvents(readPortableHookLog(t, logPath), plugins.HookEventSessionStart); got != 0 {
+		t.Fatalf("SessionStart ran for existing empty session: %d", got)
+	}
+	cleanup()
+
+	// Simulate a process restart with the same persistent workspace: a fresh
+	// session key qualifies, while reopening an existing session does not.
+	freshKey := session.BuildOpaqueSessionKey("fresh-session")
+	provider2 := &portableHookProvider{}
+	al2 := NewAgentLoop(cfg, bus.NewMessageBus(), provider2)
+	al2.RegisterTool(&portableRecordingTool{})
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel2()
+	al2.waitPlugins(ctx2)
+	if _, err := al2.ProcessDirect(ctx2, "fresh", freshKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := countPortableEvents(readPortableHookLog(t, logPath), plugins.HookEventSessionStart); got != 1 {
+		t.Fatalf("SessionStart count for fresh session = %d, want 1", got)
+	}
+	al2.Close()
+
+	provider3 := &portableHookProvider{}
+	al3 := NewAgentLoop(cfg, bus.NewMessageBus(), provider3)
+	defer al3.Close()
+	al3.RegisterTool(&portableRecordingTool{})
+	al3.waitPlugins(ctx2)
+	if _, err := al3.ProcessDirect(ctx2, "resume", freshKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := countPortableEvents(readPortableHookLog(t, logPath), plugins.HookEventSessionStart); got != 1 {
+		t.Fatalf("SessionStart reran after restart on resumed session: %d", got)
 	}
 }
 

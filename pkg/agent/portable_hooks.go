@@ -493,7 +493,8 @@ func (al *AgentLoop) preparePortableTurnContext(
 	if len(ts.opts.HookContext) > 0 {
 		contexts = append(contexts, ts.opts.HookContext...)
 	}
-	if ts.parentTurnState == nil && !ts.opts.NoHistory && ts.initialHistoryLength == 0 {
+	if ts.parentTurnState == nil && ts.opts.portableNewSession &&
+		(!ts.opts.NoHistory || len(ts.opts.SeedHistory) > 0) {
 		runtime := al.portableRuntime()
 		if runtime != nil {
 			sessionID := portableSessionID(ts)

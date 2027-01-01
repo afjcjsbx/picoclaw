@@ -28,6 +28,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
 	"github.com/afjcjsbx/picoclaw/pkg/security"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
 	"github.com/afjcjsbx/picoclaw/pkg/state"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
@@ -127,6 +128,9 @@ type processOptions struct {
 	// HookContext carries additional context returned by portable
 	// UserPromptSubmit hooks for the first model request of this turn.
 	HookContext []string
+	// portableNewSession reports that this root session identity did not exist
+	// in the session store before this turn, so SessionStart applies to it.
+	portableNewSession bool
 
 	// /goal command kickoff state: when set by the command handler, the
 	// normal command reply becomes a notice and this prompt becomes the turn.
@@ -770,6 +774,30 @@ func (al *AgentLoop) runAgentLoop(
 	return resp, err
 }
 
+// sessionExistsBeforeTurn reports whether the session identity already exists
+// in the store, resolving aliases when the backend supports it.
+func sessionExistsBeforeTurn(store session.SessionStore, key string) bool {
+	if store == nil {
+		return false
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	candidates := map[string]bool{key: true}
+	if metaStore, ok := store.(session.MetadataAwareSessionStore); ok {
+		if resolved := metaStore.ResolveSessionKey(key); resolved != "" {
+			candidates[resolved] = true
+		}
+	}
+	for _, existing := range store.ListSessions() {
+		if candidates[existing] {
+			return true
+		}
+	}
+	return false
+}
+
 // runAgentLoopWithStatus is runAgentLoop plus the turn's end status.
 func (al *AgentLoop) runAgentLoopWithStatus(
 	ctx context.Context,
@@ -802,6 +830,10 @@ func (al *AgentLoop) runAgentLoopWithStatus(
 				map[string]any{"error": recordErr.Error()},
 			)
 		}
+	}
+
+	if agent != nil && opts.Dispatch.SessionKey != "" {
+		opts.portableNewSession = !sessionExistsBeforeTurn(agent.Sessions, opts.Dispatch.SessionKey)
 	}
 
 	ensureSessionMetadata(
