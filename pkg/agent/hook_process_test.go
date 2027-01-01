@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -257,6 +259,103 @@ func TestAgentLoop_MountProcessHook_IsolationSupportsRelativeDirAndCommand(t *te
 	}
 }
 
+func TestProcessHook_BeforeLLMLargeResponse(t *testing.T) {
+	ph, err := NewProcessHook(context.Background(), "ipc-large", ProcessHookOptions{
+		Command:      processHookHelperCommand(),
+		Env:          processHookHelperEnv("large_response", ""),
+		InterceptLLM: true,
+	})
+	if err != nil {
+		t.Fatalf("NewProcessHook() error = %v", err)
+	}
+	defer func() { _ = ph.Close() }()
+
+	const large = 2 * 1024 * 1024
+	req := &LLMHookRequest{
+		Model: "base-model",
+		Messages: []providers.Message{
+			{Role: "user", Content: strings.Repeat("m", large)},
+		},
+	}
+	got, decision, err := ph.BeforeLLM(context.Background(), req)
+	if err != nil {
+		t.Fatalf("BeforeLLM() error = %v", err)
+	}
+	if decision.Action != HookActionModify {
+		t.Fatalf("BeforeLLM() action = %q, want %q", decision.Action, HookActionModify)
+	}
+	if got.Model != "process-model" {
+		t.Fatalf("BeforeLLM() model = %q, want %q", got.Model, "process-model")
+	}
+	if len(got.Messages) != 1 || len(got.Messages[0].Content) != large {
+		t.Fatalf("BeforeLLM() did not preserve large message payload")
+	}
+	padding, _ := got.Options["padding"].(string)
+	if len(padding) != large {
+		t.Fatalf("BeforeLLM() hint padding len = %d, want %d", len(padding), large)
+	}
+}
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestProcessHook_ReadLoopFailureFailsPending(t *testing.T) {
+	ph := &ProcessHook{
+		name:    "ipc-read-failure",
+		pending: make(map[uint64]chan processHookRPCMessage),
+	}
+	respCh := make(chan processHookRPCMessage, 1)
+	ph.pending[1] = respCh
+
+	ph.readLoop(failingReader{err: errors.New("broken stdout")})
+
+	if !ph.closed.Load() {
+		t.Fatal("ProcessHook should be closed after stdout read failure")
+	}
+	select {
+	case resp := <-respCh:
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, "broken stdout") {
+			t.Fatalf("pending response error = %+v, want broken stdout failure", resp.Error)
+		}
+	default:
+		t.Fatal("pending request was not failed after stdout read failure")
+	}
+}
+
+func TestProcessHook_StdoutClosureFailsPendingAndTerminatesProcess(t *testing.T) {
+	ph, err := NewProcessHook(context.Background(), "ipc-stdout-close", ProcessHookOptions{
+		Command:       processHookHelperCommand(),
+		Env:           processHookHelperEnv("close_stdout_on_tool", ""),
+		InterceptTool: true,
+	})
+	if err != nil {
+		t.Fatalf("NewProcessHook() error = %v", err)
+	}
+	defer func() { _ = ph.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _, err = ph.BeforeTool(ctx, &ToolCallHookRequest{Tool: "bash"})
+	if err == nil {
+		t.Fatal("BeforeTool() succeeded after hook stdout was closed")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("BeforeTool() timed out instead of failing on stdout closure: %v", err)
+	}
+	if !strings.Contains(err.Error(), "stdout closed") {
+		t.Fatalf("BeforeTool() error = %v, want stdout closed failure", err)
+	}
+
+	select {
+	case <-ph.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("process hook was not terminated after stdout closed")
+	}
+}
+
 func processHookHelperCommand() []string {
 	return []string{os.Args[0], "-test.run=TestProcessHook_HelperProcess", "--"}
 }
@@ -345,56 +444,79 @@ func runProcessHookHelper() error {
 	mode := os.Getenv("PICOCLAW_HOOK_MODE")
 	eventLog := os.Getenv("PICOCLAW_HOOK_EVENT_LOG")
 
-	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 64*1024), processHookReadBufferSize)
+	reader := bufio.NewReader(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 
-	for scanner.Scan() {
-		var msg processHookRPCMessage
-		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
-			return err
-		}
-
-		if msg.ID == 0 {
-			if msg.Method == "hook.runtime_event" && eventLog != "" {
-				var evt map[string]any
-				if err := json.Unmarshal(msg.Params, &evt); err == nil {
-					if kind, ok := evt["kind"].(string); ok {
-						_ = os.WriteFile(eventLog, []byte(kind+"\n"), 0o644)
-					}
-				}
-			}
-			continue
-		}
-
-		if mode == "hang_before_tool" && msg.Method == "hook.before_tool" {
-			// Simulate an unresponsive external policy hook: never reply so the
-			// host must enforce its interceptor timeout.
-			continue
-		}
-		result, rpcErr := handleProcessHookRequest(mode, msg)
-		resp := processHookRPCMessage{
-			JSONRPC: processHookJSONRPCVersion,
-			ID:      msg.ID,
-		}
-		if rpcErr != nil {
-			resp.Error = rpcErr
-		} else if result != nil {
-			body, err := json.Marshal(result)
-			if err != nil {
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if err := handleProcessHookLine(mode, eventLog, encoder, line); err != nil {
 				return err
 			}
-			resp.Result = body
-		} else {
-			resp.Result = []byte("{}")
 		}
-
-		if err := encoder.Encode(resp); err != nil {
-			return err
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
 		}
 	}
+}
 
-	return scanner.Err()
+func handleProcessHookLine(
+	mode string,
+	eventLog string,
+	encoder *json.Encoder,
+	line []byte,
+) error {
+	var msg processHookRPCMessage
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return err
+	}
+
+	if msg.ID == 0 {
+		if msg.Method == "hook.runtime_event" && eventLog != "" {
+			var evt map[string]any
+			if err := json.Unmarshal(msg.Params, &evt); err == nil {
+				if kind, ok := evt["kind"].(string); ok {
+					_ = os.WriteFile(eventLog, []byte(kind+"\n"), 0o644)
+				}
+			}
+		}
+		return nil
+	}
+
+	if mode == "hang_before_tool" && msg.Method == "hook.before_tool" {
+		// Simulate an unresponsive external policy hook: never reply so the
+		// host must enforce its interceptor timeout.
+		return nil
+	}
+	if mode == "close_stdout_on_tool" && msg.Method == "hook.before_tool" {
+		// Drop stdout while keeping the child alive, then stall. The host must
+		// fail pending calls and terminate the now-unusable process.
+		_ = os.Stdout.Close()
+		time.Sleep(30 * time.Second)
+		return nil
+	}
+
+	result, rpcErr := handleProcessHookRequest(mode, msg)
+	resp := processHookRPCMessage{
+		JSONRPC: processHookJSONRPCVersion,
+		ID:      msg.ID,
+	}
+	if rpcErr != nil {
+		resp.Error = rpcErr
+	} else if result != nil {
+		body, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		resp.Result = body
+	} else {
+		resp.Result = []byte("{}")
+	}
+
+	return encoder.Encode(resp)
 }
 
 func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *processHookRPCError) {
@@ -402,6 +524,20 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 	case "hook.hello":
 		return map[string]any{"ok": true}, nil
 	case "hook.before_llm":
+		if mode == "large_response" {
+			var req map[string]any
+			if err := json.Unmarshal(msg.Params, &req); err != nil {
+				return nil, &processHookRPCError{Code: -32700, Message: err.Error()}
+			}
+			req["model"] = "process-model"
+			req["options"] = map[string]any{
+				"padding": strings.Repeat("x", 2*1024*1024),
+			}
+			return map[string]any{
+				"action":  HookActionModify,
+				"request": req,
+			}, nil
+		}
 		if mode != "rewrite" {
 			return map[string]any{"action": HookActionContinue}, nil
 		}

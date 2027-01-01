@@ -2,8 +2,10 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -20,8 +22,11 @@ import (
 
 const (
 	processHookJSONRPCVersion = "2.0"
-	processHookReadBufferSize = 1024 * 1024
-	processHookCloseTimeout   = 2 * time.Second
+	// processHookLargeMessageWarnSize is diagnostic only: hook messages
+	// legitimately carry full LLM requests/responses (including base64 media)
+	// and are not capped.
+	processHookLargeMessageWarnSize = 1024 * 1024
+	processHookCloseTimeout         = 2 * time.Second
 )
 
 type ProcessHookOptions struct {
@@ -431,42 +436,107 @@ func (ph *ProcessHook) send(ctx context.Context, msg processHookRPCMessage) erro
 }
 
 func (ph *ProcessHook) readLoop(stdout io.Reader) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), processHookReadBufferSize)
-
-	for scanner.Scan() {
-		var msg processHookRPCMessage
-		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
-			logger.WarnCF("hooks", "Failed to decode process hook message", map[string]any{
-				"hook":  ph.name,
-				"error": err.Error(),
-			})
-			continue
+	reader := bufio.NewReader(stdout)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			ph.handleMessageLine(line)
 		}
-		if msg.ID == 0 {
-			continue
-		}
-		ph.pendingMu.Lock()
-		respCh, ok := ph.pending[msg.ID]
-		if ok {
-			delete(ph.pending, msg.ID)
-		}
-		ph.pendingMu.Unlock()
-		if ok {
-			respCh <- msg
-			close(respCh)
+		if err != nil {
+			ph.handleReadTermination(err)
+			return
 		}
 	}
 }
 
-func (ph *ProcessHook) readStderr(stderr io.Reader) {
-	scanner := bufio.NewScanner(stderr)
-	scanner.Buffer(make([]byte, 0, 16*1024), processHookReadBufferSize)
-	for scanner.Scan() {
-		logger.WarnCF("hooks", "Process hook stderr", map[string]any{
-			"hook":   ph.name,
-			"stderr": scanner.Text(),
+func (ph *ProcessHook) handleMessageLine(line []byte) {
+	if len(line) > processHookLargeMessageWarnSize {
+		logger.WarnCF("hooks", "Process hook message line is large", map[string]any{
+			"hook":                 ph.name,
+			"bytes":                len(line),
+			"warn_threshold_bytes": processHookLargeMessageWarnSize,
 		})
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
+		return
+	}
+
+	var msg processHookRPCMessage
+	if err := json.Unmarshal(line, &msg); err != nil {
+		logger.WarnCF("hooks", "Failed to decode process hook message", map[string]any{
+			"hook":  ph.name,
+			"error": err.Error(),
+		})
+		return
+	}
+	if msg.ID == 0 {
+		return
+	}
+	ph.pendingMu.Lock()
+	respCh, ok := ph.pending[msg.ID]
+	if ok {
+		delete(ph.pending, msg.ID)
+	}
+	ph.pendingMu.Unlock()
+	if ok {
+		respCh <- msg
+		close(respCh)
+	}
+}
+
+func (ph *ProcessHook) handleReadTermination(err error) {
+	wasClosing := ph.closed.Load()
+	ph.closed.Store(true)
+
+	if errors.Is(err, io.EOF) {
+		if !wasClosing {
+			logger.WarnCF("hooks", "Process hook stdout closed", map[string]any{
+				"hook": ph.name,
+			})
+		}
+		err = errors.New("stdout closed")
+	} else {
+		logger.ErrorCF("hooks", "Failed to read process hook stdout", map[string]any{
+			"hook":  ph.name,
+			"error": err.Error(),
+		})
+		err = fmt.Errorf("read stdout: %w", err)
+	}
+	ph.failPending(err)
+
+	// Once stdout is gone the hook can no longer answer RPCs. Terminate the
+	// process instead of leaving it blocked on a full stdout pipe.
+	if !wasClosing {
+		ph.killProcess()
+	}
+}
+
+func (ph *ProcessHook) killProcess() {
+	if ph == nil || ph.cmd == nil || ph.cmd.Process == nil {
+		return
+	}
+	_ = ph.cmd.Process.Kill()
+}
+
+func (ph *ProcessHook) readStderr(stderr io.Reader) {
+	reader := bufio.NewReader(stderr)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			logger.WarnCF("hooks", "Process hook stderr", map[string]any{
+				"hook":   ph.name,
+				"stderr": strings.TrimRight(string(line), "\r\n"),
+			})
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				logger.WarnCF("hooks", "Failed to read process hook stderr", map[string]any{
+					"hook":  ph.name,
+					"error": err.Error(),
+				})
+			}
+			return
+		}
 	}
 }
 
