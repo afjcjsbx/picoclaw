@@ -1,18 +1,23 @@
 package common
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"strings"
+	"sync"
 )
 
 // FileMediaScheme starts a Message.Media entry that names a local file instead
-// of carrying its bytes: "pico-file:<mime>:<path>". It exists only in memory,
-// for the request being built; sessions keep media:// references.
+// of carrying its bytes. It exists only in memory, for the request being built;
+// sessions keep media:// references.
 //
 // Chat-completions providers (see providers.FileMediaCapable) write such a file
 // to the socket as base64 without ever holding it, so a request's memory no
@@ -20,18 +25,47 @@ import (
 // turned back into a data URL by MaterializeFileMedia before the call.
 const FileMediaScheme = "pico-file:"
 
-// FileMediaRef builds the Media entry for a local file of the given MIME type.
-func FileMediaRef(mime, path string) string { return FileMediaScheme + mime + ":" + path }
+// fileMediaKey signs refs minted by this process. A literal "pico-file:" entry
+// read from a session, import, hook, or any other untrusted input cannot carry
+// a valid signature, so it can never make a provider open an arbitrary path.
+var fileMediaKey = sync.OnceValue(func() []byte {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return key
+})
 
-// ParseFileMediaRef splits a FileMediaRef entry. A MIME type never contains a
-// colon, so the first one ends it and the rest, colons included, is the path.
+func fileMediaSignature(mime, path string) string {
+	mac := hmac.New(sha256.New, fileMediaKey())
+	_, _ = mac.Write([]byte(mime))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(path))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// FileMediaRef builds the signed Media entry for a local file of the given MIME
+// type: "pico-file:<signature>:<mime>:<path>". The signature is per-process, so
+// the entry is valid only in the process that minted it.
+func FileMediaRef(mime, path string) string {
+	return FileMediaScheme + fileMediaSignature(mime, path) + ":" + mime + ":" + path
+}
+
+// ParseFileMediaRef verifies and splits a FileMediaRef entry. A MIME type never
+// contains a colon, so the first one ends it and the rest, colons included, is
+// the path.
 func ParseFileMediaRef(entry string) (mime, path string, ok bool) {
 	rest, found := strings.CutPrefix(entry, FileMediaScheme)
 	if !found {
 		return "", "", false
 	}
+	sig, rest, found := strings.Cut(rest, ":")
+	if !found || sig == "" {
+		return "", "", false
+	}
 	mime, path, found = strings.Cut(rest, ":")
 	if !found || mime == "" || path == "" {
+		return "", "", false
+	}
+	if !hmac.Equal([]byte(sig), []byte(fileMediaSignature(mime, path))) {
 		return "", "", false
 	}
 	return mime, path, true
@@ -195,6 +229,10 @@ func MaterializeFileMedia(messages []Message) []Message {
 		for _, entry := range m.Media {
 			mime, path, ok := ParseFileMediaRef(entry)
 			if !ok {
+				if strings.HasPrefix(entry, FileMediaScheme) {
+					log.Printf("common: dropping invalid media file reference")
+					continue
+				}
 				media = append(media, entry)
 				continue
 			}

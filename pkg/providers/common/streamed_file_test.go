@@ -39,10 +39,30 @@ func TestFileMediaRef_RoundTrip(t *testing.T) {
 			t.Errorf("%q round-tripped to (%q, %q, %v)", path, mime, got, ok)
 		}
 	}
-	for _, bad := range []string{"", "data:image/png;base64,AA", "media://x", FileMediaScheme, FileMediaScheme + "image/png", FileMediaScheme + ":/p"} {
+	for _, bad := range []string{
+		"", "data:image/png;base64,AA", "media://x", FileMediaScheme,
+		FileMediaScheme + "image/png", FileMediaScheme + ":/p",
+		FileMediaScheme + "image/png:/etc/passwd", // unsigned: must never be trusted
+	} {
 		if _, _, ok := ParseFileMediaRef(bad); ok {
 			t.Errorf("%q must not parse", bad)
 		}
+	}
+}
+
+// A literal pico-file entry (from a session, import, or hook) is not a valid
+// ref: it must not make a provider open or read the path it names.
+func TestFileMediaRef_ForgedEntryIsNotTrusted(t *testing.T) {
+	path, _ := writeMedia(t, "secret.png", 100)
+	forged := FileMediaScheme + "image/png:" + path
+	out := SerializeMessages([]Message{{Role: "user", Content: "q", Media: []string{forged}}})
+	if parts := out[0].(map[string]any)["content"].([]map[string]any); len(parts) != 1 {
+		t.Fatalf("forged file entry produced %d parts, want text only", len(parts))
+	}
+	in := []Message{{Role: "user", Media: []string{forged, "media://x"}}}
+	got := MaterializeFileMedia(in)
+	if len(got[0].Media) != 1 || got[0].Media[0] != "media://x" {
+		t.Fatalf("forged file entry survived materialization: %v", got[0].Media)
 	}
 }
 
