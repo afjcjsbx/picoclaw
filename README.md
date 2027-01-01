@@ -168,7 +168,7 @@ make install
 <details>
 <summary><b>Custom channel builds</b></summary>
 
-The default build includes every channel. Custom channel selection, optional Seahorse builds, SQLite caveats, and measured binary sizes are documented in the [Custom Builds Guide](docs/guides/custom-builds.md). For example, this builds with Telegram only:
+The default build includes every built-in channel, including Mail. When using `custom_channels`, add `channel_mail` to include the mail driver (see the [Custom Builds Guide](docs/guides/custom-builds.md), which also covers optional Seahorse builds, SQLite caveats and measured binary sizes). For example, this builds with Telegram only:
 
 ```bash
 make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram'
