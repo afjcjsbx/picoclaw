@@ -117,6 +117,8 @@ Subject: <subject>
 
 The body is the `text/plain` part; failing that the HTML part with its markup removed; failing that the first text attachment. Other attachments are saved under `<workspace>/attachments/<message-id>/`, announced as `[file: name]` and handed to the agent as media. Attachments beyond `max_attachment_bytes` are skipped and the agent is told how many.
 
+If the body starts with `/` or `!`, the command is passed through without the `Subject:` prefix so slash commands such as `/help`, `/new` and `/stop` work over mail. The subject stays available in the message context for threaded replies.
+
 ---
 
 ## 🔐 Who may write

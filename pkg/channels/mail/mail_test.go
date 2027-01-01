@@ -361,6 +361,21 @@ func TestDispatch_ReplyTo(t *testing.T) {
 	}
 }
 
+func TestDispatch_SlashCommandIsFirstToken(t *testing.T) {
+	c, mb := newTestChannel(t, nil)
+	pm := parsed("alice@example.org", "ignored subject", "/help me")
+	if err := c.dispatch(context.Background(), pm, 1); err != nil {
+		t.Fatal(err)
+	}
+	m := nextInbound(t, mb)
+	if m.Content != "/help me" {
+		t.Fatalf("content = %q, want the command body first", m.Content)
+	}
+	if m.Context.Raw["subject"] != "ignored subject" {
+		t.Fatalf("subject lost from context: %v", m.Context.Raw)
+	}
+}
+
 func TestDispatch_DedupsByMessageID(t *testing.T) {
 	c, mb := newTestChannel(t, nil)
 	ctx := context.Background()

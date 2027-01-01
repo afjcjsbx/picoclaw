@@ -18,6 +18,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/identity"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
@@ -260,7 +261,11 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 	}
 
 	content := "Subject: " + pm.subject + "\n\n" + pm.body
-	if len(notes) > 0 {
+	if commands.HasCommandPrefix(pm.body) {
+		// Slash commands are recognized from the first token, so do not put
+		// the subject line in front of a command in the mail body.
+		content = pm.body
+	} else if len(notes) > 0 {
 		content += "\n\n" + strings.Join(notes, "\n")
 	}
 
