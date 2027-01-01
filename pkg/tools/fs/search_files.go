@@ -73,6 +73,7 @@ func (t *SearchFilesTool) Name() string { return "search_files" }
 func (t *SearchFilesTool) Description() string {
 	return "Search file contents or filenames; use instead of grep/rg/find/ls. " +
 		"target='content': regex search, files_only/count/context output. target='files': glob/substring names (empty pattern lists files). " +
+		"Use limit, context and output_mode instead of piping grep through head/tail or sed. " +
 		"Skips .gitignore/.ignore paths, system files and folders, and binary files (NUL in first 8 KiB); other encodings are searched. " +
 		"Credential-like tokens are replaced with [FILTERED]. Supports pagination. " +
 		"On macOS, searches above your home directory skip TCC-protected folders; target one directly to include it. Searches the configured readable sandbox."
