@@ -188,6 +188,50 @@ func (r *base64FileReader) Close() error {
 	return err
 }
 
+type mediaWireKind int
+
+const (
+	mediaWireImage mediaWireKind = iota
+	mediaWireVideo
+	mediaWireAudio
+)
+
+// classifyMediaMIME maps a MIME type to the chat-completions content kind and,
+// for audio, the normalized format name expected by input_audio.
+func classifyMediaMIME(mime string) (kind mediaWireKind, audioFormat string, ok bool) {
+	lower := strings.ToLower(strings.TrimSpace(mime))
+	switch {
+	case strings.HasPrefix(lower, "image/"):
+		return mediaWireImage, "", true
+	case strings.HasPrefix(lower, "video/"):
+		return mediaWireVideo, "", true
+	case strings.HasPrefix(lower, "audio/"):
+		format, _, _ := strings.Cut(strings.TrimPrefix(lower, "audio/"), ";")
+		format = normalizeAudioFormat(format)
+		if format == "" {
+			return 0, "", false
+		}
+		return mediaWireAudio, format, true
+	}
+	return 0, "", false
+}
+
+// mediaWirePart builds the chat-completions content part for a classified
+// media item; payload is the streamed URL or base64 value.
+func mediaWirePart(kind mediaWireKind, audioFormat string, payload any) map[string]any {
+	switch kind {
+	case mediaWireImage:
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": payload}}
+	case mediaWireVideo:
+		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": payload}}
+	default:
+		return map[string]any{
+			"type":        "input_audio",
+			"input_audio": map[string]any{"data": payload, "format": audioFormat},
+		}
+	}
+}
+
 // fileMediaPart is the chat-completions content part for a file media entry,
 // or nil when the type is unsupported or the file is unreadable.
 func fileMediaPart(mime, path string) map[string]any {
@@ -196,30 +240,24 @@ func fileMediaPart(mime, path string) map[string]any {
 		log.Printf("common: skipping media file: %v", err)
 		return nil
 	}
+	kind, format, ok := classifyMediaMIME(mime)
+	if !ok {
+		log.Printf("common: skipping media file of unsupported type %q", mime)
+		return nil
+	}
+	if kind == mediaWireAudio {
+		if info.Size() == 0 {
+			log.Printf("common: skipping empty audio file %q", path)
+			return nil
+		}
+		return mediaWirePart(kind, format, newStreamedFile(path, ""))
+	}
 	header := "data:" + mime + ";base64,"
 	if !isStreamedSafe(header) {
 		log.Printf("common: skipping media file with unsafe MIME type %q", mime)
 		return nil
 	}
-	switch {
-	case strings.HasPrefix(mime, "image/"):
-		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": newStreamedFile(path, header)}}
-	case strings.HasPrefix(mime, "video/"):
-		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": newStreamedFile(path, header)}}
-	case strings.HasPrefix(mime, "audio/"):
-		format, _, _ := strings.Cut(strings.TrimPrefix(mime, "audio/"), ";")
-		format = normalizeAudioFormat(format)
-		if format == "" || info.Size() == 0 {
-			log.Printf("common: skipping empty or unsupported audio file %q", path)
-			return nil
-		}
-		return map[string]any{
-			"type":        "input_audio",
-			"input_audio": map[string]any{"data": newStreamedFile(path, ""), "format": format},
-		}
-	}
-	log.Printf("common: skipping media file of unsupported type %q", mime)
-	return nil
+	return mediaWirePart(kind, format, newStreamedFile(path, header))
 }
 
 // MaterializeFileMedia replaces every file media entry with the equivalent data

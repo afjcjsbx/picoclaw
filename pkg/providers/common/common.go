@@ -229,33 +229,8 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 				}
 				continue
 			}
-			if strings.HasPrefix(mediaURL, "data:video/") {
-				parts = append(parts, map[string]any{
-					"type": "video_url",
-					"video_url": map[string]any{
-						"url": NewStreamedString(mediaURL),
-					},
-				})
-				continue
-			}
-			if strings.HasPrefix(mediaURL, "data:image/") {
-				parts = append(parts, map[string]any{
-					"type": "image_url",
-					"image_url": map[string]any{
-						"url": NewStreamedString(mediaURL),
-					},
-				})
-				continue
-			}
-
-			if format, data, ok := ParseDataAudioURL(mediaURL); ok {
-				parts = append(parts, map[string]any{
-					"type": "input_audio",
-					"input_audio": map[string]any{
-						"data":   NewStreamedString(data),
-						"format": format,
-					},
-				})
+			if part, ok := dataURLMediaPart(mediaURL); ok {
+				parts = append(parts, part)
 			}
 		}
 
@@ -275,6 +250,22 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 		out = append(out, msg)
 	}
 	return out
+}
+
+// dataURLMediaPart converts a data-URL Media entry into its chat-completions
+// content part, or reports false when the entry is not a supported media URL.
+func dataURLMediaPart(mediaURL string) (map[string]any, bool) {
+	switch {
+	case strings.HasPrefix(mediaURL, "data:video/"):
+		return mediaWirePart(mediaWireVideo, "", NewStreamedString(mediaURL)), true
+	case strings.HasPrefix(mediaURL, "data:image/"):
+		return mediaWirePart(mediaWireImage, "", NewStreamedString(mediaURL)), true
+	}
+	format, data, ok := ParseDataAudioURL(mediaURL)
+	if !ok {
+		return nil, false
+	}
+	return mediaWirePart(mediaWireAudio, format, NewStreamedString(data)), true
 }
 
 func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToolCall {
