@@ -31,10 +31,12 @@ type GeminiPart struct {
 	FunctionResponse      *GeminiFunctionResponse `json:"functionResponse,omitempty"`
 }
 
-// GeminiInlineData wraps base64-encoded binary data for Gemini.
+// GeminiInlineData wraps base64-encoded binary data for Gemini. Data is a
+// string for values already in memory, or a *StreamedFile when the bytes are
+// streamed from a file media ref.
 type GeminiInlineData struct {
 	MIMEType    string `json:"mimeType"`
-	Data        string `json:"data"`
+	Data        any    `json:"data"`
 	DisplayName string `json:"displayName,omitempty"`
 }
 

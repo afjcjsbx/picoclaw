@@ -190,7 +190,9 @@ type SerializeOptions struct {
 
 // SerializeMessages converts internal Message structs to the OpenAI wire format.
 //   - Strips SystemParts (unknown to third-party endpoints)
-//   - Converts messages with Media to multipart content format (text + image_url parts)
+//   - Converts messages with Media to multipart content format (text + image_url,
+//     video_url and input_audio parts). A Media entry may be a data URL or a
+//     file media ref; the latter is streamed from disk when the request is sent
 //   - Preserves ToolCallID, ToolCalls, and ReasoningContent for all messages
 func SerializeMessages(messages []Message) []any {
 	return SerializeMessagesWithOptions(messages, SerializeOptions{})
@@ -221,24 +223,14 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 			})
 		}
 		for _, mediaURL := range m.Media {
-			if strings.HasPrefix(mediaURL, "data:image/") {
-				parts = append(parts, map[string]any{
-					"type": "image_url",
-					"image_url": map[string]any{
-						"url": mediaURL,
-					},
-				})
+			if ref, ok := ParseFileMediaRef(mediaURL); ok {
+				if part := fileMediaPart(ref); part != nil {
+					parts = append(parts, part)
+				}
 				continue
 			}
-
-			if format, data, ok := ParseDataAudioURL(mediaURL); ok {
-				parts = append(parts, map[string]any{
-					"type": "input_audio",
-					"input_audio": map[string]any{
-						"data":   data,
-						"format": format,
-					},
-				})
+			if part, ok := dataURLMediaPart(mediaURL); ok {
+				parts = append(parts, part)
 			}
 		}
 
@@ -258,6 +250,22 @@ func SerializeMessagesWithOptions(messages []Message, opts SerializeOptions) []a
 		out = append(out, msg)
 	}
 	return out
+}
+
+// dataURLMediaPart converts a data-URL Media entry into its chat-completions
+// content part, or reports false when the entry is not a supported media URL.
+func dataURLMediaPart(mediaURL string) (map[string]any, bool) {
+	switch {
+	case strings.HasPrefix(mediaURL, "data:video/"):
+		return mediaWirePart(mediaWireVideo, "", mediaURL), true
+	case strings.HasPrefix(mediaURL, "data:image/"):
+		return mediaWirePart(mediaWireImage, "", mediaURL), true
+	}
+	format, data, ok := ParseDataAudioURL(mediaURL)
+	if !ok {
+		return nil, false
+	}
+	return mediaWirePart(mediaWireAudio, format, data), true
 }
 
 func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToolCall {
@@ -755,9 +763,11 @@ func WithStreamedStrings() JSONRequestOption {
 // body for retries on a stale keep-alive connection and 307/308 redirects by
 // re-encoding v; v must not be mutated while the request is in flight.
 //
-// With WithStreamedStrings, large escape-free strings are written from where
-// they already live and the request carries an exact Content-Length, which
-// also suits gateways that reject chunked uploads.
+// With WithStreamedStrings, large escape-free strings and streamed media files
+// are written from where they already live and the request carries an exact
+// Content-Length, which also suits gateways that reject chunked uploads. A
+// streamed file captures its size when its ref is serialized, so a replay
+// reopens it for the same bytes and keeps that length even if the file changed.
 //
 // If the request cannot be built, the body is closed so the encoder goroutine
 // does not stay blocked on a pipe nobody will ever read.

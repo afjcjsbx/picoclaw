@@ -1,15 +1,21 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 func TestGeminiProvider_ChatSeparatesThoughtAndToolCall(t *testing.T) {
@@ -1209,5 +1215,93 @@ func TestGeminiProvider_ChatFallsBackToDeterministicCallID(t *testing.T) {
 	}
 	if !strings.HasPrefix(first.ToolCalls[0].ID, "call_search_") {
 		t.Fatalf("fallback id = %q, want call_search_ prefix", first.ToolCalls[0].ID)
+	}
+}
+
+// A file media ref is streamed into inlineData without holding the file in
+// memory, on both Chat and ChatStream, with an exact Content-Length.
+func TestGeminiProvider_FileMediaIsStreamedFromDisk(t *testing.T) {
+	image := bytes.Repeat([]byte{0x89, 'P', 'N', 'G', 1, 2, 3}, 40<<10)
+	imagePath := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(imagePath, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	messages := []Message{{Role: "user", Content: "look", Media: []string{
+		common.NewFileMediaRef("image/png", imagePath),
+	}}}
+
+	type capture struct {
+		length  int64
+		chunked bool
+		body    []byte
+	}
+	var (
+		mu       sync.Mutex
+		captures []capture
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		captures = append(captures, capture{
+			length:  r.ContentLength,
+			chunked: len(r.TransferEncoding) > 0,
+			body:    body,
+		})
+		mu.Unlock()
+		if strings.Contains(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"seen\"}]},\"finishReason\":\"STOP\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"seen"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer server.Close()
+
+	p := NewGeminiProvider("key", server.URL, "", "", 0, nil, nil)
+	if !p.AcceptsFileMedia() {
+		t.Fatal("the Gemini provider must accept file media")
+	}
+	if resp, err := p.Chat(t.Context(), messages, nil, "gemini-2.5-flash", nil); err != nil || resp.Content != "seen" {
+		t.Fatalf("Chat = %v, %v", resp, err)
+	}
+	if resp, err := p.ChatStream(t.Context(), messages, nil, "gemini-2.5-flash", nil, func(string) {}); err != nil ||
+		resp.Content != "seen" {
+		t.Fatalf("ChatStream = %v, %v", resp, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captures) != 2 {
+		t.Fatalf("captured %d requests, want 2", len(captures))
+	}
+	for i, c := range captures {
+		if c.chunked || c.length != int64(len(c.body)) {
+			t.Fatalf("request %d: chunked=%v Content-Length=%d body=%d", i, c.chunked, c.length, len(c.body))
+		}
+		var req struct {
+			Contents []struct {
+				Parts []struct {
+					InlineData struct {
+						MIMEType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.Unmarshal(c.body, &req); err != nil {
+			t.Fatalf("request %d is not valid JSON: %v", i, err)
+		}
+		var gotMIME, gotData string
+		for _, content := range req.Contents {
+			for _, part := range content.Parts {
+				if part.InlineData.MIMEType != "" {
+					gotMIME, gotData = part.InlineData.MIMEType, part.InlineData.Data
+				}
+			}
+		}
+		if gotMIME != "image/png" || gotData != base64.StdEncoding.EncodeToString(image) {
+			t.Fatalf("request %d: inlineData = %q, %d chars", i, gotMIME, len(gotData))
+		}
 	}
 }

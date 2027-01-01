@@ -22,6 +22,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/memlimit"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/providers/common"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
@@ -97,6 +98,11 @@ type mediaResolveOptions struct {
 	// audioMIMEOK reports whether the serving model's wire format can carry a
 	// clip of the given canonical MIME type. Nil accepts every audio type.
 	audioMIMEOK func(mime string) bool
+	// lazyFiles keeps an image that is sent as is (not downscaled) as a file
+	// reference instead of reading and base64-encoding it here. It is only for
+	// messages headed to providers.MessagesForProvider, which streams the file
+	// to the endpoint or inlines it for providers that cannot.
+	lazyFiles bool
 }
 
 // resolveMediaRefsWithOptions is resolveMediaRefs with explicit vision options.
@@ -250,12 +256,34 @@ func resolveMediaRefsWithOptions(
 // downscaling it when a vision dimension cap is configured. The size limit
 // applies to the payload actually sent, so an oversized original that
 // downscales under opts.maxSize is still inlined. Returns empty string if the
-// payload exceeds opts.maxSize or encoding fails.
+// payload exceeds opts.maxSize or encoding fails. With opts.lazyFiles, an image
+// that is not downscaled comes back as a file reference (common.NewFileMediaRef)
+// and is not read at all.
 func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaResolveOptions) string {
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
 		return dataURL
 	}
+	if opts.lazyFiles {
+		if mediaFileTooLarge(localPath, info.Size(), opts.maxSize) {
+			return ""
+		}
+		return common.NewFileMediaRef(mime, localPath)
+	}
 	return encodeFileToDataURL(localPath, mime, info, opts.maxSize)
+}
+
+// mediaFileTooLarge reports whether a media payload exceeds maxSize bytes,
+// logging why it was skipped.
+func mediaFileTooLarge(localPath string, size int64, maxSize int) bool {
+	if size <= int64(maxSize) {
+		return false
+	}
+	logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
+		"path":     localPath,
+		"size":     size,
+		"max_size": maxSize,
+	})
+	return true
 }
 
 // canonicalAudioMIME normalizes audio metadata to an audio/* MIME type for
@@ -325,12 +353,7 @@ func canonicalAudioMIME(localPath, mime string, meta media.MediaMeta) (string, b
 // payloads above maxSize bytes. Returns an empty string when the file is too
 // large or cannot be encoded.
 func encodeFileToDataURL(localPath, mime string, info os.FileInfo, maxSize int) string {
-	if info.Size() > int64(maxSize) {
-		logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
-			"path":     localPath,
-			"size":     info.Size(),
-			"max_size": maxSize,
-		})
+	if mediaFileTooLarge(localPath, info.Size(), maxSize) {
 		return ""
 	}
 

@@ -240,6 +240,9 @@ type Attachment struct {
 	ContentType string `json:"content_type,omitempty"`
 }
 
+// Message.Media holds media:// references in stored history. In a request being
+// built it may also hold data URLs and, in memory only, signed file entries
+// (see providers/common.NewFileMediaRef).
 type Message struct {
 	Role             string         `json:"role"`
 	Content          string         `json:"content"`
