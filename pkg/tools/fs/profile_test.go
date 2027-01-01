@@ -1,6 +1,9 @@
 package fstools
 
 import (
+	"context"
+	"encoding/base64"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -38,6 +41,40 @@ func TestReadFilePortableProfile(t *testing.T) {
 	)
 	if !ok || failed.Result["error"] != "missing" {
 		t.Fatalf("failed = %+v", failed)
+	}
+}
+
+func TestReadFilePortableBinaryProfile(t *testing.T) {
+	root := t.TempDir()
+	payload := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00}
+	if err := os.WriteFile(filepath.Join(root, "blob.bin"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewReadFileAutoTool(root, true, 1024, 10, 100)
+	args := map[string]any{"path": "blob.bin", "offset": 0, "length": 12}
+	result := tool.Execute(context.Background(), args)
+	if result.IsError {
+		t.Fatalf("read failed: %s", result.ForLLM)
+	}
+	profile, ok := tool.PortableToolProfileResult(args, result)
+	if !ok {
+		t.Fatal("missing file.read profile")
+	}
+	content, _ := profile.Result["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("content = %+v", profile.Result["content"])
+	}
+	block, _ := content[0].(map[string]any)
+	if block["type"] != "binary" || block["media_type"] != "image/png" {
+		t.Fatalf("binary block = %+v", block)
+	}
+	encoded, _ := block["data"].(string)
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded) != string(payload) {
+		t.Fatalf("decoded = %v, want %v", decoded, payload)
 	}
 }
 

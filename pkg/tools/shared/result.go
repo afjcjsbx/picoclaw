@@ -142,6 +142,10 @@ type ToolResult struct {
 	// WebFetchProfile carries the HTTP status and returned content of a web
 	// fetch. Nil when the HTTP response status is unavailable.
 	WebFetchProfile *WebFetchProfileResult `json:"-"`
+
+	// FileReadProfile carries the raw returned bytes and media type when a
+	// read_file call returned binary content.
+	FileReadProfile *FileReadProfileResult `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

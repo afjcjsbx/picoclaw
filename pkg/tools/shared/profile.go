@@ -43,6 +43,13 @@ type WebSearchProfileResult struct {
 	Items []WebSearchProfileItem
 }
 
+// FileReadProfileResult carries binary read bytes for the portable file.read
+// profile. Nil for text reads and failures.
+type FileReadProfileResult struct {
+	BinaryData []byte
+	MediaType  string
+}
+
 // WebFetchProfileResult carries the structured web.fetch result used by the
 // portable PostToolUse web.fetch profile.
 type WebFetchProfileResult struct {

@@ -1,6 +1,7 @@
 package fstools
 
 import (
+	"encoding/base64"
 	"path/filepath"
 	"strings"
 
@@ -96,6 +97,18 @@ func (t *ReadFileTool) PortableToolProfileResult(
 	projected := map[string]any{}
 	if result.IsError {
 		projected["error"] = result.ContentForLLM()
+	} else if result.FileReadProfile != nil && len(result.FileReadProfile.BinaryData) > 0 {
+		mediaType := result.FileReadProfile.MediaType
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		projected["content"] = []any{
+			map[string]any{
+				"type":       "binary",
+				"media_type": mediaType,
+				"data":       base64.StdEncoding.EncodeToString(result.FileReadProfile.BinaryData),
+			},
+		}
 	} else {
 		projected["content"] = []any{
 			map[string]any{"type": "text", "text": result.ContentForLLM()},

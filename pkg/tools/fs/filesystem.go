@@ -792,7 +792,18 @@ func (t *byteReadTool) readPage(ctx context.Context, args map[string]any) *ToolR
 	// reaches the model. The header above is built from the raw byte counts,
 	// so the reported range and the pagination offsets stay valid.
 	t.dedup.record(dedupKey)
-	return newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
+	result := newReadFileResult(header+"\n\n"+redactSecrets(string(data)), isProtectedArtifact)
+	if isBinaryReadFileData(data) {
+		mediaType := http.DetectContentType(data)
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		result.FileReadProfile = &toolshared.FileReadProfileResult{
+			BinaryData: append([]byte(nil), data...),
+			MediaType:  mediaType,
+		}
+	}
+	return result
 }
 
 func (t *lineReadTool) readPage(ctx context.Context, args map[string]any) *ToolResult {
