@@ -99,7 +99,6 @@ const fileChunk = 3 * 8192
 // afterwards. If the file shrinks or disappears while the request is in flight,
 // reading fails and so does the request.
 type StreamedFile struct {
-	blobID
 	path   string
 	header string
 	raw    int64
@@ -107,13 +106,13 @@ type StreamedFile struct {
 }
 
 func newStreamedFile(path, header string) *StreamedFile {
-	return &StreamedFile{blobID: newBlobID(), path: path, header: header}
+	return &StreamedFile{path: path, header: header}
 }
 
 // newStreamedFileSized is newStreamedFile with the file's raw size already
 // captured by the caller, so preparing the request never stats the file again.
 func newStreamedFileSized(path, header string, raw int64) *StreamedFile {
-	return &StreamedFile{blobID: newBlobID(), path: path, header: header, raw: raw, sized: true}
+	return &StreamedFile{path: path, header: header, raw: raw, sized: true}
 }
 
 // prepare returns the fixed length and opener for the body. An unsized file
@@ -134,9 +133,6 @@ func (b *StreamedFile) prepare() (int64, func() io.ReadCloser, error) {
 }
 
 func (b *StreamedFile) MarshalJSON() ([]byte, error) {
-	if b.armed.Load() {
-		return []byte(b.placeholder()), nil
-	}
 	text, err := readDataURL(b)
 	if err != nil {
 		return nil, err
@@ -300,7 +296,7 @@ func fileMediaPart(ref FileMediaRef) map[string]any {
 		return mediaWirePart(kind, format, newStreamedFileSized(ref.Path, "", info.Size()))
 	}
 	header := "data:" + ref.MIME + ";base64,"
-	if !isStreamedSafe(header) {
+	if !streamedSafeBytes(header) {
 		log.Printf("common: skipping media file with unsafe MIME type %q", ref.MIME)
 		return nil
 	}

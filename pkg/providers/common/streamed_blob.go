@@ -19,10 +19,6 @@ import (
 // encoder's copy is noise, and small requests keep the exact pre-existing path.
 const streamedStringMin = 64 << 10
 
-// streamedMaxDepth bounds the walk for blobs; a blob nested deeper is still
-// sent, just encoded normally.
-const streamedMaxDepth = 32
-
 var (
 	streamedNonce = sync.OnceValue(func() string {
 		var b [8]byte
@@ -30,235 +26,276 @@ var (
 		return hex.EncodeToString(b[:])
 	})
 	streamedSerial atomic.Uint64
-
-	// streamedSafe marks the bytes json.Encoder would copy verbatim: base64,
-	// plus the punctuation of a data URL header. No quote, backslash, control,
-	// HTML or non-ASCII byte, so the raw text is also its JSON string body.
-	streamedSafe = func() (t [256]bool) {
-		for _, c := range " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=:;,.-_" {
-			t[c] = true
-		}
-		return t
-	}()
 )
 
-// streamedBlob is a JSON string value too large to encode in memory: the
-// request is encoded around a placeholder, and the text between the string's
-// quotes is written from open() instead.
-type streamedBlob interface {
-	json.Marshaler
-	// arm switches MarshalJSON between the placeholder (true) and the real
-	// string (false). NewJSONRequest arms a blob only while encoding the skeleton.
-	arm(on bool)
-	placeholder() string
-	// prepare fixes what will be sent: the length of the text between the
-	// quotes, and a function that opens it. Nothing is opened until the first
-	// Read of what open returns, and its Close releases whatever was. The
-	// length is read once, so a body can never disagree with it.
-	prepare() (length int64, open func() io.ReadCloser, err error)
+// streamedSafeByte reports whether encoding/json copies c verbatim inside a
+// JSON string with HTML escaping enabled. Printable ASCII other than the quote,
+// backslash and HTML-escaped bytes is safe; control, non-ASCII, U+2028/U+2029
+// and invalid UTF-8 are rejected.
+func streamedSafeByte(c byte) bool {
+	return c >= 0x20 && c < 0x7f &&
+		c != '"' && c != '\\' && c != '<' && c != '>' && c != '&'
 }
 
-var streamedBlobType = reflect.TypeFor[streamedBlob]()
-
-// blobID is the identity and armed state shared by every streamedBlob.
-type blobID struct {
-	id    uint64
-	armed atomic.Bool
-}
-
-func newBlobID() blobID { return blobID{id: streamedSerial.Add(1)} }
-
-func (b *blobID) arm(on bool) { b.armed.Store(on) }
-
-// placeholder is the JSON string (quotes included) the skeleton carries in the
-// blob's place. The per-process random nonce keeps request content from ever
-// forging it.
-func (b *blobID) placeholder() string {
-	return `"~pico-stream:` + streamedNonce() + ":" + strconv.FormatUint(b.id, 10) + `~"`
-}
-
-// StreamedString is a large base64 payload already held in memory (a data URL,
-// or the data of an input_audio part) that NewJSONRequest writes to the wire in
-// chunks.
-//
-// json.Encoder.Encode is not incremental: a 20 MiB string costs another 20 MiB
-// buffer while it is encoded. Here the request is encoded around the string,
-// which is then written straight from where it already lives, so the extra
-// copy never exists and the exact Content-Length is known up front.
-//
-// Anything that encodes a StreamedString without going through NewJSONRequest
-// (json.Marshal in a test, a debug dump) still gets the plain string.
-type StreamedString struct {
-	blobID
-	s string
-}
-
-// isStreamedSafe reports whether s can be written verbatim between JSON quotes:
-// base64, data URL punctuation and spaces, with no byte json.Encoder escapes.
-func isStreamedSafe(s string) bool {
+// streamedSafeBytes reports whether every byte of s is written verbatim inside
+// a JSON string. Unlike streamedSafeString it has no size threshold, so media
+// headers built from untrusted MIME types can be checked with it too.
+func streamedSafeBytes(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if !streamedSafe[s[i]] {
+		if !streamedSafeByte(s[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-// NewStreamedString returns s wrapped for streaming when it is big and needs no
-// JSON escaping, and s itself otherwise.
-func NewStreamedString(s string) any {
-	if len(s) < streamedStringMin || !isStreamedSafe(s) {
-		return s
+type streamedBlob struct {
+	placeholder string
+	s           string
+	length      int64
+	open        func() io.ReadCloser
+}
+
+func (b streamedBlob) reader() io.ReadCloser {
+	if b.open != nil {
+		return b.open()
 	}
-	return &StreamedString{blobID: newBlobID(), s: s}
+	return io.NopCloser(strings.NewReader(b.s))
 }
 
-func (b *StreamedString) prepare() (int64, func() io.ReadCloser, error) {
-	return int64(len(b.s)), func() io.ReadCloser { return io.NopCloser(strings.NewReader(b.s)) }, nil
+func newStreamedPlaceholder() string {
+	return `~pico-stream:` + streamedNonce() + ":" + strconv.FormatUint(streamedSerial.Add(1), 10) + `~`
 }
 
-func (b *StreamedString) MarshalJSON() ([]byte, error) {
-	if b.armed.Load() {
-		return []byte(b.placeholder()), nil
-	}
-	return json.Marshal(b.s)
+func streamedSafeString(s string) bool {
+	return len(s) >= streamedStringMin && streamedSafeBytes(s)
 }
 
-// collectStreamed appends every streamedBlob reachable from v that json would
-// encode.
-func collectStreamed(v reflect.Value, depth int, out []streamedBlob) []streamedBlob {
-	if depth > streamedMaxDepth {
-		return out
+type visitKey struct {
+	kind reflect.Kind
+	typ  reflect.Type
+	ptr  uintptr
+}
+
+// cloneForStreaming rebuilds the containers of v with each large, escape-free
+// string replaced by a placeholder, recording the real string in blobs. It
+// returns the original v and false when no string needs streaming.
+//
+// The traversal mirrors how encoding/json reaches values: exported struct
+// fields and map values (never keys, whose sort order must not change).
+func cloneForStreaming(
+	v reflect.Value,
+	active map[visitKey]bool,
+	blobs *[]streamedBlob,
+) (reflect.Value, bool) {
+	if !v.IsValid() {
+		return v, false
 	}
 	switch v.Kind() {
 	case reflect.Interface:
-		if !v.IsNil() {
-			out = collectStreamed(v.Elem(), depth+1, out)
+		if v.IsNil() {
+			return v, false
 		}
+		elem, changed := cloneForStreaming(v.Elem(), active, blobs)
+		if !changed {
+			return v, false
+		}
+		if !elem.Type().AssignableTo(v.Type()) {
+			return v, false
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(elem)
+		return out, true
 	case reflect.Pointer:
 		if v.IsNil() {
-			return out
+			return v, false
 		}
-		if v.Type().Implements(streamedBlobType) {
-			return append(out, v.Interface().(streamedBlob))
-		}
-		out = collectStreamed(v.Elem(), depth+1, out)
-	case reflect.Map:
-		for it := v.MapRange(); it.Next(); {
-			out = collectStreamed(it.Value(), depth+1, out)
-		}
-	case reflect.Slice, reflect.Array:
-		switch v.Type().Elem().Kind() {
-		case reflect.Interface, reflect.Map, reflect.Slice, reflect.Array, reflect.Pointer, reflect.Struct:
-			for i := 0; i < v.Len(); i++ {
-				out = collectStreamed(v.Index(i), depth+1, out)
+		if v.CanInterface() {
+			if sf, ok := v.Interface().(*StreamedFile); ok {
+				n, open, err := sf.prepare()
+				if err != nil {
+					return v, false
+				}
+				placeholder := newStreamedPlaceholder()
+				*blobs = append(*blobs, streamedBlob{placeholder: placeholder, length: n, open: open})
+				return reflect.ValueOf(placeholder), true
 			}
 		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v, false
+		}
+		active[key] = true
+		elem, changed := cloneForStreaming(v.Elem(), active, blobs)
+		delete(active, key)
+		if !changed {
+			return v, false
+		}
+		out := reflect.New(v.Type().Elem())
+		out.Elem().Set(elem)
+		return out, true
+	case reflect.Map:
+		if v.IsNil() {
+			return v, false
+		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v, false
+		}
+		active[key] = true
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		changed := false
+		for it := v.MapRange(); it.Next(); {
+			value, valueChanged := cloneForStreaming(it.Value(), active, blobs)
+			if valueChanged && !value.Type().AssignableTo(v.Type().Elem()) {
+				delete(active, key)
+				return v, false
+			}
+			out.SetMapIndex(it.Key(), value)
+			changed = changed || valueChanged
+		}
+		delete(active, key)
+		if !changed {
+			return v, false
+		}
+		return out, true
+	case reflect.Slice:
+		if v.IsNil() || v.Len() == 0 || v.Type().Elem().Kind() == reflect.Uint8 {
+			return v, false
+		}
+		key := visitKey{kind: v.Kind(), typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return v, false
+		}
+		active[key] = true
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		changed := false
+		for i := 0; i < v.Len(); i++ {
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, blobs)
+			if elemChanged && !elem.Type().AssignableTo(v.Type().Elem()) {
+				delete(active, key)
+				return v, false
+			}
+			out.Index(i).Set(elem)
+			changed = changed || elemChanged
+		}
+		delete(active, key)
+		if !changed {
+			return v, false
+		}
+		return out, true
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		changed := false
+		for i := 0; i < v.Len(); i++ {
+			elem, elemChanged := cloneForStreaming(v.Index(i), active, blobs)
+			if elemChanged && !elem.Type().AssignableTo(v.Type().Elem()) {
+				return v, false
+			}
+			out.Index(i).Set(elem)
+			changed = changed || elemChanged
+		}
+		if !changed {
+			return v, false
+		}
+		return out, true
 	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		changed := false
 		t := v.Type()
 		for i := 0; i < v.NumField(); i++ {
-			if t.Field(i).IsExported() {
-				out = collectStreamed(v.Field(i), depth+1, out)
+			if !t.Field(i).IsExported() {
+				continue
+			}
+			field, fieldChanged := cloneForStreaming(v.Field(i), active, blobs)
+			if fieldChanged {
+				if !field.Type().AssignableTo(out.Field(i).Type()) {
+					return v, false
+				}
+				out.Field(i).Set(field)
+				changed = true
 			}
 		}
-	}
-	return out
-}
-
-// bodyPlan is a serialized request body: the JSON skeleton with placeholders
-// replaced by cuts, plus the opener for each streamed blob. A plan is reusable:
-// open() builds a fresh body for the original request and for each GetBody
-// replay, reopening files at the fixed size captured when the plan was built.
-type bodyPlan struct {
-	data     []byte
-	cuts     []bodyCut
-	length   int64
-	openPipe func() io.ReadCloser
-}
-
-// bodyCut is one placeholder's span in the skeleton and how to open its blob.
-type bodyCut struct {
-	from, to int // the placeholder's text between its quotes
-	open     func() io.ReadCloser
-}
-
-func pipeBodyPlan(v any) bodyPlan {
-	return bodyPlan{
-		length:   -1,
-		openPipe: func() io.ReadCloser { return pipeJSON(v) },
-	}
-}
-
-func (p *bodyPlan) open() io.ReadCloser {
-	if p.openPipe != nil {
-		return p.openPipe()
-	}
-	body := &multiBody{}
-	body.parts = make([]io.Reader, 0, 2*len(p.cuts)+1)
-	prev := 0
-	for _, c := range p.cuts {
-		r := c.open()
-		body.parts = append(body.parts, bytes.NewReader(p.data[prev:c.from]), r)
-		body.closers = append(body.closers, r)
-		prev = c.to
-	}
-	body.parts = append(body.parts, bytes.NewReader(p.data[prev:]))
-	body.Reader = io.MultiReader(body.parts...)
-	return body
-}
-
-// buildBodyPlan encodes v once with a placeholder per streamed blob, so the
-// body interleaves the skeleton pieces with the blobs themselves and the
-// payload is never copied. Without blobs, or when a placeholder cannot be
-// located exactly once or a blob cannot report its size, it falls back to the
-// pipe, which encodes the real strings and reports any error on first read.
-func buildBodyPlan(v any) bodyPlan {
-	blobs := collectStreamed(reflect.ValueOf(v), 0, nil)
-	if len(blobs) == 0 {
-		return pipeBodyPlan(v)
-	}
-
-	for _, b := range blobs {
-		b.arm(true)
-	}
-	var skeleton bytes.Buffer
-	err := json.NewEncoder(&skeleton).Encode(v)
-	for _, b := range blobs {
-		b.arm(false)
-	}
-	if err != nil {
-		return pipeBodyPlan(v) // the pipe reports the error on first read
-	}
-
-	data := skeleton.Bytes()
-	cuts := make([]bodyCut, 0, len(blobs))
-	length := int64(len(data))
-	for _, b := range blobs {
-		ph := []byte(b.placeholder())
-		i := bytes.Index(data, ph)
-		n, open, prepErr := b.prepare()
-		if i < 0 || bytes.Contains(data[i+len(ph):], ph) || prepErr != nil {
-			return pipeBodyPlan(v)
+		if !changed {
+			return v, false
 		}
-		cuts = append(cuts, bodyCut{from: i + 1, to: i + len(ph) - 1, open: open})
-		length += n - int64(len(ph)-2)
+		return out, true
+	case reflect.String:
+		s := v.String()
+		if !streamedSafeString(s) {
+			return v, false
+		}
+		placeholder := newStreamedPlaceholder()
+		*blobs = append(*blobs, streamedBlob{placeholder: placeholder, s: s, length: int64(len(s))})
+		return reflect.ValueOf(placeholder).Convert(v.Type()), true
+	default:
+		return v, false
 	}
-	slices.SortFunc(cuts, func(a, b bodyCut) int { return a.from - b.from })
-	return bodyPlan{data: data, cuts: cuts, length: length}
 }
 
 // jsonBody encodes v as a request body and returns its exact length, or -1
 // when it is not known up front.
+//
+// With no large escape-free string or streamed media file inside, it is
+// NewStreamingJSONReader's pipe. Otherwise v is encoded once with a placeholder
+// per blob, and the body is the skeleton's pieces interleaved with the blobs
+// themselves, so the payload is never copied. If a placeholder cannot be
+// located exactly once, it falls back to the pipe, which encodes the real
+// values and reports any error on the first read.
 func jsonBody(v any) (io.ReadCloser, int64) {
-	plan := buildBodyPlan(v)
-	return plan.open(), plan.length
+	var blobs []streamedBlob
+	skeletonValue, changed := cloneForStreaming(
+		reflect.ValueOf(v),
+		make(map[visitKey]bool),
+		&blobs,
+	)
+	if !changed || len(blobs) == 0 {
+		return NewStreamingJSONReader(v), -1
+	}
+
+	var skeleton bytes.Buffer
+	err := json.NewEncoder(&skeleton).Encode(skeletonValue.Interface())
+	if err != nil {
+		return NewStreamingJSONReader(v), -1 // the pipe reports the error on first read
+	}
+
+	type cut struct {
+		from, to int // the placeholder's text between its quotes
+		blob     streamedBlob
+	}
+	data := skeleton.Bytes()
+	cuts := make([]cut, 0, len(blobs))
+	length := int64(len(data))
+	for _, b := range blobs {
+		ph := []byte(`"` + b.placeholder + `"`)
+		i := bytes.Index(data, ph)
+		if i < 0 || bytes.Contains(data[i+len(ph):], ph) {
+			return NewStreamingJSONReader(v), -1
+		}
+		cuts = append(cuts, cut{i + 1, i + len(ph) - 1, b})
+		length += b.length - int64(len(b.placeholder))
+	}
+	slices.SortFunc(cuts, func(a, b cut) int { return a.from - b.from })
+
+	body := &multiBody{closers: make([]io.Closer, 0, len(cuts))}
+	readers := make([]io.Reader, 0, 2*len(cuts)+1)
+	prev := 0
+	for _, c := range cuts {
+		r := c.blob.reader()
+		readers = append(readers, bytes.NewReader(data[prev:c.from]), r)
+		body.closers = append(body.closers, r)
+		prev = c.to
+	}
+	readers = append(readers, bytes.NewReader(data[prev:]))
+	body.Reader = io.MultiReader(readers...)
+	return body, length
 }
 
-// multiBody is a request body made of several readers; closing it closes the
-// blobs among them.
+// multiBody is a request body made of several readers; closing it closes every
+// blob reader, including open media files.
 type multiBody struct {
 	io.Reader
-	parts   []io.Reader
 	closers []io.Closer
 }
 

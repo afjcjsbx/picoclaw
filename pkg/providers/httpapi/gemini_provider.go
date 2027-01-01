@@ -98,7 +98,7 @@ func (p *GeminiProvider) Chat(
 	model = normalizeGeminiModel(model)
 	requestBody := p.buildRequestBody(messages, tools, model, options)
 	url := fmt.Sprintf("%s/models/%s:generateContent", p.apiBase, model)
-	req, err := common.NewJSONRequest(ctx, http.MethodPost, url, requestBody)
+	req, err := common.NewJSONRequest(ctx, http.MethodPost, url, requestBody, common.WithStreamedStrings())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -160,7 +160,7 @@ func (p *GeminiProvider) ChatStreamEvents(
 	model = normalizeGeminiModel(model)
 	requestBody := p.buildRequestBody(messages, tools, model, options)
 	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.apiBase, model)
-	req, err := common.NewJSONRequest(ctx, http.MethodPost, url, requestBody)
+	req, err := common.NewJSONRequest(ctx, http.MethodPost, url, requestBody, common.WithStreamedStrings())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

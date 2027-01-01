@@ -66,6 +66,26 @@ func TestCompareChannelConfigs_NonSecretChange(t *testing.T) {
 	assert.Contains(t, removed, "telegram")
 }
 
+// TestCompareChannelConfigs_RenamedMailPasswordChange: a mail channel under
+// a custom config key must still hash its secret fields for reloads.
+func TestCompareChannelConfigs_RenamedMailPasswordChange(t *testing.T) {
+	old := config.ChannelsConfig{
+		"workmail": newChannelCfg(
+			config.ChannelMail,
+			`{"imap_host":"imap.example.com","smtp_host":"smtp.example.com","username":"bot@example.com","password":"old-password"}`,
+		),
+	}
+	news := config.ChannelsConfig{
+		"workmail": newChannelCfg(
+			config.ChannelMail,
+			`{"imap_host":"imap.example.com","smtp_host":"smtp.example.com","username":"bot@example.com","password":"new-password"}`,
+		),
+	}
+	added, removed := compareChannelConfigs(old, news)
+	assert.Contains(t, added, "workmail", "renamed mail secret change must restart the channel")
+	assert.Contains(t, removed, "workmail")
+}
+
 // TestCompareChannelConfigs_ChannelAdded: new enabled channel → added only.
 func TestCompareChannelConfigs_ChannelAdded(t *testing.T) {
 	old := config.ChannelsConfig{}

@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers/internal/providerstest"
 )
 
 func writeMedia(t *testing.T, name string, size int) (path string, content []byte) {
@@ -144,7 +146,7 @@ func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 }
 
 func TestSerializeMessages_VideoDataURLBecomesVideoPart(t *testing.T) {
-	url := "data:video/mp4;base64," + b64(100<<10)
+	url := "data:video/mp4;base64," + providerstest.Base64(100<<10)
 	out, _ := body(t, map[string]any{"messages": SerializeMessages([]Message{{Role: "user", Media: []string{url}}})})
 	if !strings.Contains(string(out), `"type":"video_url"`) || !strings.Contains(string(out), url) {
 		t.Fatal("a data:video URL must be sent as a video_url part")
@@ -211,7 +213,7 @@ func TestNewJSONRequest_FileMediaHasExactLengthAndReplays(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, srv.URL, v)
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, srv.URL, v, WithStreamedStrings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +245,7 @@ func TestNewJSONRequest_FileMediaReplayKeepsFixedLength(t *testing.T) {
 	path, _ := writeMedia(t, "clip.mp4", 200<<10)
 	v := map[string]any{"messages": SerializeMessages(
 		[]Message{{Role: "user", Content: "q", Media: []string{NewFileMediaRef("video/mp4", path)}}})}
-	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v)
+	req, err := NewJSONRequest(context.Background(), http.MethodPost, "http://example.invalid", v, WithStreamedStrings())
 	if err != nil {
 		t.Fatal(err)
 	}
