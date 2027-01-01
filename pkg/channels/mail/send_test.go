@@ -488,6 +488,23 @@ func TestSend_XOAuth2(t *testing.T) {
 	f.none(t, 200*time.Millisecond)
 }
 
+func TestSend_TokenSourceEnablesXOAuth2WithoutStaticToken(t *testing.T) {
+	f := newFakeSMTP(t, nil, false)
+	c := runningChannel(t, f, func(s *config.MailSettings) { s.OAuthToken = config.SecureString{} })
+	c.SetTokenSource(func(context.Context) (string, error) { return "fresh-token", nil })
+
+	if _, err := c.Send(
+		context.Background(),
+		bus.OutboundMessage{ChatID: "alice@example.org", Content: "x"},
+	); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	rec := f.next(t)
+	if rec.authMech != "XOAUTH2" || !strings.Contains(rec.authPayload, "fresh-token") {
+		t.Errorf("auth = %s %q, want XOAUTH2 with token source", rec.authMech, rec.authPayload)
+	}
+}
+
 func TestSend_AuthRejected(t *testing.T) {
 	f := newFakeSMTP(t, nil, false)
 	f.rejectAuth = true

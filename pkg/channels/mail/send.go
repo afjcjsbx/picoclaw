@@ -365,7 +365,7 @@ func (c *MailChannel) smtpSend(ctx context.Context, from, to string, raw []byte)
 // credential over an unencrypted non-local connection.
 func (c *MailChannel) smtpAuth(ctx context.Context) (smtp.Auth, error) {
 	user := cmp.Or(c.cfg.SMTPUsername, c.cfg.Username)
-	if c.cfg.OAuthToken.String() != "" {
+	if c.useOAuth {
 		token, err := c.tokenSource(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("oauth token: %w", err)

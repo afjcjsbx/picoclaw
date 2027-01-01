@@ -64,6 +64,7 @@ type MailChannel struct {
 	// oauth_token setting). It is consulted on every IMAP and SMTP login so
 	// refreshed tokens are picked up.
 	tokenSource TokenSource
+	useOAuth    bool
 
 	// tlsOverride lets tests trust a self-signed certificate; nil means the
 	// system roots.
@@ -139,12 +140,17 @@ func NewMailChannel(
 	if c.maxAttach <= 0 {
 		c.maxAttach = defaultMaxAttachmentBytes
 	}
+	c.useOAuth = cfg.OAuthToken.String() != ""
 	c.tokenSource = func(context.Context) (string, error) { return cfg.OAuthToken.String(), nil }
 	return c, nil
 }
 
-// SetTokenSource replaces the XOAUTH2 token provider. Call before Start.
-func (c *MailChannel) SetTokenSource(ts TokenSource) { c.tokenSource = ts }
+// SetTokenSource replaces the XOAUTH2 token provider and enables XOAUTH2 even
+// when no static oauth_token is configured. Call before Start.
+func (c *MailChannel) SetTokenSource(ts TokenSource) {
+	c.tokenSource = ts
+	c.useOAuth = true
+}
 
 // Start begins reading the mailbox in the background. Connection problems are
 // retried with exponential backoff rather than failing Start.

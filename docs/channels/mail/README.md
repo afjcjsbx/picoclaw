@@ -148,7 +148,7 @@ Replies are `multipart/alternative` with the agent's Markdown as plain text and 
 
 ## 🔑 OAuth2 (XOAUTH2)
 
-Set `oauth_token` and the channel authenticates with XOAUTH2 on both IMAP and SMTP. The token is static in the config; to rotate it, embed the channel and call `SetTokenSource` with a function that returns a fresh token, which is consulted on every IMAP login and SMTP send.
+Set `oauth_token` and the channel authenticates with XOAUTH2 on both IMAP and SMTP. The token is static in the config; to rotate it, embed the channel and call `SetTokenSource` with a function that returns a fresh token, which is consulted on every IMAP login and SMTP send. Calling `SetTokenSource` enables XOAUTH2 even when no static `oauth_token` is configured.
 
 Gmail no longer accepts the account password: use an **app password** (requires 2-step verification) or OAuth2.
 

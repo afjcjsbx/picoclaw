@@ -107,7 +107,7 @@ func (c *MailChannel) dialIMAP(notify chan<- struct{}) (*imapclient.Client, erro
 }
 
 func (c *MailChannel) loginIMAP(ctx context.Context, cl *imapclient.Client) error {
-	if c.cfg.OAuthToken.String() != "" {
+	if c.useOAuth {
 		token, err := c.tokenSource(ctx)
 		if err != nil {
 			return fmt.Errorf("oauth token: %w", err)

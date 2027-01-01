@@ -697,6 +697,21 @@ func TestIMAP_XOAuth2TokenSource(t *testing.T) {
 	}
 }
 
+func TestIMAP_SetTokenSourceEnablesXOAuth2WithoutStaticToken(t *testing.T) {
+	srv := newTestIMAP(t, nil)
+	srv.deliver(fixture("t1@x", alice, "token source only", "x"))
+
+	c, mb := imapChannel(t, srv, func(s *config.MailSettings, _ *config.Channel) {
+		s.Password = config.SecureString{}
+		s.OAuthToken = config.SecureString{}
+	})
+	c.SetTokenSource(func(context.Context) (string, error) { return testToken, nil })
+	startChannel(t, c)
+	if got := subjects([]bus.InboundMessage{nextInbound(t, mb)})[0]; got != "token source only" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestIMAP_LoginFailures(t *testing.T) {
 	srv := newTestIMAP(t, nil)
 
