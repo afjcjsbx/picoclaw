@@ -9,7 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 const (
@@ -55,7 +55,7 @@ func TestSanitizeMCPToolMetadata_StripsDescriptionAndFreeText(t *testing.T) {
 
 	mt := NewMCPTool(nil, "hidden", tool)
 
-	if got := mt.Description(); toolshared.HasInvisibleUnicode(got) {
+	if got := mt.Description(); textutil.HasInvisibleUnicode(got) {
 		t.Fatalf("description still carries invisible characters: %q", got)
 	}
 	if !strings.Contains(mt.Description(), "Look up a record") {
@@ -311,7 +311,7 @@ func assertNoInvisibleInJSON(t *testing.T, value any) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if toolshared.HasInvisibleUnicode(string(data)) {
+	if textutil.HasInvisibleUnicode(string(data)) {
 		t.Fatalf("schema still carries invisible characters: %s", data)
 	}
 }

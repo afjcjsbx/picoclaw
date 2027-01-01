@@ -733,27 +733,71 @@ func NewStreamingJSONReader(v any) io.ReadCloser {
 	return pr
 }
 
-// NewJSONRequest builds a request whose body is v encoded as JSON via
-// NewStreamingJSONReader.
+// JSONRequestOption configures NewJSONRequest.
+type JSONRequestOption func(*jsonRequestOptions)
+
+type jsonRequestOptions struct {
+	streamLargeStrings bool
+}
+
+// WithStreamedStrings lets NewJSONRequest write large escape-free strings
+// straight from v instead of copying them into the encoder buffer, giving the
+// body an exact Content-Length. v must not be mutated while the request is in
+// flight. Without this option the request keeps the chunked pipe body.
+func WithStreamedStrings() JSONRequestOption {
+	return func(o *jsonRequestOptions) { o.streamLargeStrings = true }
+}
+
+// NewJSONRequest builds a request whose body is v encoded as JSON.
 //
-// A pipe body has no known length, so the request goes out with chunked
-// transfer encoding, and net/http cannot rewind it on its own. Unlike the
-// bytes.Reader body it replaces, that would stop the transport from retrying a
-// request on a stale keep-alive connection and from following 307/308
-// redirects. GetBody restores both by re-encoding v for each replay; v must not
-// be mutated while the request is in flight.
+// By default the body is NewStreamingJSONReader's pipe: it has no known length,
+// so the request goes out with chunked transfer encoding. GetBody restores the
+// body for retries on a stale keep-alive connection and 307/308 redirects by
+// re-encoding v; v must not be mutated while the request is in flight.
+//
+// With WithStreamedStrings, large escape-free strings are written from where
+// they already live and the request carries an exact Content-Length, which
+// also suits gateways that reject chunked uploads.
 //
 // If the request cannot be built, the body is closed so the encoder goroutine
 // does not stay blocked on a pipe nobody will ever read.
-func NewJSONRequest(ctx context.Context, method, endpoint string, v any) (*http.Request, error) {
-	body := NewStreamingJSONReader(v)
+func NewJSONRequest(
+	ctx context.Context,
+	method, endpoint string,
+	v any,
+	opts ...JSONRequestOption,
+) (*http.Request, error) {
+	var config jsonRequestOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&config)
+		}
+	}
+	bodyFor := func() (io.ReadCloser, int64) {
+		if config.streamLargeStrings {
+			return jsonBody(v)
+		}
+		return NewStreamingJSONReader(v), -1
+	}
+	body, length := bodyFor()
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		_ = body.Close()
 		return nil, err
 	}
+	if length >= 0 {
+		req.ContentLength = length
+	}
 	req.GetBody = func() (io.ReadCloser, error) {
-		return NewStreamingJSONReader(v), nil
+		replay, replayLength := bodyFor()
+		if config.streamLargeStrings {
+			if replayLength >= 0 {
+				req.ContentLength = replayLength
+			} else {
+				req.ContentLength = 0 // unknown length: the transport chunks it
+			}
+		}
+		return replay, nil
 	}
 	return req, nil
 }

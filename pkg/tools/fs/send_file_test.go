@@ -140,6 +140,148 @@ func TestSendFileTool_CustomFilename(t *testing.T) {
 	}
 }
 
+func TestSendFileTool_MultiplePaths(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "photo.png")
+	second := filepath.Join(dir, "report.pdf")
+	if err := os.WriteFile(first, []byte("fake png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("fake pdf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := media.NewFileMediaStore()
+	tool := NewSendFileTool(dir, false, 0, store)
+	tool.SetContext("telegram", "chat123")
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"paths": []any{first, second},
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if len(result.Media) != 2 {
+		t.Fatalf("expected 2 media refs, got %d", len(result.Media))
+	}
+	if !result.ResponseHandled {
+		t.Fatal("expected send_file success to mark response handled")
+	}
+	if !strings.Contains(result.ForLLM, "2 files sent to user") ||
+		!strings.Contains(result.ForLLM, "photo.png") ||
+		!strings.Contains(result.ForLLM, "report.pdf") {
+		t.Errorf("unexpected ForLLM: %q", result.ForLLM)
+	}
+
+	for i, want := range []string{first, second} {
+		path, meta, err := store.ResolveWithMeta(result.Media[i])
+		if err != nil {
+			t.Fatalf("ResolveWithMeta(%d) failed: %v", i, err)
+		}
+		if path != want {
+			t.Errorf("media[%d] path = %q, want %q", i, path, want)
+		}
+		if meta.CleanupPolicy != media.CleanupPolicyForgetOnly {
+			t.Errorf("media[%d] CleanupPolicy = %q, want %q", i, meta.CleanupPolicy, media.CleanupPolicyForgetOnly)
+		}
+	}
+}
+
+func TestSendFileTool_CombinesPathAndPaths(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "one.txt")
+	second := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(first, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := media.NewFileMediaStore()
+	tool := NewSendFileTool(dir, false, 0, store)
+	tool.SetContext("feishu", "chat123")
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"path":  first,
+		"paths": []string{second},
+	})
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+	if len(result.Media) != 2 {
+		t.Fatalf("expected 2 media refs, got %d", len(result.Media))
+	}
+}
+
+func TestSendFileTool_MultiplePathsInvalidatesAll(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.txt")
+	if err := os.WriteFile(good, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.txt")
+
+	store := &countingMediaStore{MediaStore: media.NewFileMediaStore()}
+	tool := NewSendFileTool(dir, false, 0, store)
+	tool.SetContext("feishu", "chat123")
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"paths": []string{good, missing},
+	})
+	if !result.IsError {
+		t.Fatal("expected error when one path in paths is missing")
+	}
+	if !strings.Contains(result.ForLLM, "missing.txt") {
+		t.Errorf("expected error to identify the failing path, got %q", result.ForLLM)
+	}
+	if store.stores != 0 {
+		t.Errorf("expected no files to be registered after validation failure, got %d", store.stores)
+	}
+}
+
+func TestSendFileTool_MultiplePathsRejectsFilename(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := media.NewFileMediaStore()
+	tool := NewSendFileTool(dir, false, 0, store)
+	tool.SetContext("feishu", "chat123")
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"paths":    []string{"a.txt", "b.txt"},
+		"filename": "renamed.txt",
+	})
+	if !result.IsError {
+		t.Fatal("expected error when filename is used with multiple files")
+	}
+}
+
+func TestSendFileTool_EmptyPaths(t *testing.T) {
+	store := media.NewFileMediaStore()
+	tool := NewSendFileTool("/tmp", false, 0, store)
+	tool.SetContext("feishu", "chat123")
+
+	result := tool.Execute(context.Background(), map[string]any{"paths": []any{}})
+	if !result.IsError {
+		t.Fatal("expected error for empty paths")
+	}
+}
+
+type countingMediaStore struct {
+	media.MediaStore
+	stores int
+}
+
+func (s *countingMediaStore) Store(localPath string, meta media.MediaMeta, scope string) (string, error) {
+	s.stores++
+	return s.MediaStore.Store(localPath, meta, scope)
+}
+
 func TestSendFileTool_AllowsWhitelistedMediaTempPath(t *testing.T) {
 	workspace := t.TempDir()
 	mediaDir := media.TempDir()

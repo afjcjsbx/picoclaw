@@ -50,7 +50,7 @@ const config = {
           beforeDefaultRemarkPlugins: [require('./src/remark/github-compat')],
         },
         blog: false,
-        theme: {customCss: './src/css/custom.css'},
+        theme: {customCss: ['./src/css/fonts.css', './src/css/custom.css']},
         sitemap: {changefreq: 'weekly', priority: 0.5},
       }),
     ],
@@ -137,6 +137,10 @@ const config = {
         copyright: 'PicoClaw community fork · MIT License',
       },
       prism: {
+        // Code blocks stay dark in both color modes, matching the flat
+        // dark-surface look of the rest of the template.
+        theme: require('prism-react-renderer').themes.vsDark,
+        darkTheme: require('prism-react-renderer').themes.vsDark,
         additionalLanguages: ['bash', 'powershell', 'json', 'go', 'yaml', 'toml', 'diff'],
       },
     }),

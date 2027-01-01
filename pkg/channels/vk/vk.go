@@ -211,6 +211,7 @@ func (c *VKChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string
 
 	var messageIDs []string
 	chunks := channels.SplitMessage(msg.Content, 4000)
+	sentChunks := 0
 
 	for _, chunk := range chunks {
 		if chunk == "" {
@@ -222,8 +223,8 @@ func (c *VKChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string
 		b.RandomID(0)
 		b.PeerID(peerID)
 
-		if msg.ReplyToMessageID != "" {
-			if replyID, err := strconv.Atoi(msg.ReplyToMessageID); err == nil {
+		if replyToMessageID := channels.ReplyTargetForChunk(msg.ReplyToMessageID, sentChunks); replyToMessageID != "" {
+			if replyID, err := strconv.Atoi(replyToMessageID); err == nil {
 				b.ReplyTo(replyID)
 			}
 		}
@@ -238,6 +239,7 @@ func (c *VKChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string
 		}
 
 		messageIDs = append(messageIDs, strconv.Itoa(resp))
+		sentChunks++
 	}
 
 	return messageIDs, nil

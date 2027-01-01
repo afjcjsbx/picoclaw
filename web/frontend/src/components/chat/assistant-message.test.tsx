@@ -54,6 +54,30 @@ describe("AssistantMessage activity", () => {
     ).toHaveAttribute("aria-expanded", "false")
   })
 
+  it("lists every path for a multi-file send_file call", () => {
+    render(
+      <AssistantMessage
+        content=""
+        kind="tool_calls"
+        toolCalls={[
+          {
+            id: "call-send",
+            function: {
+              name: "send_file",
+              arguments: '{"paths":["a.png","b.png"]}',
+            },
+            input: '{\n  "paths": ["a.png", "b.png"]\n}',
+            output: "2 files sent to user",
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByRole("button", { name: /Send file a\.png, b\.png/ }),
+    ).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("renders namespaced plugin tools like other tool calls", () => {
     render(
       <AssistantMessage
@@ -164,6 +188,31 @@ describe("AssistantMessage actions", () => {
     expect(
       screen.queryByRole("button", { name: "chat.turnStats.open" }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("AssistantMessage error kind", () => {
+  it("renders a structured turn error as an alert", () => {
+    render(
+      <AssistantMessage
+        kind="error"
+        content="The model provider could not complete the request. Please try again."
+        error={{
+          code: "provider_error",
+          request_id: "req-1",
+          retryable: true,
+        }}
+      />,
+    )
+
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveAttribute("data-error-code", "provider_error")
+    expect(alert).toHaveAttribute("data-error-retryable", "true")
+    expect(
+      screen.getByText(
+        "The model provider could not complete the request. Please try again.",
+      ),
+    ).toBeInTheDocument()
   })
 })
 

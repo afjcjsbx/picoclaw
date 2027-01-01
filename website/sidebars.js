@@ -54,7 +54,7 @@ const sidebars = {
         d('channels/mail/README', 'Mail'),
         d('channels/deltachat/README', 'Delta Chat'),
         d('channels/line/README', 'LINE'),
-        d('channels/vk/README', 'VK'),
+        d('channels/vk/README', 'VK (deprecated)'),
         d('channels/mqtt/README', 'MQTT'),
         d('channels/a2a/README', 'A2A (Agent2Agent)'),
         d('channels/pico/README', 'Pico'),

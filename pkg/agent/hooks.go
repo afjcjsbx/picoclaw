@@ -11,9 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
@@ -1225,4 +1227,23 @@ func closeHookIfPossible(hook any) {
 			"error": err.Error(),
 		})
 	}
+}
+
+// wrapHookContext wraps external content supplied by a hook or plugin in the
+// configured nonce-marked boundary. Local process hooks remain trusted host
+// configuration; this is for external data they inject into the model context.
+func wrapHookContext(
+	cfg *config.Config,
+	content string,
+	source security.ExternalContentSource,
+) string {
+	if cfg == nil || !cfg.Tools.PromptInjection.Enabled {
+		return content
+	}
+	pi := cfg.Tools.PromptInjection
+	return security.WrapExternalContent(content, security.WrapOptions{
+		Enabled:  true,
+		Source:   source,
+		MaxChars: pi.MaxWrappedChars,
+	})
 }

@@ -104,6 +104,8 @@ PicoClaw stores data in your configured workspace (default: `~/.picoclaw/workspa
 
 > **Note:** Changes to `AGENT.md`, `SOUL.md`, `USER.md` and `memory/MEMORY.md` are automatically detected at runtime via file modification time (mtime) tracking. You do **not** need to restart the gateway after editing these files — the agent picks up the new content on the next request.
 
+> **Symlink safety:** Workspace context and memory files (`AGENT.md`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `memory/MEMORY.md` and daily notes) are resolved through `filepath.EvalSymlinks`. A link whose target lies outside the workspace is skipped; links that stay inside the workspace are followed.
+
 ### Agent Self-Evolution
 
 The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, the agent records completed turns as learning records. In higher modes it can group repeated successful patterns, generate skill drafts, and optionally apply accepted drafts into workspace skills.
@@ -1418,6 +1420,8 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 > **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
 >
 > **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect, and PicoClaw logs a warning when it is present in `config.json` or set through `PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD`. Summarization is driven by `summarize_token_percent` instead.
+>
+> **`prepare_compaction`** (`agents.defaults`, default `true`, env `PICOCLAW_AGENTS_DEFAULTS_PREPARE_COMPACTION`): with the legacy context manager, prepares the next compaction summary in the background when the prompt enters the band below `summarize_token_percent` — at turn end without delaying reply delivery, and before tool batches execute. At threshold time a matching prepared summary is spliced immediately; if the pass is still running and the request still fits the context window, the request proceeds uncompressed and the summary is applied later. Otherwise PicoClaw falls back to synchronous threshold compaction. The background pass works on a snapshot and never mutates the live session; the prepared summary is discarded if the covered messages, baseline summary or head protection changed. Set `false` to disable prepared compaction.
 >
 > **`llm_retry_on_empty_content`** (`agents.defaults`, default `true`): when the model returns a successful response with no text content and no tool calls, PicoClaw retries the request using the same budget as transient provider errors (see `max_llm_retries`). Responses that include tool calls are never retried on this condition; an empty text body is intentional when the model is requesting tools.
 >

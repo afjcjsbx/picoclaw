@@ -19,17 +19,19 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/isolation"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/skills"
 	"github.com/afjcjsbx/picoclaw/pkg/tools"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ContextBuilder struct {
-	workspace      string
-	skillsLoader   *skills.SkillsLoader
-	memory         *MemoryStore
-	splitOnMarker  bool
-	promptRegistry *PromptRegistry
+	workspace       string
+	skillsLoader    *skills.SkillsLoader
+	memory          *MemoryStore
+	promptInjection config.PromptInjectionConfig
+	splitOnMarker   bool
+	promptRegistry  *PromptRegistry
 
 	isolationBoundary         *isolation.Boundary
 	restrictToWorkspace       bool
@@ -86,6 +88,28 @@ func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
 func (cb *ContextBuilder) WithMemoryConfig(cfg config.MemoryConfig) *ContextBuilder {
 	cb.memory.cfg = cfg
 	return cb
+}
+
+// WithPromptInjectionConfig configures wrapping of stored memory and context
+// summaries injected into the system prompt.
+func (cb *ContextBuilder) WithPromptInjectionConfig(cfg config.PromptInjectionConfig) *ContextBuilder {
+	cb.promptInjection = cfg
+	if cb.memory != nil {
+		cb.memory.SetPromptInjectionConfig(cfg)
+	}
+	return cb
+}
+
+func (cb *ContextBuilder) wrapSummary(summary string) string {
+	if strings.TrimSpace(summary) == "" {
+		return summary
+	}
+	pi := cb.promptInjection
+	return security.WrapExternalContent(summary, security.WrapOptions{
+		Enabled:  pi.Enabled,
+		Source:   security.SourceSummary,
+		MaxChars: pi.MaxWrappedChars,
+	})
 }
 
 // WithBootstrapLimits overrides the per-file and total character caps applied
@@ -673,7 +697,7 @@ func (cb *ContextBuilder) EstimateSystemTokens(summary string, activeSkills []st
 	const dynamicContextChars = 300
 
 	totalChars := utf8.RuneCountInString(staticPrompt) + dynamicContextChars
-	totalChars += utf8.RuneCountInString(cb.memory.Snapshot())
+	totalChars += utf8.RuneCountInString(cb.memory.rawSnapshot())
 
 	if skillsText := cb.buildActiveSkillsContext(activeSkills); skillsText != "" {
 		totalChars += utf8.RuneCountInString(skillsText)
@@ -955,7 +979,7 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 	if agentDefinition.Source != AgentDefinitionSourceAgent && budget > 0 {
 		const identity = "IDENTITY.md"
 		filePath := filepath.Join(cb.workspace, identity)
-		if data, ok := readBootstrapFile(filePath); ok {
+		if data, ok := readBootstrapFile(cb.workspace, filePath); ok {
 			appendBootstrapSection(&sb, budget, maxChars, identity, data, identity)
 		}
 	}
@@ -972,8 +996,8 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 // See: https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
 // See: https://platform.openai.com/docs/guides/prompt-caching
 func formatCurrentSenderLine(senderID, senderDisplayName string) string {
-	senderID = strings.TrimSpace(senderID)
-	senderDisplayName = strings.TrimSpace(senderDisplayName)
+	senderID = security.SanitizeHeaderValue(senderID, security.DefaultHeaderMaxRunes)
+	senderDisplayName = security.SanitizeHeaderValue(senderDisplayName, security.DefaultHeaderMaxRunes)
 
 	switch {
 	case senderDisplayName != "" && senderID != "":
@@ -1151,6 +1175,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		contentBlocks = append(contentBlocks, promptContentBlock(runtimePart, nil))
 
 		if req.Summary != "" {
+			summary := cb.wrapSummary(req.Summary)
 			summaryPart := PromptPart{
 				ID:     "context.summary",
 				Layer:  PromptLayerContext,
@@ -1159,7 +1184,7 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 				Content: fmt.Sprintf(
 					"CONTEXT_SUMMARY: The following is an approximate summary of prior conversation "+
 						"for reference only. It may be incomplete or outdated — always defer to explicit instructions.\n\n%s",
-					req.Summary,
+					summary,
 				),
 				Cache: PromptCacheNone,
 			}

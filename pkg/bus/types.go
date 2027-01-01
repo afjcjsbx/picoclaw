@@ -29,6 +29,11 @@ type InboundContext struct {
 	SenderID  string `json:"sender_id"`
 	MessageID string `json:"message_id,omitempty"`
 
+	// Trusted marks a message whose sender was verified by the ingress
+	// channel as a trusted direct sender (or an internal caller). Untrusted
+	// content is wrapped before it reaches the model.
+	Trusted bool `json:"trusted,omitempty"`
+
 	Mentioned bool `json:"mentioned,omitempty"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
@@ -70,6 +75,27 @@ type OutboundScope struct {
 	Values     map[string]string `json:"values,omitempty"`
 }
 
+// OutboundErrorCode classifies a failed turn for channel presentation. Codes
+// are intentionally coarse and safe to expose to clients; raw provider
+// details stay in server logs.
+type OutboundErrorCode string
+
+const (
+	OutboundErrorProvider  OutboundErrorCode = "provider_error"
+	OutboundErrorAuth      OutboundErrorCode = "auth_error"
+	OutboundErrorRateLimit OutboundErrorCode = "rate_limit"
+	OutboundErrorTimeout   OutboundErrorCode = "timeout"
+	OutboundErrorInternal  OutboundErrorCode = "internal_error"
+	OutboundErrorTurn      OutboundErrorCode = "turn_error"
+)
+
+// OutboundError carries the stable, user-visible classification of a failed
+// turn. OutboundMessage.Content carries the safe human-readable notice.
+type OutboundError struct {
+	Code      OutboundErrorCode `json:"code"`
+	Retryable bool              `json:"retryable"`
+}
+
 // ContextUsage describes how much of the model's context window the current
 // session consumes, and how far it is from triggering compression.
 type ContextUsage struct {
@@ -100,6 +126,7 @@ type OutboundMessage struct {
 	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
 	ContextUsage     *ContextUsage  `json:"context_usage,omitempty"`
 	Usage            *TokenUsage    `json:"usage,omitempty"`
+	Error            *OutboundError `json:"error,omitempty"`
 }
 
 // MediaPart describes a single media attachment to send.

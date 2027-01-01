@@ -1930,6 +1930,90 @@ func TestProcessMessage_MediaArtifactCanBeForwardedBySendFile(t *testing.T) {
 	}
 }
 
+func TestProcessMessage_SendFileDeliversMultipleFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = tmpDir
+	cfg.Agents.Defaults.ModelName = "test-model"
+	cfg.Agents.Defaults.MaxTokens = 4096
+	cfg.Agents.Defaults.MaxToolIterations = 10
+
+	first := filepath.Join(tmpDir, "first.txt")
+	second := filepath.Join(tmpDir, "second.txt")
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o644); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", path, err)
+		}
+	}
+
+	msgBus := bus.NewMessageBus()
+	provider := &multiSendFileProvider{paths: []string{first, second}}
+	al := NewAgentLoop(cfg, msgBus, provider)
+
+	store := media.NewFileMediaStore()
+	al.SetMediaStore(store)
+	telegramChannel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "rid-telegram"}}
+	al.SetChannelManager(
+		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
+	)
+
+	response, err := al.processMessage(context.Background(), testInboundMessage(bus.InboundMessage{
+		Channel:  "telegram",
+		ChatID:   "chat1",
+		SenderID: "user1",
+		Content:  "send me both files",
+	}))
+	if err != nil {
+		t.Fatalf("processMessage() error = %v", err)
+	}
+	if response != "" {
+		t.Fatalf("expected no final response after send_file handled delivery, got %q", response)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", provider.calls)
+	}
+	if len(telegramChannel.sentMedia) != 1 {
+		t.Fatalf("expected exactly 1 media message, got %d", len(telegramChannel.sentMedia))
+	}
+	parts := telegramChannel.sentMedia[0].Parts
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 media parts, got %d: %+v", len(parts), parts)
+	}
+	if parts[0].Filename != "first.txt" || parts[1].Filename != "second.txt" {
+		t.Fatalf("unexpected media part filenames: %+v", parts)
+	}
+}
+
+type multiSendFileProvider struct {
+	paths []string
+	calls int
+}
+
+func (m *multiSendFileProvider) Chat(
+	ctx context.Context,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+) (*providers.LLMResponse, error) {
+	m.calls++
+	if m.calls == 1 {
+		return &providers.LLMResponse{
+			ToolCalls: []providers.ToolCall{{
+				ID:        "call_send_files",
+				Type:      "function",
+				Name:      "send_file",
+				Arguments: map[string]any{"paths": []any{m.paths[0], m.paths[1]}},
+			}},
+		}, nil
+	}
+	return &providers.LLMResponse{Content: "unexpected follow-up call"}, nil
+}
+
+func (m *multiSendFileProvider) GetDefaultModel() string {
+	return "multi-send-file-model"
+}
+
 // TestAgentLoop_GetStartupInfo verifies startup info contains tools
 func TestAgentLoop_GetStartupInfo(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "agent-test-*")
@@ -2862,6 +2946,7 @@ func testInboundMessage(msg bus.InboundMessage) bus.InboundMessage {
 			ChatType:  "direct",
 			SenderID:  msg.SenderID,
 			MessageID: msg.MessageID,
+			Trusted:   true,
 		}
 	}
 	return bus.NormalizeInboundMessage(msg)

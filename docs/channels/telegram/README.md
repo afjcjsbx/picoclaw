@@ -27,6 +27,7 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
       "reasoning_channel_id": "",
       "proxy": "",
       "use_markdown_v2": false,
+      "reply_mode": "always",
       "media_group_delay_ms": 500
     }
   }
@@ -44,10 +45,21 @@ The Telegram channel uses long polling via the Telegram Bot API for bot-based co
 | base_url         | string | No       | Custom Telegram Bot API server URL (e.g. `https://my-bot-api.example.com/bot`). Leave empty to use the official `api.telegram.org` endpoint |
 | proxy            | string | No       | Proxy URL for connecting to the Telegram API (e.g. http://127.0.0.1:7890) |
 | use_markdown_v2 | bool   | No       | Enable Telegram MarkdownV2 formatting                              |
+| reply_mode       | string | No       | Reply quote behavior: `always` (default), `group_only` (skip reply quotes in private chats), or `never` |
 | media_group_delay_ms | int | No       | Idle delay before processing Telegram media groups/albums. Defaults to 500 ms |
 | streaming.enabled | bool | No | `false` | Enable streaming replies that edit the bot message progressively as the agent generates text |
 | streaming.throttle_seconds | int | No | `0` | Minimum seconds between streaming edits |
 | streaming.min_growth_chars | int | No | `0` | Minimum character growth before a streaming edit is sent |
+
+When a reply is split into multiple messages, only the first message quotes the triggering message.
+
+### Reply mode
+
+`reply_mode` controls whether outbound messages attach a Telegram reply quote to the message that triggered the turn:
+
+- `always` *(default)*: quote in both private chats and groups, preserving the existing behavior.
+- `group_only`: quote in groups and topics, but skip the quote in 1-on-1 private chats.
+- `never`: never attach a Telegram reply quote.
 
 ## Setup
 

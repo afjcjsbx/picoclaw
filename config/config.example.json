@@ -202,6 +202,7 @@
         "base_url": "",
         "proxy": "",
         "use_markdown_v2": false,
+        "reply_mode": "always",
         "streaming": {
           "enabled": true
         }
@@ -425,6 +426,10 @@
   "tools": {
     "allow_read_paths": null,
     "allow_write_paths": null,
+    "prompt_injection": {
+      "enabled": true,
+      "max_wrapped_chars": 16384
+    },
     "web": {
       "enabled": true,
       "prefer_native": true,

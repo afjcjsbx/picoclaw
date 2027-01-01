@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/media"
 	"github.com/afjcjsbx/picoclaw/pkg/providers"
@@ -30,6 +31,7 @@ type ToolRegistry struct {
 	allowlist            map[string]struct{}
 	workspace            string
 	maxInlineResultRunes int
+	promptInjection      config.PromptInjectionConfig
 
 	// defsMu guards the provider-defs memo. Conversions rebuild every tool's
 	// schema map, and the agent loop asks for the defs several times per
@@ -178,6 +180,14 @@ func (r *ToolRegistry) SetMaxInlineResultRunes(limit int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.maxInlineResultRunes = limit
+}
+
+// SetPromptInjectionConfig configures how untrusted tool results are wrapped
+// at the model boundary.
+func (r *ToolRegistry) SetPromptInjectionConfig(cfg config.PromptInjectionConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.promptInjection = cfg
 }
 
 // SpillLargeResultWithLimit re-applies the large-result artifact spill, with the
@@ -571,6 +581,7 @@ func (r *ToolRegistry) executeWithContext(
 	mediaStore := r.mediaStore
 	workspace := r.workspace
 	maxInlineResultRunes := r.maxInlineResultRunes
+	promptInjection := r.promptInjection
 	r.mu.RUnlock()
 	if limit, ok := toolshared.ToolResultBudgetFromContext(ctx); ok {
 		// The agent pipeline resolves the budget from the model serving this
@@ -580,6 +591,7 @@ func (r *ToolRegistry) executeWithContext(
 	}
 	result = normalizeToolResult(
 		result, name, mediaStore, channel, chatID, workspace, maxInlineResultRunes, r.artifactPaging(),
+		promptInjection,
 	)
 
 	duration := time.Since(start)
@@ -660,6 +672,18 @@ func (r *ToolRegistry) cachedProviderDefs() ([]providers.ToolDefinition, bool) {
 	return nil, false
 }
 
+// hasAllRegisteredTools reports whether every named tool is currently
+// registered (and allowed by the registry allowlist). The caller must hold
+// r.mu for reading.
+func (r *ToolRegistry) hasAllRegisteredTools(names ...string) bool {
+	for _, name := range names {
+		if _, ok := r.tools[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // buildProviderDefsLocked converts the visible tools to provider definitions.
 // The caller must hold r.mu for reading.
 func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
@@ -687,6 +711,9 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 
 		name, _ := fn["name"].(string)
 		desc, _ := fn["description"].(string)
+		if name == "exec" && r.hasAllRegisteredTools("read_file", "search_files", "edit_file", "write_file") {
+			desc = strings.TrimSpace(desc) + execFileToolsHint
+		}
 		params, _ := fn["parameters"].(map[string]any)
 		metadata := promptMetadataForTool(entry.Tool)
 

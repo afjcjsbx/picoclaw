@@ -71,22 +71,36 @@ func (p *Pipeline) Finalize(
 		}
 	}
 
+	var (
+		contextUsage      *bus.ContextUsage
+		contextUsageKnown bool
+	)
 	if !ts.opts.NoHistory && ts.opts.EnableSummary {
-		// Post-turn compaction reshapes the shared session for later turns, so
-		// it sizes to the agent's own window, not to whichever model (a light
-		// tier, an escalation or a fallback) happened to answer this turn.
-		al.contextManager.Compact(
-			turnCtx,
-			&CompactRequest{
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonSummarize,
-				Budget:     usableContextTokens(ts.agent),
-			},
-		)
+		if _, ok := al.contextManager.(CompactionPreparer); ok {
+			// Prepare the next summary off the live session and return
+			// immediately; it is spliced when a later threshold needs it.
+			contextUsage, _ = al.currentContextUsage(ts.agent, ts.sessionKey)
+			contextUsageKnown = true
+			p.prepareCompactionAtTurnEndWithUsage(ts, contextUsage)
+		} else {
+			// Post-turn compaction reshapes the shared session for later turns, so
+			// it sizes to the agent's own window, not to whichever model (a light
+			// tier, an escalation or a fallback) happened to answer this turn.
+			al.contextManager.Compact(
+				turnCtx,
+				&CompactRequest{
+					SessionKey: ts.sessionKey,
+					Reason:     ContextCompressReasonSummarize,
+					Budget:     usableContextTokens(ts.agent),
+				},
+			)
+		}
 		forgetSeenReads(ts.agent, ts.sessionKey)
 	}
 
-	contextUsage, _ := al.currentContextUsage(ts.agent, ts.sessionKey)
+	if !contextUsageKnown {
+		contextUsage, _ = al.currentContextUsage(ts.agent, ts.sessionKey)
+	}
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
 	// If streaming never became visible, keep the legacy Pico interim publish path
 	// so the final answer is still delivered outside normal SendResponse.

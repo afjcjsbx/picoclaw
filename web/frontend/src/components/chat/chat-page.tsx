@@ -1298,6 +1298,7 @@ export function ChatPage() {
                   }
                   toolCalls={msg.toolCalls}
                   failover={msg.failover}
+                  error={msg.error}
                   timestamp={msg.timestamp}
                   usage={msg.usage}
                 />

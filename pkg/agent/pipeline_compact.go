@@ -34,14 +34,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 	toolTokens := EstimateToolDefsTokens(toolDefs)
 	threshold := exec.activeSummarizeThreshold(ts.agent)
 	promptTokensNow := func() (int, bool) {
-		if promptTokens, anchored := p.anchoredPromptTokens(ts, exec, toolTokens); anchored {
-			return promptTokens, true
-		}
-		total := toolTokens
-		for _, m := range exec.messages {
-			total += estimateMessageTokensForProvider(provider, m)
-		}
-		return total, false
+		return p.promptTokensForTurn(ts, exec, provider, toolTokens)
 	}
 
 	var health CompactionHealthReporter
@@ -91,6 +84,57 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 				})
 		}
 
+		if preparer, ok := p.ContextManager.(CompactionPreparer); ok {
+			status, applyErr := preparer.ApplyPreparedCompaction(ctx, &ApplyPreparedCompactionRequest{
+				SessionKey:         ts.sessionKey,
+				Protection:         exec.activeProtection(p.Cfg, ts.agent),
+				ActiveTurnMessages: activeTurnMessageCount(ts, exec),
+			})
+			if applyErr != nil {
+				logger.DebugCF(
+					"agent",
+					"Prepared compaction could not be applied; falling back to synchronous compaction",
+					map[string]any{
+						"session_key": ts.sessionKey,
+						"error":       applyErr.Error(),
+					},
+				)
+			}
+			switch status {
+			case PreparedCompactionApplied:
+				logger.InfoCF("agent", "Applied prepared compaction before LLM call",
+					map[string]any{
+						"session_key":   ts.sessionKey,
+						"prompt_tokens": promptTokens,
+						"threshold":     threshold,
+						"pass":          pass + 1,
+					})
+				attempted = true
+				if !p.rebuildAfterCompaction(ctx, ts, exec) {
+					return
+				}
+				continue
+			case PreparedCompactionRunning:
+				if !isOverContextBudgetForProvider(
+					provider,
+					exec.contextWindow,
+					exec.messages,
+					toolDefs,
+					exec.maxTokens,
+				) {
+					logger.InfoCF("agent", "Prepared compaction still running; deferring threshold compaction",
+						map[string]any{
+							"session_key":   ts.sessionKey,
+							"prompt_tokens": promptTokens,
+							"threshold":     threshold,
+							"pass":          pass + 1,
+						})
+					return
+				}
+				preparer.CancelPreparedCompaction(ts.sessionKey)
+			}
+		}
+
 		logger.InfoCF("agent", "Prompt reached summarize threshold, compacting before LLM call",
 			map[string]any{
 				"session_key":   ts.sessionKey,
@@ -130,19 +174,9 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			return
 		}
 		attempted = true
-		// The stored history changed: the reported prompt no longer describes
-		// the next prompt, so it must be measured from scratch until the next
-		// call reports real usage.
-		p.invalidateUsageAnchor(ts)
-		forgetSeenReads(ts.agent, ts.sessionKey)
-
-		rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
-		if !rebuilt.assembled {
-			// exec.history is stale and lacks this turn's messages: keep the prompt.
+		if !p.rebuildAfterCompaction(ctx, ts, exec) {
 			return
 		}
-		exec.messages = rebuilt.build(rebuilt.stable)
-		exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
 	}
 	if attempted {
 		finalTokens, _ := promptTokensNow()
@@ -156,6 +190,28 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 			})
 		}
 	}
+}
+
+// rebuildAfterCompaction refreshes the prompt after the stored history changed.
+// The usage anchor is invalidated because the reported prompt no longer
+// describes the next prompt; callers must measure from scratch until the next
+// provider call reports real usage.
+func (p *Pipeline) rebuildAfterCompaction(
+	ctx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+) bool {
+	exec.preparedCompactionAttempted = false
+	p.invalidateUsageAnchor(ts)
+	forgetSeenReads(ts.agent, ts.sessionKey)
+	rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerThresholdRebuild)
+	if !rebuilt.assembled {
+		// exec.history is stale and lacks this turn's messages: keep the prompt.
+		return false
+	}
+	exec.messages = rebuilt.build(rebuilt.stable)
+	exec.currentTurnStart = len(exec.messages) - len(rebuilt.protected) - len(exec.loopWarnings)
+	return true
 }
 
 // activeTurnMessageCount returns how many trailing messages belong to the turn

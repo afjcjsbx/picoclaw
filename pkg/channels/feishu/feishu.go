@@ -703,6 +703,22 @@ func (c *FeishuChannel) downloadInboundMedia(
 				refs = append(refs, ref)
 			}
 		}
+		// Attachments sent alongside post text are listed in the top-level
+		// "files" array rather than in the rich-text content rows.
+		for _, attachment := range extractPostAttachments(rawContent) {
+			ref := c.downloadResource(
+				ctx,
+				messageID,
+				attachment.FileKey,
+				"file",
+				filepath.Ext(attachment.FileName),
+				store,
+				scope,
+			)
+			if ref != "" {
+				refs = append(refs, ref)
+			}
+		}
 
 	case msgTypeInteractive:
 		// Extract and download images embedded in interactive cards

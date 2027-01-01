@@ -1,3 +1,7 @@
+// Package vk implements the deprecated VK channel driver.
+//
+// VK is opt-in since it is excluded from the default build. It is only
+// registered when building with the custom_channels and channel_vk tags.
 package vk
 
 import (

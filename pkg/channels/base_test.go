@@ -319,3 +319,37 @@ func TestHandleInboundContext_PublishesNormalizedContext(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleInboundContext_TrustedDirectPolicy(t *testing.T) {
+	tests := []struct {
+		name      string
+		channel   string
+		chatType  string
+		untrusted bool
+		want      bool
+	}{
+		{name: "direct", channel: "telegram", chatType: "direct", want: true},
+		{name: "group", channel: "telegram", chatType: "group", want: false},
+		{name: "internal", channel: "cli", chatType: "group", want: true},
+		{name: "bearer channel", channel: "a2a", chatType: "direct", untrusted: true, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msgBus := bus.NewMessageBus()
+			defer msgBus.Close()
+			opts := []BaseChannelOption{}
+			if tt.untrusted {
+				opts = append(opts, WithUntrustedDirectMessages())
+			}
+			ch := NewBaseChannel(tt.channel, nil, msgBus, []string{"*"}, opts...)
+			if err := ch.HandleInboundContext(context.Background(), "chat-1", "hello", nil,
+				bus.InboundContext{ChatType: tt.chatType, SenderID: "user-1"}); err != nil {
+				t.Fatal(err)
+			}
+			msg := <-msgBus.InboundChan()
+			if msg.Context.Trusted != tt.want {
+				t.Fatalf("Context.Trusted = %v, want %v", msg.Context.Trusted, tt.want)
+			}
+		})
+	}
+}

@@ -83,6 +83,19 @@ func (p *midTurnProvider) Chat(
 
 func (p *midTurnProvider) GetDefaultModel() string { return "mid-turn-mock" }
 
+// snapshot returns a consistent copy of the recorded calls so tests can assert
+// while a prepared compaction pass may still be running in the background.
+func (p *midTurnProvider) snapshot() (int, []string, [][]providers.Message) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	summaryReqs := append([]string(nil), p.summaryReqs...)
+	loopRequests := make([][]providers.Message, len(p.loopRequests))
+	for i, req := range p.loopRequests {
+		loopRequests[i] = append([]providers.Message(nil), req...)
+	}
+	return p.summaryCalls, summaryReqs, loopRequests
+}
+
 func newMidTurnAgentLoop(t *testing.T, provider providers.LLMProvider, toolSize int) *AgentLoop {
 	t.Helper()
 	cfg := &config.Config{
@@ -171,14 +184,15 @@ func TestCompactBeforeLLM_MidTurnSummarizesAndContinues(t *testing.T) {
 
 	runCompactionTurn(t, al, agent, sessionKey)
 
-	if len(provider.loopRequests) != 2 {
-		t.Fatalf("LLM loop calls = %d, want 2", len(provider.loopRequests))
+	summaryCalls, _, loopRequests := provider.snapshot()
+	if len(loopRequests) != 2 {
+		t.Fatalf("LLM loop calls = %d, want 2", len(loopRequests))
 	}
-	if provider.summaryCalls == 0 {
+	if summaryCalls == 0 {
 		t.Fatal("expected a summarization LLM call mid-turn")
 	}
 
-	first, second := provider.loopRequests[0], provider.loopRequests[1]
+	first, second := loopRequests[0], loopRequests[1]
 	if !requestContains(first, "seed-question-0") || requestContains(first, midTurnSummary) {
 		t.Fatal("first call must see the full history and no summary")
 	}
@@ -225,8 +239,9 @@ func TestCompactBeforeLLM_BelowThresholdDoesNothing(t *testing.T) {
 
 	runCompactionTurn(t, al, agent, sessionKey)
 
-	if provider.summaryCalls != 0 {
-		t.Fatalf("summarization calls = %d, want 0", provider.summaryCalls)
+	summaryCalls, _, _ := provider.snapshot()
+	if summaryCalls != 0 {
+		t.Fatalf("summarization calls = %d, want 0", summaryCalls)
 	}
 	history, err := agent.Sessions.GetHistory(context.Background(), sessionKey)
 	if err != nil {
@@ -254,11 +269,12 @@ func TestCompactBeforeLLM_TurnStartSummarizes(t *testing.T) {
 
 	runCompactionTurn(t, al, agent, sessionKey)
 
-	if provider.summaryCalls == 0 {
+	summaryCalls, _, loopRequests := provider.snapshot()
+	if summaryCalls == 0 {
 		t.Fatal("expected summarization before the first LLM call")
 	}
-	if len(provider.loopRequests) != 1 ||
-		!requestContains(provider.loopRequests[0], midTurnSummary) {
+	if len(loopRequests) != 1 ||
+		!requestContains(loopRequests[0], midTurnSummary) {
 		t.Fatal("the first LLM call must already carry the summary")
 	}
 }
@@ -277,14 +293,15 @@ func TestCompactBeforeLLM_SummarizesMiddleOfSingleTurn(t *testing.T) {
 
 	runCompactionTurn(t, al, agent, sessionKey)
 
-	if len(provider.loopRequests) != 5 {
-		t.Fatalf("LLM loop calls = %d, want 5", len(provider.loopRequests))
+	summaryCalls, summaryReqs, loopRequests := provider.snapshot()
+	if len(loopRequests) != 5 {
+		t.Fatalf("LLM loop calls = %d, want 5", len(loopRequests))
 	}
-	if len(provider.summaryReqs) != 2 {
-		t.Fatalf("summarization calls = %d, want 2", len(provider.summaryReqs))
+	if summaryCalls != 2 || len(summaryReqs) != 2 {
+		t.Fatalf("summarization calls = %d, want 2", summaryCalls)
 	}
 
-	third, fourth, fifth := provider.loopRequests[2], provider.loopRequests[3], provider.loopRequests[4]
+	third, fourth, fifth := loopRequests[2], loopRequests[3], loopRequests[4]
 	if !requestContains(third, "round-2") || requestContains(third, midTurnSummary) {
 		t.Fatal("third call must still see every round and no summary")
 	}
@@ -298,20 +315,20 @@ func TestCompactBeforeLLM_SummarizesMiddleOfSingleTurn(t *testing.T) {
 		!requestContains(fifth, "round-4") {
 		t.Fatal("fifth call must have folded round 2 away and kept rounds 3 and 4")
 	}
-	for i, req := range provider.loopRequests[3:] {
+	for i, req := range loopRequests[3:] {
 		if !requestContains(req, "run the bulky tool") {
 			t.Fatalf("call %d lost the user message that opened the turn", i+4)
 		}
 	}
 
-	if !strings.Contains(provider.summaryReqs[0], "[called bulky_tool(") ||
-		!strings.Contains(provider.summaryReqs[0], "[bulky_tool result] round-1") {
+	if !strings.Contains(summaryReqs[0], "[called bulky_tool(") ||
+		!strings.Contains(summaryReqs[0], "[bulky_tool result] round-1") {
 		t.Fatalf(
 			"summarizer must see the tool calls and results of the middle:\n%.400s",
-			provider.summaryReqs[0],
+			summaryReqs[0],
 		)
 	}
-	if !strings.Contains(provider.summaryReqs[1], "EXISTING CHECKPOINT:\n"+midTurnSummary) {
+	if !strings.Contains(summaryReqs[1], "EXISTING CHECKPOINT:\n"+midTurnSummary) {
 		t.Fatal("the second summary must be rolled into the first")
 	}
 
@@ -792,11 +809,12 @@ func TestCompactBeforeLLM_RebuiltPromptKeepsInlineAudio(t *testing.T) {
 		t.Fatalf("processMessage: %v", err)
 	}
 
-	if provider.summaryCalls == 0 || len(provider.loopRequests) != 2 {
+	summaryCalls, _, loopRequests := provider.snapshot()
+	if summaryCalls == 0 || len(loopRequests) != 2 {
 		t.Fatalf("summaryCalls = %d, loop calls = %d, want a mid-turn compaction and 2 loop calls",
-			provider.summaryCalls, len(provider.loopRequests))
+			summaryCalls, len(loopRequests))
 	}
-	for call, request := range provider.loopRequests {
+	for call, request := range loopRequests {
 		inline := false
 		for _, m := range request {
 			for _, item := range m.Media {

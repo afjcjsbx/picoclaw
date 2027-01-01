@@ -3,6 +3,21 @@ description: "The VK channel uses Bots Long Poll API for bot-based communication
 ---
 # VK (VKontakte)
 
+> **Deprecated:** The VK channel is deprecated and will be removed in a future release.
+
+## 🛠️ Build
+
+VK is **deprecated** and **opt-in**; it is not included in the standard binary.
+Build a custom binary with the `channel_vk` tag:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_vk'
+```
+
+This example registers only the VK driver. Add any other `channel_<name>` tags
+you need to the same `GO_BUILD_TAGS` list; see
+[Custom Builds](../../guides/custom-builds.md).
+
 The VK channel uses Bots Long Poll API for bot-based communication with VK social network. It supports text messages, media attachments (photos, videos, audio, documents, stickers), and group chat interactions.
 
 ## Configuration

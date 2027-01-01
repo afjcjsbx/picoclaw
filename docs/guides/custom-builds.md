@@ -3,10 +3,10 @@ description: "Build PicoClaw yourself: channel selection tags, the seahorse, sql
 ---
 # Custom Builds
 
-PicoClaw's standard builds keep the full built-in channel set, Seahorse,
-MCP and plugin support. Go build tags let you produce a smaller `picoclaw`
-executable when you know at build time which channels, context manager and
-integrations you will use.
+PicoClaw's standard builds include the built-in channel set except deprecated
+opt-in drivers such as VK, plus Seahorse, MCP and plugin support. Go build tags
+let you produce a smaller `picoclaw` executable when you know at build time
+which channels, context manager and integrations you will use.
 
 These tags affect the executable being built. They do not remove packages from
 the source tree or from `go.mod`, and they do not change other binaries such as
@@ -31,7 +31,10 @@ runs. For any other target or a fully static build, keep both.
 The regular Makefile targets use `GO_BUILD_TAGS=goolm,stdjson`. Without
 `custom_channels`:
 
-- All channel drivers supported by the target are registered.
+- All channel drivers supported by the target are registered, except
+  deprecated opt-in drivers such as VK.
+- VK is excluded. To include it, use a `custom_channels` build with the
+  `channel_vk` tag.
 - Seahorse is included on supported targets.
 - MCP and plugin support are included.
 - Matrix may be unavailable on targets where its SQLite/crypto dependencies
@@ -77,7 +80,7 @@ Available channel tags:
 | `channel_slack_webhook` | Slack Webhook |
 | `channel_teams_webhook` | Teams Webhook |
 | `channel_telegram` | Telegram |
-| `channel_vk` | VK |
+| `channel_vk` | VK (deprecated, opt-in) |
 | `channel_wecom` | WeCom |
 | `channel_weixin` | Weixin |
 | `channel_whatsapp` | WhatsApp Bridge |
@@ -87,6 +90,17 @@ If `custom_channels` is set without any `channel_<name>` tags, no built-in
 channel drivers are registered. The channel configuration schema remains in
 the binary, but an omitted driver cannot be enabled by changing configuration
 at runtime.
+
+### Deprecated Channels
+
+VK is deprecated and excluded from the default build. Existing configurations
+can keep using it by adding both `custom_channels` and `channel_vk` to the
+build tags. Because `custom_channels` switches to an explicit channel set, list
+every other channel you need as well. For example, a Telegram + VK build:
+
+```bash
+make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram,channel_vk'
+```
 
 ### Platform and WhatsApp Notes
 
@@ -223,7 +237,8 @@ These reference measurements use Go 1.27.5 on macOS ARM64, with
 DWARF debug data. All profiles were built from the same revision. The
 `custom_channels` profiles select only the listed channel tags; "No channels"
 uses `custom_channels` without any `channel_<name>` tag and is the smallest
-profile the documented tags can produce.
+profile the documented tags can produce. The full default profile predates VK
+becoming opt-in, so current default builds are slightly smaller.
 
 | Profile | Build tags | Size | Saved vs full |
 | --- | --- | ---: | ---: |

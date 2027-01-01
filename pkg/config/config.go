@@ -968,6 +968,11 @@ type AgentDefaults struct {
 	// context window, clamped to 2,000-32,000 tokens); 0 disables the token
 	// budget and leaves only the message-count/user-message floors.
 	TailTokenBudget *int `json:"tail_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_TAIL_TOKEN_BUDGET"`
+	// PrepareCompaction prepares the next compaction summary in the background
+	// once the prompt enters the band below summarize_token_percent. nil uses
+	// the default (true); false makes every summary wait until an LLM call
+	// actually needs it.
+	PrepareCompaction *bool `json:"prepare_compaction,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_PREPARE_COMPACTION"`
 }
 
 // AuxiliaryModels sends background LLM work to a dedicated model_list entry
@@ -1211,13 +1216,62 @@ type WhatsAppSettings struct {
 	SessionStorePath string `json:"session_store_path" yaml:"-" env:"PICOCLAW_CHANNELS_WHATSAPP_SESSION_STORE_PATH"`
 }
 
+type TelegramReplyMode string
+
+const (
+	TelegramReplyModeAlways    TelegramReplyMode = "always"
+	TelegramReplyModeGroupOnly TelegramReplyMode = "group_only"
+	TelegramReplyModeNever     TelegramReplyMode = "never"
+)
+
+// Effective returns the normalized reply mode, defaulting to "always" when
+// unset.
+func (m TelegramReplyMode) Effective() TelegramReplyMode {
+	mode := TelegramReplyMode(strings.ToLower(strings.TrimSpace(string(m))))
+	if mode == "" {
+		return TelegramReplyModeAlways
+	}
+	return mode
+}
+
+// Valid reports whether the normalized mode is one of the supported values.
+func (m TelegramReplyMode) Valid() bool {
+	switch m.Effective() {
+	case TelegramReplyModeAlways, TelegramReplyModeGroupOnly, TelegramReplyModeNever:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowsReply reports whether the mode attaches a reply quote for a chat with
+// the given direct/private status. Unsupported values fall back to the default
+// "always" behavior.
+func (m TelegramReplyMode) AllowsReply(isDirect bool) bool {
+	switch m.Effective() {
+	case TelegramReplyModeNever:
+		return false
+	case TelegramReplyModeGroupOnly:
+		return !isDirect
+	default:
+		return true
+	}
+}
+
 type TelegramSettings struct {
-	Token             SecureString    `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
-	BaseURL           string          `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
-	Proxy             string          `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
-	Streaming         StreamingConfig `json:"streaming,omitzero"   yaml:"-"`
-	UseMarkdownV2     bool            `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
-	MediaGroupDelayMS int             `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	Token             SecureString      `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_TELEGRAM_TOKEN"`
+	BaseURL           string            `json:"base_url"             yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_BASE_URL"`
+	Proxy             string            `json:"proxy"                yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_PROXY"`
+	Streaming         StreamingConfig   `json:"streaming,omitzero"   yaml:"-"`
+	UseMarkdownV2     bool              `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
+	MediaGroupDelayMS int               `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+	ReplyMode         TelegramReplyMode `json:"reply_mode,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_REPLY_MODE"`
+}
+
+// EffectiveReplyMode returns the normalized Telegram reply mode, defaulting to
+// "always" when unset so existing configurations keep their behavior.
+func (s TelegramSettings) EffectiveReplyMode() TelegramReplyMode {
+	return s.ReplyMode.Effective()
 }
 
 type FeishuSettings struct {
@@ -2151,16 +2205,16 @@ type MediaCleanupConfig struct {
 }
 
 type ReadFileToolConfig struct {
-	Enabled         bool   `json:"enabled"`
-	Mode            string `json:"mode"`
-	MaxReadFileSize int    `json:"max_read_file_size"`
+	Enabled         bool   `json:"enabled"            env:"ENABLED"`
+	Mode            string `json:"mode"               env:"MODE"`
+	MaxReadFileSize int    `json:"max_read_file_size" env:"MAX_READ_FILE_SIZE"`
 	// MaxLines caps how many lines a single line-mode read returns; requests
 	// above it are clamped. 0 means use the default (2000).
-	MaxLines int `json:"max_lines"`
+	MaxLines int `json:"max_lines" env:"MAX_LINES"`
 	// MaxLineLength caps how long any single line may be in the line-numbered
 	// view; the remainder is replaced by a " ... [truncated]" marker. 0 means
 	// use the default (2000).
-	MaxLineLength int `json:"max_line_length"`
+	MaxLineLength int `json:"max_line_length" env:"MAX_LINE_LENGTH"`
 }
 
 const (
@@ -2264,6 +2318,7 @@ type ToolsConfig struct {
 	// ArtifactMaxAgeHours caps how old an artifact file may be before it is
 	// pruned. Default: 24. A non-positive value disables age-based pruning.
 	ArtifactMaxAgeHours int                     `json:"artifact_max_age_hours" yaml:"-"                env:"PICOCLAW_TOOLS_ARTIFACT_MAX_AGE_HOURS"`
+	PromptInjection     PromptInjectionConfig   `json:"prompt_injection"       yaml:"-"`
 	Web                 WebToolsConfig          `json:"web"                    yaml:"web,omitempty"`
 	Cron                CronToolsConfig         `json:"cron"                   yaml:"-"`
 	Exec                ExecConfig              `json:"exec"                   yaml:"-"`
@@ -2297,6 +2352,11 @@ type ToolsConfig struct {
 	WriteFile           ToolConfig              `json:"write_file"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WRITE_FILE_"`
 
 	Self SelfToolConfig `json:"self" yaml:"-"`
+}
+
+type PromptInjectionConfig struct {
+	Enabled         bool `json:"enabled"           env:"PICOCLAW_TOOLS_PROMPT_INJECTION_ENABLED"`
+	MaxWrappedChars int  `json:"max_wrapped_chars" env:"PICOCLAW_TOOLS_PROMPT_INJECTION_MAX_WRAPPED_CHARS"`
 }
 
 // IsFilterSensitiveDataEnabled returns true if sensitive data filtering is enabled

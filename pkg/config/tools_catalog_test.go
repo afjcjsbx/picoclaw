@@ -131,3 +131,34 @@ func TestToolSpecKeyDefaultsToName(t *testing.T) {
 		t.Fatalf("Key() = %q, want web", got)
 	}
 }
+
+func TestWebFetchRequiresWebMasterSwitch(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Tools.Web.Enabled = false
+	cfg.Tools.WebFetch.Enabled = true
+
+	if cfg.Tools.IsToolEnabled("web_fetch") {
+		t.Fatal("web_fetch must be disabled when tools.web.enabled is false")
+	}
+	if cfg.Tools.IsToolEnabled("web_search") {
+		t.Fatal("web_search must be disabled when tools.web.enabled is false")
+	}
+
+	if err := cfg.SetToolEnabled("web_fetch", true); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Tools.Web.Enabled || !cfg.Tools.IsToolEnabled("web_fetch") {
+		t.Fatal("enabling web_fetch must re-enable the web master switch")
+	}
+
+	cfg = DefaultConfig()
+	if err := cfg.SetToolEnabled("web_fetch", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.IsToolEnabled("web_fetch") {
+		t.Fatal("web_fetch must be disabled by tools.web_fetch.enabled=false")
+	}
+	if !cfg.Tools.IsToolEnabled("web_search") {
+		t.Fatal("disabling web_fetch must not disable web_search")
+	}
+}

@@ -107,7 +107,7 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "send_file",
 		Category:    "communication",
-		Description: "Send an outbound file or media attachment to the active chat.",
+		Description: "Send one or more outbound files or media attachments to the active chat.",
 	},
 	{Name: "load_image", Category: "media", Description: "Load a local image so the model can inspect its contents."},
 	{
@@ -211,6 +211,12 @@ var toolCatalog = []ToolSpec{
 // default to enabled, matching the historical fail-open behavior for tools
 // registered by plugins and MCP servers.
 func (t *ToolsConfig) IsToolEnabled(name string) bool {
+	if spec, ok := findToolSpec(name); ok {
+		name = spec.Key()
+	}
+	if name == "web_fetch" {
+		return t.Web.Enabled && t.WebFetch.Enabled
+	}
 	if flag := t.toolEnabledFlag(name); flag != nil {
 		return *flag
 	}
@@ -242,6 +248,8 @@ func (t *ToolsConfig) SetToolEnabled(name string, enabled bool) error {
 	switch name {
 	case "find_skills", "install_skill":
 		t.Skills.Enabled = true
+	case "web_fetch":
+		t.Web.Enabled = true
 	case "spawn":
 		t.Subagent.Enabled = true
 	case "spawn_status":

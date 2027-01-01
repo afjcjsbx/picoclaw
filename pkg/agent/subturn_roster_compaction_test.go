@@ -51,14 +51,15 @@ func TestCompactionAddsSubagentRosterToNextPrompt(t *testing.T) {
 	setThresholdAbove(t, agent, sessionKey, 2000)
 	runCompactionTurn(t, al, agent, sessionKey)
 
-	if provider.summaryCalls == 0 {
+	summaryCalls, _, loopRequests := provider.snapshot()
+	if summaryCalls == 0 {
 		t.Fatal("expected a summarization call")
 	}
-	first := provider.loopRequests[0]
+	first := loopRequests[0]
 	if requestContains(first, "<subagents>") {
 		t.Fatal("roster leaked into a prompt that had no summary yet")
 	}
-	last := provider.loopRequests[len(provider.loopRequests)-1]
+	last := loopRequests[len(loopRequests)-1]
 	if !requestContains(last, "<subagents>") {
 		t.Fatal("post-compaction prompt is missing the subagent roster")
 	}

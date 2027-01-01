@@ -176,9 +176,14 @@ func (al *AgentLoop) publishPlugin(
 			}
 			hidden := pluginToolDeferred(cfg.Tools.MCP.Discovery, tool.Deferred)
 			agentTool := tool.ForAgent(agent.Workspace, cfg.Tools.MCP.GetMaxInlineTextChars(), al.runtimeEvents)
+			agentTool.SetMarkUntrustedArtifacts(cfg.Tools.PromptInjection.Enabled)
 			if register(agentTool, hidden) {
 				registeredMCP = true
-				mcpTools[tool.Server+"\x00"+tool.RemoteName()] = agentTool
+				key := tool.Server + "\x00" + tool.RemoteName()
+				// Hooks call the same tool directly, so they parse the raw MCP
+				// result; published calls are wrapped by the tool registry's
+				// result normalization before reaching the model.
+				mcpTools[key] = agentTool
 			}
 		}
 		mcpToolsByAgent[id] = mcpTools

@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/afjcjsbx/picoclaw/pkg/providers/protocoltypes"
 )
 
 // --- Gemini wire types ---
@@ -283,7 +285,6 @@ func ParseGeminiSSEBody(
 
 	toolCallsByID := make(map[string]ToolCall)
 	toolCallOrder := make([]string, 0)
-	fallbackIndex := 0
 
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
@@ -344,8 +345,8 @@ func ParseGeminiSSEBody(
 							}
 						}
 						if key == "" {
-							fallbackIndex++
-							key = fmt.Sprintf("%s#%d", tc.Name, fallbackIndex)
+							tc.ID = protocoltypes.FallbackToolCallID(tc, len(toolCallOrder))
+							key = tc.ID
 						}
 					}
 
@@ -416,9 +417,6 @@ func buildGeminiToolCallFromPart(part GeminiPart) ToolCall {
 		toolCall.ExtraContent = &ExtraContent{
 			Google: &GoogleExtra{ThoughtSignature: thoughtSignature},
 		}
-	}
-	if strings.TrimSpace(toolCall.ID) == "" {
-		toolCall.ID = fmt.Sprintf("call_%s_%d", toolCall.Name, time.Now().UnixNano())
 	}
 
 	return toolCall

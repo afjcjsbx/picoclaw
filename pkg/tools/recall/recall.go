@@ -26,6 +26,7 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/memory"
 	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	sessionpkg "github.com/afjcjsbx/picoclaw/pkg/session"
 	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
@@ -495,6 +496,7 @@ func pageLimit(ctx context.Context) int {
 func done(text string) *toolshared.ToolResult {
 	res := toolshared.NewToolResult(text)
 	res.SelfPaged = true
+	res.UntrustedSource = security.SourceRecall
 	return res
 }
 

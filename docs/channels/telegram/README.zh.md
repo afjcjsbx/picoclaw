@@ -19,7 +19,8 @@ Telegram Channel 通过 Telegram 机器人 API 使用长轮询实现基于机器
       "token": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
       "allow_from": ["123456789"],
       "proxy": "",
-      "use_markdown_v2": false
+      "use_markdown_v2": false,
+      "reply_mode": "always"
     }
   }
 }
@@ -32,6 +33,17 @@ Telegram Channel 通过 Telegram 机器人 API 使用长轮询实现基于机器
 | allow_from       | array  | 否   | 用户ID白名单，空表示允许所有用户                          |
 | proxy            | string | 否   | 连接 Telegram API 的代理 URL (例如 http://127.0.0.1:7890) |
 | use_markdown_v2 | bool   | 否   | 启用 Telegram MarkdownV2 格式化                           |
+| reply_mode      | string | 否   | 回复引用行为：`always`（默认）、`group_only`（私聊不引用）、`never`（从不引用） |
+
+当回复被拆分成多条消息时，只有第一条消息会引用触发本次回复的消息。
+
+### 回复模式
+
+`reply_mode` 控制出站消息是否附带 Telegram 回复引用：
+
+- `always`（默认）：在私聊和群聊中都引用触发消息，保持现有行为。
+- `group_only`：仅在群聊和话题中引用，私聊中不引用。
+- `never`：从不附加回复引用。
 
 ## 设置流程
 

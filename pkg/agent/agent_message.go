@@ -12,6 +12,7 @@ import (
 	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/security"
 	"github.com/afjcjsbx/picoclaw/pkg/session"
 	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
@@ -78,6 +79,7 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 			ChatID:   chatID,
 			ChatType: "direct",
 			SenderID: senderID,
+			Trusted:  true,
 		},
 		Content:    content,
 		SessionKey: sessionKey,
@@ -283,6 +285,10 @@ func (al *AgentLoop) processMessageWithOutcome(
 		return notice, agentTurnOutcome{}, nil
 	}
 
+	if !msg.Context.Trusted {
+		opts.Dispatch.UserMessage = al.secureInboundContent(msg)
+	}
+
 	response, status, err := al.runAgentLoopWithStatus(ctx, agent, opts)
 	if err != nil {
 		return "", agentTurnOutcome{}, err
@@ -301,6 +307,22 @@ func (al *AgentLoop) processMessageWithOutcome(
 		outcome.routeContext = *cloneInboundContext(opts.Dispatch.InboundContext)
 	}
 	return response, outcome, nil
+}
+
+func (al *AgentLoop) secureInboundContent(msg bus.InboundMessage) string {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return msg.Content
+	}
+	pi := cfg.Tools.PromptInjection
+	if !pi.Enabled || msg.Context.Trusted {
+		return msg.Content
+	}
+	return security.WrapExternalContent(msg.Content, security.WrapOptions{
+		Enabled:  true,
+		Source:   security.SourceChannelMessage,
+		MaxChars: pi.MaxWrappedChars,
+	})
 }
 
 func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {
@@ -337,7 +359,11 @@ func systemOrigin(chatID string) (channel, id string) {
 
 // systemMessageText is how a system notice reads in the conversation.
 func systemMessageText(msg bus.InboundMessage) string {
-	return fmt.Sprintf("[System: %s] %s", msg.SenderID, msg.Content)
+	return fmt.Sprintf(
+		"[System: %s] %s",
+		security.SanitizeHeaderValue(msg.SenderID, security.DefaultHeaderMaxRunes),
+		msg.Content,
+	)
 }
 
 func (al *AgentLoop) processSystemMessage(

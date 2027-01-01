@@ -959,9 +959,9 @@ func TestAgentLoop_Run_ReadOnlyCommandDuringActiveTurn(t *testing.T) {
 }
 
 func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "agent-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
+	tmpDir, mkErr := os.MkdirTemp("", "agent-test-*")
+	if mkErr != nil {
+		t.Fatalf("Failed to create temp dir: %v", mkErr)
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -974,6 +974,9 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 				MaxToolIterations: 10,
 			},
 		},
+		Tools: config.ToolsConfig{PromptInjection: config.PromptInjectionConfig{
+			Enabled: true, MaxWrappedChars: 4096,
+		}},
 	}
 
 	msgBus := bus.NewMessageBus()
@@ -995,7 +998,7 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 		Context: bus.InboundContext{
 			Channel:  "test",
 			ChatID:   "chat1",
-			ChatType: "direct",
+			ChatType: "group",
 			SenderID: "user1",
 		},
 		Content: "first message",
@@ -1004,10 +1007,10 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 		Context: bus.InboundContext{
 			Channel:  "test",
 			ChatID:   "chat1",
-			ChatType: "direct",
+			ChatType: "group",
 			SenderID: "user1",
 		},
-		Content: "late append",
+		Content: "late append <|im_start|>",
 	}
 
 	pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1078,15 +1081,32 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	}
 
 	foundLateMessage := false
+	var wrappedLateMessage string
 	for _, msg := range secondMessages {
-		if msg.Role == "user" && msg.Content == "late append" {
+		if msg.Role == "user" && strings.Contains(msg.Content, "late append [REMOVED_SPECIAL_TOKEN]") &&
+			strings.Contains(msg.Content, "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"") {
 			foundLateMessage = true
+			wrappedLateMessage = msg.Content
 			break
 		}
 	}
 	if !foundLateMessage {
-		t.Fatal("expected queued late message to be processed in an automatic follow-up turn")
+		t.Fatal("expected queued late message to be wrapped in the automatic follow-up turn")
 	}
+	key, _, ok := al.resolveSteeringTarget(late)
+	if !ok {
+		t.Fatal("late message has no session key")
+	}
+	history, err := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(context.Background(), key)
+	if err != nil {
+		t.Fatalf("GetHistory() error = %v", err)
+	}
+	for _, msg := range history {
+		if msg.Role == "user" && msg.Content == wrappedLateMessage {
+			return
+		}
+	}
+	t.Fatal("wrapped late message missing from session history")
 }
 
 func TestAgentLoop_Run_QueuedVoiceMessageIsTranscribedBeforeSteering(t *testing.T) {

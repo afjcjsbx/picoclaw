@@ -311,3 +311,28 @@ Research agent.
 		t.Fatalf("research tools = %v, expected web_search to be absent", research.Tools.List())
 	}
 }
+
+func TestNewAgentLoop_WebMasterSwitchDisablesWebFetch(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{
+		"AGENT.md": "# Agent\nMain agent.\n",
+	})
+	defer cleanupWorkspace(t, workspace)
+
+	cfg := testCfg([]config.AgentConfig{
+		{ID: "main", Default: true, Workspace: workspace},
+	})
+	cfg.Agents.Defaults.Workspace = workspace
+	cfg.Tools.Web.Enabled = false
+	cfg.Tools.WebFetch.Enabled = true
+
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
+	defer al.Close()
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("expected default agent")
+	}
+	if agent.Tools.HasRegistered("web_fetch") {
+		t.Fatal("web_fetch must not be registered when tools.web.enabled is false")
+	}
+}

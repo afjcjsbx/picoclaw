@@ -116,6 +116,50 @@ func extractPostImageKeys(rawContent string) []string {
 	return keys
 }
 
+// postAttachment represents a file attachment sent alongside a Feishu
+// rich-text post message.
+type postAttachment struct {
+	FileKey  string
+	FileName string
+}
+
+// extractPostAttachments extracts valid non-folder attachments from the
+// top-level files array of a Feishu post message. Feishu places files sent
+// together with post text in this array instead of inline content tags.
+func extractPostAttachments(rawContent string) []postAttachment {
+	if rawContent == "" {
+		return nil
+	}
+
+	var post struct {
+		Files []struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+			IsFolder bool   `json:"is_folder"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(rawContent), &post); err != nil {
+		return nil
+	}
+
+	var attachments []postAttachment
+	seen := make(map[string]struct{})
+	for _, file := range post.Files {
+		if file.IsFolder || file.FileKey == "" {
+			continue
+		}
+		if _, dup := seen[file.FileKey]; dup {
+			continue
+		}
+		seen[file.FileKey] = struct{}{}
+		attachments = append(attachments, postAttachment{
+			FileKey:  file.FileKey,
+			FileName: file.FileName,
+		})
+	}
+	return attachments
+}
+
 // extractFileKey extracts the file_key from a Feishu file/audio message content JSON.
 // Format: {"file_key": "file_xxx", "file_name": "...", ...}
 func extractFileKey(content string) string { return extractJSONStringField(content, "file_key") }

@@ -183,6 +183,11 @@ type turnExecution struct {
 	// lastContextUsageNotified deduplicates live context-window updates so a
 	// retried request with an unchanged prompt does not resend the event.
 	lastContextUsageNotified *bus.ContextUsage
+	// preparedCompactionAttempted is set when a background summary pass was
+	// actually started in this turn. It prevents repeated starts during a long
+	// tool loop when no older turns are eligible to summarize, and is cleared
+	// after a successful compaction so a later band crossing can prepare again.
+	preparedCompactionAttempted bool
 
 	// Phase tracking
 	phase LLMPhase

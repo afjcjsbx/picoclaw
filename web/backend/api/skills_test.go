@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 
@@ -2054,6 +2056,44 @@ func TestHandleInstallSkillRejectsInvalidArchive(t *testing.T) {
 	skillDir := filepath.Join(workspace, "skills", "github")
 	if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
 		t.Fatalf("invalid installed archive should be removed, stat err=%v", err)
+	}
+}
+
+func TestNormalizeImportedSkillContentTruncatesDescriptionByRunes(t *testing.T) {
+	tests := []struct {
+		name        string
+		description string
+		want        string
+	}{
+		{
+			name:        "keeps 1024 multibyte runes",
+			description: strings.Repeat("界", 1024),
+			want:        strings.Repeat("界", 1024),
+		},
+		{
+			name:        "truncates longer multibyte description on rune boundary",
+			description: strings.Repeat("界", 1025),
+			want:        strings.Repeat("界", 1024),
+		},
+		{
+			name:        "does not split a rune at the 1024 byte boundary",
+			description: strings.Repeat("a", 1023) + "é" + "b",
+			want:        strings.Repeat("a", 1023) + "é",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := []byte("---\nname: unicode-skill\ndescription: " + tt.description + "\n---\n\n# Unicode Skill\n")
+			got := normalizeImportedSkillContent(content, "unicode-skill")
+			if !utf8.Valid(got) {
+				t.Fatalf("normalized content is not valid UTF-8: %q", got)
+			}
+			metadata, _ := extractImportedSkillMetadata(string(got))
+			if metadata["description"] != tt.want {
+				t.Fatalf("description mismatch: got %q, want %q", metadata["description"], tt.want)
+			}
+		})
 	}
 }
 

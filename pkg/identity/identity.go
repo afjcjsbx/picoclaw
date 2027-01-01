@@ -31,6 +31,20 @@ func ParseCanonicalID(canonical string) (platform, id string, ok bool) {
 	return canonical[:idx], canonical[idx+1:], true
 }
 
+// MatchAllowList reports whether sender matches any allow-list entry. An empty
+// list and the "*" wildcard accept every sender.
+func MatchAllowList(sender bus.SenderInfo, allowFrom []string) bool {
+	if len(allowFrom) == 0 {
+		return true
+	}
+	for _, allowed := range allowFrom {
+		if allowed == "*" || MatchAllowed(sender, allowed) {
+			return true
+		}
+	}
+	return false
+}
+
 // MatchAllowed checks whether the given sender matches a single allow-list entry.
 // It is backward-compatible with all legacy formats:
 //

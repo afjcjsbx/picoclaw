@@ -1,12 +1,12 @@
 ---
-description: "Web tools: web_search and web_fetch, the separate config switches for each, and how the results are shaped for the model."
+description: "Web tools: web_search and web_fetch, their config switches, and how the results are shaped for the model."
 ---
 # Web tools
 
-Web tools are used for web search and fetching. They are two tools with separate switches:
+Web tools are used for web search and fetching. `tools.web.enabled` (default `true`) is the master switch for both:
 
-- `web_search` is enabled by `tools.web.enabled` (default `true`).
-- `web_fetch` is enabled by `tools.web_fetch.enabled` (default `true`).
+- `web_search` is enabled by `tools.web.enabled`.
+- `web_fetch` is enabled by `tools.web_fetch.enabled` (default `true`) **and** `tools.web.enabled`. Disabling `tools.web.enabled` turns off both tools; disabling `tools.web_fetch.enabled` turns off only `web_fetch`.
 
 Provider settings and fetch settings live under `tools.web.*`.
 
@@ -27,7 +27,7 @@ General settings for fetching and processing webpage content.
 
 | Config              | Type   | Default       | Description                                                                                   |
 |---------------------|--------|---------------|-----------------------------------------------------------------------------------------------|
-| `tools.web_fetch.enabled` | bool | `true`   | Register the `web_fetch` tool to fetch and process webpage content                             |
+| `tools.web_fetch.enabled` | bool | `true`   | Register the `web_fetch` tool to fetch and process webpage content; also requires `tools.web.enabled` |
 | `tools.web.fetch_limit_bytes` | int | 10485760 | Maximum size of the webpage payload to fetch, in bytes (default is 10MB).                  |
 | `tools.web.format`  | string | "plaintext"   | Output format of the fetched content. Options: `plaintext` or `markdown` (recommended).       |
 | `tools.web.proxy`   | string | ""            | Optional proxy URL for web tools (`http`, `https`, `socks5`, `socks5h`). For authenticated proxies, prefer the `HTTP_PROXY`/`HTTPS_PROXY` environment variables instead of embedding credentials in config |
@@ -250,9 +250,16 @@ web:
 
 ## Additional Web Settings
 
-| Config                   | Type     | Default | Description                                                    |
-|--------------------------|----------|---------|----------------------------------------------------------------|
-| `private_host_whitelist` | string[] | `[]`    | Private/internal hosts allowed for web fetching                |
+| Config                   | Type     | Default | Description                                                              |
+|--------------------------|----------|---------|--------------------------------------------------------------------------|
+| `private_host_whitelist` | string[] | `[]`    | Private/internal hosts allowed by `web_fetch`; does not cover `exec`     |
+
+### Private-host filtering and `exec`
+
+`web_fetch` resolves every target host and refuses loopback, private, link-local, CGNAT and cloud metadata addresses unless the host matches `private_host_whitelist`. This filter belongs to `web_fetch`'s HTTP client only.
+
+It does **not** cover `exec` (or other subprocesses). A command such as `exec`
+`curl http://127.0.0.1:8081/` runs outside `web_fetch`, and exec's static command guards are not a network boundary. To block child-process access to loopback, the LAN and cloud metadata endpoints, enable subprocess isolation with `isolation.block_network: true` (see [Subprocess Isolation](../security/isolation.md#network-isolation)), or deny specific commands with `tools.exec.command_rules`.
 
 ## `web_search` Tool Parameters
 

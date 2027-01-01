@@ -327,10 +327,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 				}
 
+				content := al.secureInboundContent(msg)
+
 				// Another turn is already active (or reserved) for this session — enqueue
 				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
 					Role:    "user",
-					Content: msg.Content,
+					Content: content,
 					Media:   append([]string(nil), msg.Media...),
 				}, msg.SenderID); err != nil {
 					logger.WarnCF("agent", "Failed to enqueue steering message",
@@ -404,7 +406,7 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 							})
 						// The turn died without producing a reply. Tell the user
 						// instead of leaving the chat waiting on a silent failure.
-						al.publishTurnFailureNotice(ctx, m.Channel, m.ChatID, sessionKey, panicNoticeMessage)
+						al.publishTurnFailure(ctx, &m.Context, m.Channel, m.ChatID, sessionKey, newPanicTurnFailure(r))
 					}
 				}()
 				defer func() { <-al.workerSem }() // Release slot
@@ -422,7 +424,7 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 					continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
 					if continueErr != nil {
-						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, continueErr)
+						al.maybePublishError(ctx, &m.Context, m.Channel, m.ChatID, sessionKey, continueErr)
 						return
 					}
 					if continued != "" {

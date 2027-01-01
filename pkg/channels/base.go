@@ -10,6 +10,7 @@ import (
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/identity"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	"github.com/afjcjsbx/picoclaw/pkg/media"
@@ -53,6 +54,13 @@ func WithReasoningChannelID(id string) BaseChannelOption {
 	return func(c *BaseChannel) { c.reasoningChannelID = id }
 }
 
+// WithUntrustedDirectMessages keeps direct messages from this channel
+// untrusted even when its allow-list accepts the sender (for channels whose
+// authentication is not equivalent to the local user, such as bearer tokens).
+func WithUntrustedDirectMessages() BaseChannelOption {
+	return func(c *BaseChannel) { c.untrustedDirect = true }
+}
+
 // MessageLengthProvider is an opt-in interface that channels implement
 // to advertise their maximum message length. The Manager uses this via
 // type assertion to decide whether to split outbound messages.
@@ -72,6 +80,7 @@ type BaseChannel struct {
 	placeholderRecorder PlaceholderRecorder
 	owner               Channel // the concrete channel that embeds this BaseChannel
 	reasoningChannelID  string
+	untrustedDirect     bool
 
 	inboundRateLimiter       *inboundRateLimiter
 	inboundRateLimitObserver InboundRateLimitObserver
@@ -228,17 +237,7 @@ func (c *BaseChannel) IsAllowed(senderID string) bool {
 // It delegates to identity.MatchAllowed for each entry, providing unified matching
 // across all legacy formats and the new canonical "platform:id" format.
 func (c *BaseChannel) IsAllowedSender(sender bus.SenderInfo) bool {
-	if len(c.allowList) == 0 {
-		return true
-	}
-
-	for _, allowed := range c.allowList {
-		if allowed == "*" || identity.MatchAllowed(sender, allowed) {
-			return true
-		}
-	}
-
-	return false
+	return identity.MatchAllowList(sender, c.allowList)
 }
 
 // HandleInboundContext publishes a normalized inbound message using only the
@@ -304,6 +303,8 @@ func (c *BaseChannel) HandleInboundContext(
 	if inboundCtx.SenderID == "" {
 		inboundCtx.SenderID = resolvedSenderID
 	}
+	inboundCtx.Trusted = constants.IsInternalChannel(c.name) ||
+		(inboundCtx.ChatType == "direct" && !c.untrustedDirect)
 
 	scope := BuildMediaScope(c.name, deliveryChatID, inboundCtx.MessageID)
 

@@ -168,7 +168,7 @@ make install
 <details>
 <summary><b>Custom channel builds</b></summary>
 
-The default build includes every built-in channel, including Mail. When using `custom_channels`, add `channel_mail` to include the mail driver (see the [Custom Builds Guide](docs/guides/custom-builds.md), which also covers optional Seahorse builds, SQLite caveats and measured binary sizes). For example, this builds with Telegram only:
+The default build includes every built-in channel, including Mail, except deprecated opt-in drivers such as VK, which requires a `custom_channels` build with the `channel_vk` tag. When using `custom_channels`, add `channel_mail` to include the mail driver. Custom channel selection, optional Seahorse builds, SQLite caveats, and measured binary sizes are documented in the [Custom Builds Guide](docs/guides/custom-builds.md). For example, this builds with Telegram only:
 
 ```bash
 make build GO_BUILD_TAGS='goolm,stdjson,custom_channels,channel_telegram'
@@ -365,7 +365,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Feishu / Lark** | Medium (App ID + Secret) | WebSocket/SDK | [Guide](docs/channels/feishu/README.md) |
 | **LINE** | Medium (credentials + webhook) | Webhook | [Guide](docs/channels/line/README.md) |
 | **WeCom** | Easy (QR login or manual) | WebSocket | [Guide](docs/channels/wecom/README.md) |
-| **VK** | Easy (group token) | Long Poll | [Guide](docs/channels/vk/README.md) |
+| **VK** (deprecated, custom build `channel_vk`) | Easy (group token) | Long Poll | [Guide](docs/channels/vk/README.md) |
 | **IRC** | Medium (server + nick) | IRC protocol | [Guide](docs/guides/chat-apps.md#irc) |
 | **OneBot** | Medium (WebSocket URL) | OneBot v11 | [Guide](docs/channels/onebot/README.md) |
 | **MQTT** | Easy (broker + agent_id) | MQTT pub/sub | [Guide](docs/channels/mqtt/README.md) |

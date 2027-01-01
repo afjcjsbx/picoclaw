@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/afjcjsbx/picoclaw/pkg/textutil"
 )
 
 const (
@@ -66,7 +68,7 @@ func sanitizeToolLLMContent(text string, allowLargeBase64Like bool) string {
 	// behind it) can append TAG characters or bidi controls that render as
 	// nothing to the user while the model still reads them, so remove them
 	// before the media/base64 checks below.
-	text = StripInvisibleUnicode(text)
+	text = textutil.StripInvisibleUnicode(text)
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return text

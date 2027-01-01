@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/afjcjsbx/picoclaw/pkg/config"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
@@ -864,8 +865,8 @@ func normalizeImportedSkillContent(content []byte, skillName string) []byte {
 	if description == "" {
 		description = "Imported skill"
 	}
-	if len(description) > 1024 {
-		description = strings.TrimSpace(description[:1024])
+	if utf8.RuneCountInString(description) > 1024 {
+		description = strings.TrimSpace(string([]rune(description)[:1024]))
 	}
 
 	body = strings.TrimLeft(body, "\n")

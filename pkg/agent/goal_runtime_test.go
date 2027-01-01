@@ -162,6 +162,7 @@ func publishGoalInbound(t *testing.T, msgBus *bus.MessageBus, content string) {
 			ChatID:   "chat-goal",
 			ChatType: "direct",
 			SenderID: "user-1",
+			Trusted:  true,
 		},
 		Content: content,
 	}

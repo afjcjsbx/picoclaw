@@ -476,7 +476,7 @@ export function AppSidebar({
           <Button
             asChild
             variant="default"
-            className="h-10 w-full justify-start gap-2.5 rounded-lg shadow-none group-data-[collapsible=icon]:size-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+            className="h-8 w-auto max-w-full justify-start gap-2.5 rounded-lg px-3 shadow-none group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
           >
             <Link
               to="/"

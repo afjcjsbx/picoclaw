@@ -1,0 +1,65 @@
+# Prompt injection defense
+
+PicoClaw wraps untrusted external content in a nonce-marked boundary before it
+reaches the model:
+
+- web search and web fetch results, including persisted truncated web artifacts;
+- MCP text and error results, large MCP artifacts, and plugin MCP tool results;
+- inbound messages from groups/channels and unrecognized direct senders;
+- plugin MCP hook context appended to a prompt, hook-respond tool results, and
+  tool results replaced by an `after_tool` hook;
+- A2A tool results and inbound A2A channel messages (always untrusted);
+- session recall results (`session_search` and `session_history`);
+- seahorse retrieval results (`short_grep`, `short_expand`), stored memory
+  files injected into the system prompt, over-limit memory tool entries, and
+  legacy/seahorse context summaries.
+
+Each boundary header carries a `Source:` label. Dynamic single-line metadata
+such as sender and system-message labels passes through a shared header
+sanitizer (control/newline removal, invisible-character stripping, whitespace
+collapse, and truncation). Boundary ids are generated at wrap time from a
+per-process random prefix and counter, so external content cannot forge a
+valid id; content wrapped before storage stays stable across prompt rebuilds
+and provider cache hits.
+
+The body is sanitized before wrapping: model chat-template special tokens and
+forged boundary markers are neutralized, including both `EXTERNAL_UNTRUSTED_CONTENT`
+and `UNTRUSTED_EXTERNAL_CONTENT` spellings, arbitrary marker attributes,
+fullwidth characters, angle-bracket homoglyphs, and zero-width characters.
+This is defense in depth, not a guarantee that every model will follow the
+boundary.
+
+Persisted untrusted artifacts carry a provenance marker with the raw payload;
+`read_file` wraps every protected page once at read time, so reading an artifact
+later cannot bypass the boundary and artifacts are not double-wrapped.
+
+## Trust policy
+
+Trust is decided at channel ingress alongside the access policy. Direct
+messages are trusted when `allow_from` is empty (the channel accepts everyone),
+contains `*`, or matches the sender's platform or canonical ID. Group and
+channel messages remain untrusted even when their sender is allowlisted. On an
+open channel, use `allow_from` with the owner's IDs if only the owner should
+retain trusted-DM behavior.
+
+Inbound A2A channel messages are always untrusted: the A2A channel authenticates
+remote peers with bearer tokens rather than `allow_from`, so those messages do
+not inherit trusted-direct behavior. Local process hooks remain trusted host
+configuration; external context they inject through the hook context and
+hook-respond paths is wrapped when prompt-injection defenses are enabled.
+
+## Configuration
+
+Under `tools.prompt_injection`, `enabled` is the master switch and
+`max_wrapped_chars` (default 16384) limits the sanitized input body in runes
+before it is wrapped; keeping the envelope intact prevents truncation from
+removing its closing marker. Environment overrides use the
+`PICOCLAW_TOOLS_PROMPT_INJECTION_` prefix.
+
+Defaults enable all protection for configs loaded through PicoClaw because the
+loader overlays user values onto `DefaultConfig`. When constructing `Config`
+with a direct `json.Unmarshal`, initialize it from `DefaultConfig` first; a bare
+zero-value struct cannot distinguish an omitted `enabled` field from `false`.
+
+This wrapper does not prevent unsafe tool actions or data exfiltration. Keep
+tool permissions, execution restrictions, and secret filtering enabled.
