@@ -126,16 +126,15 @@ func (r *portableHookRuntime) handlers(event, agentID string) []plugins.Portable
 	return result
 }
 
-func (al *AgentLoop) portableRuntimeOrNil() *portableHookRuntime {
+// portableRuntime returns the per-loop portable hook runtime, lazily creating
+// it on first use. It returns nil only when there is no AgentLoop.
+func (al *AgentLoop) portableRuntime() *portableHookRuntime {
 	if al == nil {
 		return nil
 	}
 	al.plugins.mu.Lock()
 	defer al.plugins.mu.Unlock()
-	if al.plugins.portable == nil {
-		al.plugins.portable = newPortableHookRuntime()
-	}
-	return al.plugins.portable
+	return al.portableRuntimeLocked()
 }
 
 func portableHookTimeout(cfg *config.Config) time.Duration {
@@ -432,7 +431,7 @@ func (al *AgentLoop) portableUserPromptSubmit(
 	ctx context.Context,
 	agentID, sessionID, cwd, prompt string,
 ) (string, []string) {
-	runtime := al.portableRuntimeOrNil()
+	runtime := al.portableRuntime()
 	if runtime == nil {
 		return "", nil
 	}
@@ -495,7 +494,7 @@ func (al *AgentLoop) preparePortableTurnContext(
 		contexts = append(contexts, ts.opts.HookContext...)
 	}
 	if ts.parentTurnState == nil && !ts.opts.NoHistory && ts.initialHistoryLength == 0 {
-		runtime := al.portableRuntimeOrNil()
+		runtime := al.portableRuntime()
 		if runtime != nil {
 			sessionID := portableSessionID(ts)
 			if runtime.markSessionStarted(sessionID) {
@@ -535,7 +534,7 @@ func (al *AgentLoop) portablePreToolUse(
 	callID, toolName string,
 	toolInput map[string]any,
 ) (string, string) {
-	runtime := al.portableRuntimeOrNil()
+	runtime := al.portableRuntime()
 	if runtime == nil {
 		return "", ""
 	}
@@ -585,7 +584,7 @@ func (al *AgentLoop) portablePostToolUse(
 	toolInput map[string]any,
 	result *toolshared.ToolResult,
 ) []string {
-	runtime := al.portableRuntimeOrNil()
+	runtime := al.portableRuntime()
 	if runtime == nil {
 		return nil
 	}
@@ -634,7 +633,7 @@ func (al *AgentLoop) applyPortableStop(
 	if exec.continuationCount >= maxPortableStopContinues {
 		return false
 	}
-	runtime := al.portableRuntimeOrNil()
+	runtime := al.portableRuntime()
 	if runtime == nil {
 		return false
 	}

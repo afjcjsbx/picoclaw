@@ -69,15 +69,24 @@ func pluginToolDeferred(discovery config.ToolDiscoveryConfig, override *bool) bo
 	return true
 }
 
+// portableRuntimeLocked returns the per-loop portable hook runtime, lazily
+// initializing it. The caller must hold al.plugins.mu.
+func (al *AgentLoop) portableRuntimeLocked() *portableHookRuntime {
+	if al.plugins.portable == nil {
+		al.plugins.portable = newPortableHookRuntime()
+	}
+	return al.plugins.portable
+}
+
+// startPlugins starts the plugin manager if needed. Access is serialized by
+// al.plugins.mu, which protects both the binding and the portable runtime.
 func (al *AgentLoop) startPlugins() *plugins.Manager {
 	al.plugins.mu.Lock()
 	defer al.plugins.mu.Unlock()
 	if al.plugins.closed {
 		return nil
 	}
-	if al.plugins.portable == nil {
-		al.plugins.portable = newPortableHookRuntime()
-	}
+	portable := al.portableRuntimeLocked()
 	if al.plugins.binding != nil {
 		return al.plugins.binding.manager
 	}
@@ -87,7 +96,7 @@ func (al *AgentLoop) startPlugins() *plugins.Manager {
 	if !cfg.Plugins.Enabled {
 		return nil
 	}
-	binding := &pluginBinding{portable: al.plugins.portable}
+	binding := &pluginBinding{portable: portable}
 	binding.manager = plugins.NewManager(
 		cfg.Plugins,
 		cfg.WorkspacePath(),
