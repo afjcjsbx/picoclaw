@@ -1252,7 +1252,7 @@ func consumeLine(reader *bufio.Reader) (consumed int64, eof bool, err error) {
 }
 
 type WriteFileTool struct {
-	fs       fileSystem
+	portableFileModify
 	altTools []string
 }
 
@@ -1356,10 +1356,13 @@ func NewWriteFileTool(
 	// Default to both alternatives so standalone callers keep the full guidance;
 	// the agent wiring narrows this to the tools actually registered.
 	return &WriteFileTool{
-		fs: &protectedWriteFs{
-			fileSystem: buildBaseFs(workspace, restrict, patterns),
-			workspace:  workspace,
-			restrict:   restrict,
+		portableFileModify: portableFileModify{
+			fs: &protectedWriteFs{
+				fileSystem: buildBaseFs(workspace, restrict, patterns),
+				workspace:  workspace,
+				restrict:   restrict,
+			},
+			kind: "write",
 		},
 		altTools: []string{"append_file", "edit_file"},
 	}

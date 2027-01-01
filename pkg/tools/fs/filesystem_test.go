@@ -659,7 +659,7 @@ func TestFilesystemTool_WriteFile_ReadBackMismatchIsError(t *testing.T) {
 	assert.NoError(t, err)
 
 	tool := &WriteFileTool{
-		fs: writeVerifyFs{fileSystem: &hostFs{}, file: other},
+		portableFileModify: portableFileModify{fs: writeVerifyFs{fileSystem: &hostFs{}, file: other}},
 	}
 
 	result := tool.Execute(context.Background(), map[string]any{
@@ -687,7 +687,7 @@ func TestFilesystemTool_WriteFile_ReadBackFailureIsError(t *testing.T) {
 	testFile := filepath.Join(tmpDir, "note.txt")
 
 	tool := &WriteFileTool{
-		fs: writeVerifyFs{fileSystem: &hostFs{}, err: errors.New("open boom")},
+		portableFileModify: portableFileModify{fs: writeVerifyFs{fileSystem: &hostFs{}, err: errors.New("open boom")}},
 	}
 
 	result := tool.Execute(context.Background(), map[string]any{

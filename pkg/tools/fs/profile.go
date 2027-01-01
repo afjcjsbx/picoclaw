@@ -26,8 +26,19 @@ func profilePath(sysFs fileSystem, args map[string]any) (string, bool) {
 	return resolved, true
 }
 
-func fileModifyProfile(sysFs fileSystem, kind string, args map[string]any) (toolshared.ToolProfile, bool) {
-	path, ok := profilePath(sysFs, args)
+// portableFileModify projects a file-modification tool into the Agent Plugins
+// 1.1.0 file.modify profile. It is embedded by the write, edit, append and
+// delete tools so each only supplies its operation kind.
+type portableFileModify struct {
+	fs   fileSystem
+	kind string
+}
+
+func (p portableFileModify) PortableToolProfile(args map[string]any) (toolshared.ToolProfile, bool) {
+	if p.fs == nil {
+		return toolshared.ToolProfile{}, false
+	}
+	path, ok := profilePath(p.fs, args)
 	if !ok {
 		return toolshared.ToolProfile{}, false
 	}
@@ -35,19 +46,17 @@ func fileModifyProfile(sysFs fileSystem, kind string, args map[string]any) (tool
 		Name: toolshared.ProfileFileModify,
 		Input: map[string]any{
 			"operations": []any{
-				map[string]any{"kind": kind, "path": path},
+				map[string]any{"kind": p.kind, "path": path},
 			},
 		},
 	}, true
 }
 
-func fileModifyResult(
-	sysFs fileSystem,
-	kind string,
+func (p portableFileModify) PortableToolProfileResult(
 	args map[string]any,
 	result *toolshared.ToolResult,
 ) (toolshared.ToolProfileResult, bool) {
-	input, ok := fileModifyProfile(sysFs, kind, args)
+	input, ok := p.PortableToolProfile(args)
 	if !ok || result == nil {
 		return toolshared.ToolProfileResult{}, false
 	}
@@ -93,77 +102,4 @@ func (t *ReadFileTool) PortableToolProfileResult(
 		}
 	}
 	return toolshared.ToolProfileResult{Name: input.Name, Input: input.Input, Result: projected}, true
-}
-
-// PortableToolProfile projects write_file into the file.modify profile.
-func (t *WriteFileTool) PortableToolProfile(args map[string]any) (toolshared.ToolProfile, bool) {
-	if t == nil {
-		return toolshared.ToolProfile{}, false
-	}
-	return fileModifyProfile(t.fs, "write", args)
-}
-
-func (t *WriteFileTool) PortableToolProfileResult(
-	args map[string]any,
-	result *toolshared.ToolResult,
-) (toolshared.ToolProfileResult, bool) {
-	if t == nil {
-		return toolshared.ToolProfileResult{}, false
-	}
-	return fileModifyResult(t.fs, "write", args, result)
-}
-
-// PortableToolProfile projects edit_file into the file.modify profile.
-func (t *EditFileTool) PortableToolProfile(args map[string]any) (toolshared.ToolProfile, bool) {
-	if t == nil {
-		return toolshared.ToolProfile{}, false
-	}
-	return fileModifyProfile(t.fs, "edit", args)
-}
-
-func (t *EditFileTool) PortableToolProfileResult(
-	args map[string]any,
-	result *toolshared.ToolResult,
-) (toolshared.ToolProfileResult, bool) {
-	if t == nil {
-		return toolshared.ToolProfileResult{}, false
-	}
-	return fileModifyResult(t.fs, "edit", args, result)
-}
-
-// PortableToolProfile projects append_file into the file.modify profile as an
-// edit relative to existing contents.
-func (t *AppendFileTool) PortableToolProfile(args map[string]any) (toolshared.ToolProfile, bool) {
-	if t == nil {
-		return toolshared.ToolProfile{}, false
-	}
-	return fileModifyProfile(t.fs, "edit", args)
-}
-
-func (t *AppendFileTool) PortableToolProfileResult(
-	args map[string]any,
-	result *toolshared.ToolResult,
-) (toolshared.ToolProfileResult, bool) {
-	if t == nil {
-		return toolshared.ToolProfileResult{}, false
-	}
-	return fileModifyResult(t.fs, "edit", args, result)
-}
-
-// PortableToolProfile projects delete_file into the file.modify profile.
-func (t *DeleteFileTool) PortableToolProfile(args map[string]any) (toolshared.ToolProfile, bool) {
-	if t == nil {
-		return toolshared.ToolProfile{}, false
-	}
-	return fileModifyProfile(t.fs, "delete", args)
-}
-
-func (t *DeleteFileTool) PortableToolProfileResult(
-	args map[string]any,
-	result *toolshared.ToolResult,
-) (toolshared.ToolProfileResult, bool) {
-	if t == nil {
-		return toolshared.ToolProfileResult{}, false
-	}
-	return fileModifyResult(t.fs, "delete", args, result)
 }

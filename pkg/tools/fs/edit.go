@@ -13,7 +13,7 @@ import (
 // EditFileTool edits a file by replacing old_text with new_text, or by
 // applying a V4A patch. The old_text must exist exactly in the file.
 type EditFileTool struct {
-	fs        fileSystem
+	portableFileModify
 	workspace string
 }
 
@@ -23,7 +23,10 @@ func NewEditFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.Re
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &EditFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
+	return &EditFileTool{
+		portableFileModify: portableFileModify{fs: buildFs(workspace, restrict, patterns), kind: "edit"},
+		workspace:          workspace,
+	}
 }
 
 func (t *EditFileTool) Name() string {
@@ -108,7 +111,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 }
 
 type AppendFileTool struct {
-	fs        fileSystem
+	portableFileModify
 	workspace string
 }
 
@@ -117,7 +120,10 @@ func NewAppendFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &AppendFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
+	return &AppendFileTool{
+		portableFileModify: portableFileModify{fs: buildFs(workspace, restrict, patterns), kind: "edit"},
+		workspace:          workspace,
+	}
 }
 
 func (t *AppendFileTool) Name() string {
