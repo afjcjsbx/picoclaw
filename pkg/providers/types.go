@@ -93,7 +93,7 @@ type NativeSearchCapable interface {
 }
 
 // FileMediaCapable is an optional interface for providers that can send a
-// common.FileMediaRef Media entry by streaming the file into the request body.
+// common.NewFileMediaRef file media entry by streaming the file into the request body.
 // Every other provider is given the file as a data URL instead (see
 // MessagesForProvider), which is what it always received.
 type FileMediaCapable interface {

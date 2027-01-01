@@ -257,7 +257,7 @@ func resolveMediaRefsWithOptions(
 // applies to the payload actually sent, so an oversized original that
 // downscales under opts.maxSize is still inlined. Returns empty string if the
 // payload exceeds opts.maxSize or encoding fails. With opts.lazyFiles, an image
-// that is not downscaled comes back as a file reference (common.FileMediaRef)
+// that is not downscaled comes back as a file reference (common.NewFileMediaRef)
 // and is not read at all.
 func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaResolveOptions) string {
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
