@@ -341,3 +341,30 @@ Playwright MCP exposes a real Chromium browser as MCP tools. This example attach
 ```
 
 `deferred` is optional and only matters when tool discovery is enabled. Keep `supports_parallel_tool_calls` at its default `false` because browser actions are stateful. See [Browser automation](browser-automation.md) for the Chromium CDP setup, the full flag reference, the browser workflow, security notes, and troubleshooting.
+
+### 6) Browser handoff for human-only steps
+
+When a browser task reaches payment/3-D Secure, sign-in/2FA/OTP, CAPTCHA, identity verification or consent, the standalone `browser_handoff` MCP server hands the step to the user in a separate isolated Chromium browser with a live private view. The model forwards the returned URL through any channel; credentials never pass through tool arguments or chat. It is a regular stdio server with its own `--allowed-hosts` allowlist, optional `--source-cdp` endpoint and page listener:
+
+```json
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "handoff": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/usr/local/bin/browser-handoff-mcp",
+          "args": [
+            "--source-cdp", "http://127.0.0.1:9222",
+            "--allowed-hosts", "cinema.example.com"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+See [Browser handoff](browser-handoff.md) for the build steps, all flags and environment variables, tool inputs and outputs, remote access, and the security model.

@@ -72,6 +72,7 @@ const sidebars = {
       d('tools/exec', 'Exec'),
       d('tools/web', 'Web'),
       d('tools/browser-automation', 'Browser Automation'),
+      d('tools/browser-handoff', 'Browser Handoff'),
       d('tools/mcp', 'MCP'),
       d('tools/skills', 'Skills'),
       d('tools/subagents', 'Subagents'),

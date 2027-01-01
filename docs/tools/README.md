@@ -19,6 +19,7 @@ PicoClaw registers its tools dynamically at runtime. Each one can be enabled or 
 | Skills registry | `find_skills`, `install_skill` | [Skills tools](skills.md) |
 | MCP | `mcp_<server>_<tool>`, `tool_search`, `tool_describe`, `tool_call` | [MCP tools](mcp.md) |
 | Browser automation (MCP) | `mcp_playwright_browser_*` (navigate, snapshot, click, type, screenshot, …) | [Browser automation](browser-automation.md) |
+| Browser handoff (MCP) | `mcp_<server>_browser_handoff` | [Browser handoff](browser-handoff.md) |
 | Hardware | `i2c`, `spi`, `serial` | [Hardware tools](hardware.md) |
 | Planning | `todo` | [Todo planning tool](todo.md) |
 | Introspection | `self` | [Self tool](self.md) |
@@ -45,3 +46,4 @@ Tool visibility can be narrowed per agent and per request, on top of the global 
 
 - [Image Generation](image-generation.md): configure the `image_generate` tool with OpenAI, Gemini, or OpenRouter models.
 - [Browser automation](browser-automation.md): drive a real Chromium browser through Playwright MCP, including CDP and managed-browser setups.
+- [Browser handoff](browser-handoff.md): hand payment, sign-in/2FA, CAPTCHA, verification or consent steps to the user in an isolated browser with a live private view, without exposing credentials to the model.
