@@ -508,7 +508,7 @@ build-macos-app:build-launcher
 	@./scripts/build-macos-app.sh $(PLATFORM)-$(ARCH)
 	@echo "macOS .app bundle created: $(BUILD_DIR)/PicoClaw.app"
 
-## mem: Build membench, download LOCOMO data (if needed), run benchmark, and show results
+## mem: Build membench, download LOCOMO data (if needed), run seahorse vs full baseline (requires MEMBENCH_MODEL/API_BASE/API_KEY)
 mem:
 	@echo "Building membench..."
 	@mkdir -p $(BUILD_DIR)
@@ -525,7 +525,7 @@ mem:
 	fi
 	@echo "Running benchmark..."
 	@rm -rf $(BUILD_DIR)/memout
-	@$(BUILD_DIR)/membench run --data $(BUILD_DIR)/memdata --out $(BUILD_DIR)/memout --budget 4000
+	@$(BUILD_DIR)/membench run --data $(BUILD_DIR)/memdata --dataset locomo --mode seahorse,full --out $(BUILD_DIR)/memout --budget 4000
 
 ## help: Show this help message
 help:

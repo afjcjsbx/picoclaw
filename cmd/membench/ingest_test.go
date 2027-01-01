@@ -1,79 +1,100 @@
+//go:build !no_seahorse && !mipsle && !netbsd && !(freebsd && arm)
+
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
 	"github.com/afjcjsbx/picoclaw/pkg/seahorse"
+	"github.com/afjcjsbx/picoclaw/pkg/tokenizer"
 )
 
-func TestIngestSeahorseIdempotent(t *testing.T) {
+func TestSeedSessionHistoryAndSeahorseBootstrap(t *testing.T) {
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-
-	// Minimal test data
-	samples := []LocomoSample{
-		{
-			SampleID: "test-1",
-			Conversation: map[string]json.RawMessage{
-				"session_1": json.RawMessage(`[
-					{"speaker":"A","dia_id":"D1:1","text":"hello world this is a test message"},
-					{"speaker":"B","dia_id":"D1:2","text":"another message for testing purposes"}
-				]`),
+	workspace := t.TempDir()
+	t1 := time.Date(2023, 5, 8, 13, 56, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	conv := &Conversation{
+		ID: "conv-test",
+		Turns: []Turn{
+			{
+				Role:      "user",
+				Speaker:   "Caroline",
+				Text:      "Hello there",
+				CreatedAt: t1,
+				DateLabel: "1:56 pm on 8 May, 2023",
 			},
+			{Role: "assistant", Speaker: "Melanie", Text: "Hi!", CreatedAt: t2},
 		},
+		Questions: []Question{{ID: "q1", Text: "Hi?", GoldAnswer: "Hi!"}},
 	}
 
-	// First ingestion
-	result1, err := IngestSeahorse(ctx, samples, dbPath)
+	sessionKey, err := seedSessionHistory(workspace, conv)
 	if err != nil {
-		t.Fatalf("first ingest failed: %v", err)
+		t.Fatalf("seedSessionHistory: %v", err)
 	}
-	convCount1 := len(result1.ConvMap)
-	result1.Engine.Close()
+	if sessionKey == "" {
+		t.Fatal("empty session key")
+	}
 
-	// Second ingestion on same DB — should reuse existing data
-	result2, err := IngestSeahorse(ctx, samples, dbPath)
+	opts := evalOptions{
+		budget:    4000,
+		maxTokens: 512,
+		answer:    LLMClientOptions{Model: "test-model", BaseURL: "http://127.0.0.1:1/v1", APIKey: "k"},
+	}
+	cfg := buildBenchConfig(workspace, modeSeahorse, opts)
+	prov := &fakeProvider{resp: &providers.LLMResponse{Content: "ok"}}
+	al := agent.NewAgentLoop(cfg, bus.NewMessageBus(), prov)
+	al.Close()
+
+	dbPath := filepath.Join(workspace, "sessions", "seahorse.db")
+	engine, err := seahorse.NewEngine(seahorse.Config{DBPath: dbPath}, nil)
 	if err != nil {
-		t.Fatalf("second ingest failed: %v", err)
+		t.Fatalf("reopen seahorse: %v", err)
 	}
-	defer result2.Engine.Close()
+	defer engine.Close()
 
-	// ConvMap should have same number of entries (no duplicates)
-	if len(result2.ConvMap) != convCount1 {
-		t.Errorf("second ingest convMap has %d entries, want %d (same as first)",
-			len(result2.ConvMap), convCount1)
+	store := engine.GetRetrieval().Store()
+	row, err := store.GetConversationBySessionKey(ctx, sessionKey)
+	if err != nil || row == nil {
+		t.Fatalf("conversation lookup: row=%v err=%v", row, err)
 	}
-
-	// Verify conversation IDs are the same (reused, not new ones)
-	for id, cid1 := range result1.ConvMap {
-		cid2, ok := result2.ConvMap[id]
-		if !ok {
-			t.Errorf("sample %s missing from second ConvMap", id)
-			continue
-		}
-		if cid2 != cid1 {
-			t.Errorf("sample %s: second ingest got convID %d, want %d (reused)", id, cid2, cid1)
-		}
+	msgs, err := store.GetMessages(ctx, row.ConversationID, 10, 0)
+	if err != nil {
+		t.Fatalf("GetMessages: %v", err)
 	}
-
-	// Verify no duplicate messages by counting
-	store := result2.Engine.GetRetrieval().Store()
-	for _, convID := range result2.ConvMap {
-		msgs, err := store.SearchMessages(ctx, seahorse.SearchInput{
-			Pattern:        "test",
-			ConversationID: convID,
-			Limit:          100,
-		})
-		if err != nil {
-			t.Fatalf("search failed: %v", err)
+	if len(msgs) != 2 {
+		t.Fatalf("got %d messages, want 2", len(msgs))
+	}
+	if msgs[0].Role != "user" || msgs[1].Role != "assistant" {
+		t.Errorf("roles = %q/%q, want user/assistant", msgs[0].Role, msgs[1].Role)
+	}
+	want0 := "[Session date: 1:56 pm on 8 May, 2023]\nCaroline: Hello there"
+	if msgs[0].Content != want0 {
+		t.Errorf("content[0] = %q, want %q", msgs[0].Content, want0)
+	}
+	if !msgs[0].CreatedAt.Equal(t1) {
+		t.Errorf("CreatedAt[0] = %v, want %v", msgs[0].CreatedAt, t1)
+	}
+	if !msgs[1].CreatedAt.Equal(t2) {
+		t.Errorf("CreatedAt[1] = %v, want %v", msgs[1].CreatedAt, t2)
+	}
+	for i, msg := range msgs {
+		wantTokens := tokenizer.EstimateMessageTokensWithOptions(
+			providers.Message{Role: msg.Role, Content: msg.Content},
+			tokenizer.EstimateOptions{IncludeReasoning: true},
+		)
+		if msg.TokenCount != wantTokens {
+			t.Errorf("msg[%d] TokenCount = %d, want %d (tokenizer estimate)", i, msg.TokenCount, wantTokens)
 		}
-		// Should find exactly 1 message containing "test" (the first turn)
-		if len(msgs) > 2 {
-			t.Errorf("found %d messages for 'test' in conv %d, expected ≤2 (no duplicates)", len(msgs), convID)
+		if msg.TokenCount == 0 {
+			t.Errorf("msg[%d] TokenCount = 0", i)
 		}
 	}
 }

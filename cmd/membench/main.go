@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,67 +15,45 @@ import (
 )
 
 var (
-	flagData         string
-	flagOut          string
-	flagMode         string
-	flagBudget       int
-	flagEvalMode     string
-	flagAPIBase      string
-	flagAPIKey       string
-	flagModel        string
-	flagNoThinking   bool
-	flagLimit        int
-	flagTimeout      int
-	flagRetries      int
-	flagJudgeModel   string
-	flagJudgeAPIBase string
-	flagJudgeAPIKey  string
-	flagConcurrency  int
+	flagData              string
+	flagOut               string
+	flagDataset           string
+	flagMode              string
+	flagBudget            int
+	flagMaxTokens         int
+	flagMaxSamples        int
+	flagEvalMode          string
+	flagAPIBase           string
+	flagAPIKey            string
+	flagModel             string
+	flagProvider          string
+	flagNoThinking        bool
+	flagLimit             int
+	flagTimeout           int
+	flagRetries           int
+	flagJudgeModel        string
+	flagJudgeProvider     string
+	flagJudgeAPIBase      string
+	flagJudgeAPIKey       string
+	flagConcurrency       int
+	flagSampleConcurrency int
 )
 
 func main() {
-	// Suppress seahorse INFO logs during benchmark
+	// Suppress seahorse/agent INFO logs during benchmark
 	logger.SetLevel(logger.WARN)
 
 	rootCmd := &cobra.Command{
 		Use:   "membench",
-		Short: "Memory benchmark tool for picoclaw",
+		Short: "Memory benchmark tool for picoclaw (LoCoMo and LongMemEval_S)",
 	}
-
-	ingestCmd := &cobra.Command{
-		Use:   "ingest",
-		Short: "Load LOCOMO data into storage backends",
-		RunE:  runIngest,
-	}
-	ingestCmd.Flags().StringVar(&flagData, "data", "", "LOCOMO dataset directory (required)")
-	ingestCmd.Flags().StringVar(&flagOut, "out", "./bench-out", "output working directory")
-	ingestCmd.Flags().StringVar(&flagMode, "mode", "all", "modes to ingest: legacy, seahorse, or all")
 
 	evalCmd := &cobra.Command{
 		Use:   "eval",
-		Short: "Run QA evaluation against ingested data",
+		Short: "Run end-to-end QA evaluation through the real agent loop",
 		RunE:  runEval,
 	}
-	evalCmd.Flags().StringVar(&flagData, "data", "", "LOCOMO dataset directory (required)")
-	evalCmd.Flags().StringVar(&flagOut, "out", "./bench-out", "output working directory")
-	evalCmd.Flags().StringVar(&flagMode, "mode", "all", "modes to evaluate: legacy, seahorse, or all")
-	evalCmd.Flags().IntVar(&flagBudget, "budget", 4000, "token budget for retrieval")
-	evalCmd.Flags().
-		StringVar(&flagEvalMode, "eval-mode", "token", "evaluation mode: token (direct match) or llm (LLM-as-Judge)")
-	evalCmd.Flags().
-		StringVar(&flagAPIBase, "api-base", "", "API base URL with version path, e.g. http://host/v1 (default: http://127.0.0.1:8080/v1, env: MEMBENCH_API_BASE)")
-	evalCmd.Flags().StringVar(&flagAPIKey, "api-key", "", "API key for the LLM endpoint (env: MEMBENCH_API_KEY)")
-	evalCmd.Flags().StringVar(&flagModel, "model", "", "model name for LLM eval (env: MEMBENCH_MODEL)")
-	evalCmd.Flags().
-		BoolVar(&flagNoThinking, "no-thinking", false, "disable thinking mode via chat_template_kwargs (llama.cpp + Qwen)")
-	evalCmd.Flags().IntVar(&flagLimit, "limit", 0, "max QA questions per sample (0 = all)")
-	evalCmd.Flags().IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
-	evalCmd.Flags().IntVar(&flagRetries, "retries", 3, "max retry attempts for transient LLM errors (timeout/5xx/429)")
-	evalCmd.Flags().StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
-	evalCmd.Flags().
-		StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
-	evalCmd.Flags().StringVar(&flagJudgeAPIKey, "judge-api-key", "", "API key for judge model (defaults to --api-key)")
-	evalCmd.Flags().IntVar(&flagConcurrency, "concurrency", 1, "number of concurrent QA evaluations")
+	addEvalFlags(evalCmd)
 
 	reportCmd := &cobra.Command{
 		Use:   "report",
@@ -87,233 +64,211 @@ func main() {
 
 	runCmd := &cobra.Command{
 		Use:   "run",
-		Short: "Convenience: eval + report (ingestion is done inline)",
-		RunE:  runAll,
+		Short: "Convenience: eval + report (same as eval)",
+		RunE:  runEval,
 	}
-	runCmd.Flags().StringVar(&flagData, "data", "", "LOCOMO dataset directory (required)")
-	runCmd.Flags().StringVar(&flagOut, "out", "./bench-out", "output working directory")
-	runCmd.Flags().StringVar(&flagMode, "mode", "all", "modes to run: legacy, seahorse, or all")
-	runCmd.Flags().IntVar(&flagBudget, "budget", 4000, "token budget for retrieval")
-	runCmd.Flags().
-		StringVar(&flagEvalMode, "eval-mode", "token", "evaluation mode: token (direct match) or llm (LLM-as-Judge)")
-	runCmd.Flags().
-		StringVar(&flagAPIBase, "api-base", "", "API base URL with version path, e.g. http://host/v1 (default: http://127.0.0.1:8080/v1, env: MEMBENCH_API_BASE)")
-	runCmd.Flags().StringVar(&flagAPIKey, "api-key", "", "API key for the LLM endpoint (env: MEMBENCH_API_KEY)")
-	runCmd.Flags().StringVar(&flagModel, "model", "", "model name for LLM eval (env: MEMBENCH_MODEL)")
-	runCmd.Flags().
-		BoolVar(&flagNoThinking, "no-thinking", false, "disable thinking mode via chat_template_kwargs (llama.cpp + Qwen)")
-	runCmd.Flags().IntVar(&flagLimit, "limit", 0, "max QA questions per sample (0 = all)")
-	runCmd.Flags().IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
-	runCmd.Flags().IntVar(&flagRetries, "retries", 3, "max retry attempts for transient LLM errors (timeout/5xx/429)")
-	runCmd.Flags().StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
-	runCmd.Flags().
-		StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
-	runCmd.Flags().StringVar(&flagJudgeAPIKey, "judge-api-key", "", "API key for judge model (defaults to --api-key)")
-	runCmd.Flags().IntVar(&flagConcurrency, "concurrency", 1, "number of concurrent QA evaluations")
+	addEvalFlags(runCmd)
 
-	rootCmd.AddCommand(ingestCmd, evalCmd, reportCmd, runCmd)
+	rootCmd.AddCommand(evalCmd, reportCmd, runCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
 }
 
-func modesFromFlag() []string {
-	switch strings.ToLower(flagMode) {
-	case "all":
-		return []string{"legacy", "seahorse"}
-	default:
-		return []string{strings.ToLower(flagMode)}
-	}
+func addEvalFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&flagData, "data", "", "dataset file or directory (required)")
+	f.StringVar(&flagOut, "out", "./bench-out", "output working directory")
+	f.StringVar(&flagDataset, "dataset", DatasetLoCoMo, "dataset: locomo or longmemeval_s")
+	f.StringVar(&flagMode, "mode", "all", "modes to run: seahorse, legacy, full, comma-separated list, or all")
+	f.IntVar(&flagBudget, "budget", 4000, "agent context_window token budget for seahorse/legacy modes")
+	f.IntVar(&flagMaxTokens, "max-tokens", 512, "max response tokens for answering model calls")
+	f.IntVar(&flagMaxSamples, "max-samples", 0, "max conversations/samples to evaluate (0 = all)")
+	f.IntVar(&flagLimit, "limit", 0, "max QA questions per sample (0 = all)")
+	f.StringVar(&flagEvalMode, "eval-mode", "llm", "evaluation mode (only llm/judge is supported)")
+	f.StringVar(
+		&flagProvider,
+		"provider",
+		"",
+		"provider protocol for the agent loop: openai (default), opencode-go, ... (env: MEMBENCH_PROVIDER)",
+	)
+	f.StringVar(
+		&flagAPIBase,
+		"api-base",
+		"",
+		"API base URL (e.g. http://host/v1, or https://opencode.ai/inference/go for opencode-go; default: http://127.0.0.1:8080/v1, env: MEMBENCH_API_BASE)",
+	)
+	f.StringVar(&flagAPIKey, "api-key", "", "API key for the LLM endpoint (env: MEMBENCH_API_KEY)")
+	f.StringVar(&flagModel, "model", "", "model name for answer, summarizer and judge (env: MEMBENCH_MODEL)")
+	f.BoolVar(
+		&flagNoThinking,
+		"no-thinking",
+		false,
+		"disable thinking mode via chat_template_kwargs / think / thinking fields",
+	)
+	f.IntVar(&flagTimeout, "timeout", 120, "HTTP timeout in seconds for LLM requests")
+	f.IntVar(&flagRetries, "retries", 3, "max retry attempts (>=1) for transient LLM errors (timeout/5xx/429)")
+	f.StringVar(&flagJudgeModel, "judge-model", "", "model for judge scoring (defaults to --model)")
+	f.StringVar(
+		&flagJudgeProvider,
+		"judge-provider",
+		"",
+		"provider protocol for judge scoring (defaults to --provider)",
+	)
+	f.StringVar(&flagJudgeAPIBase, "judge-api-base", "", "API base URL for judge model (defaults to --api-base)")
+	f.StringVar(&flagJudgeAPIKey, "judge-api-key", "", "API key for judge model (defaults to --api-key)")
+	f.IntVar(&flagConcurrency, "concurrency", 1, "number of concurrent QA evaluations per sample")
+	f.IntVar(
+		&flagSampleConcurrency,
+		"sample-concurrency",
+		1,
+		"number of samples evaluated concurrently (LongMemEval benefits from this)",
+	)
 }
 
-func runIngest(cmd *cobra.Command, args []string) error {
-	if flagData == "" {
-		return fmt.Errorf("--data is required")
+func parseModes(raw string) ([]string, error) {
+	raw = strings.TrimSpace(strings.ToLower(raw))
+	if raw == "" || raw == "all" {
+		return []string{modeSeahorse, modeLegacy, modeFull}, nil
 	}
-	modes := modesFromFlag()
-	if len(modes) == 0 {
-		return nil
-	}
-
-	ctx := context.Background()
-	samples, err := LoadDataset(flagData)
-	if err != nil {
-		return fmt.Errorf("load dataset: %w", err)
-	}
-	log.Printf("Loaded %d samples from %s", len(samples), flagData)
-
-	for _, mode := range modes {
+	seen := map[string]bool{}
+	var modes []string
+	for _, part := range strings.Split(raw, ",") {
+		mode := strings.TrimSpace(part)
 		switch mode {
-		case "legacy":
-			legacy := NewLegacyStore()
-			for i := range samples {
-				legacy.IngestSample(&samples[i])
+		case modeSeahorse, modeLegacy, modeFull:
+			if !seen[mode] {
+				seen[mode] = true
+				modes = append(modes, mode)
 			}
-			log.Printf("legacy: ingested %d samples", len(samples))
-		case "seahorse":
-			dbPath := filepath.Join(flagOut, "seahorse.db")
-			if err := os.MkdirAll(flagOut, 0o755); err != nil {
-				return fmt.Errorf("create out dir: %w", err)
-			}
-			_, err := IngestSeahorse(ctx, samples, dbPath)
-			if err != nil {
-				return fmt.Errorf("ingest seahorse: %w", err)
-			}
+		case "":
+			continue
+		default:
+			return nil, fmt.Errorf("invalid mode %q: must be seahorse, legacy, full, or all", mode)
 		}
 	}
-	return nil
+	if len(modes) == 0 {
+		return nil, fmt.Errorf("--mode must select at least one of seahorse, legacy, full")
+	}
+	return modes, nil
 }
 
 func runEval(cmd *cobra.Command, args []string) error {
 	if flagData == "" {
 		return fmt.Errorf("--data is required")
 	}
-	modes := modesFromFlag()
-	if len(modes) == 0 {
-		return nil
+	evalMode := strings.ToLower(strings.TrimSpace(flagEvalMode))
+	if evalMode == "" {
+		evalMode = "llm"
+	}
+	if evalMode != "llm" && evalMode != "judge" {
+		return fmt.Errorf(
+			"invalid --eval-mode %q: the token-only retrieval mode was removed; use llm/judge",
+			flagEvalMode,
+		)
+	}
+	if flagBudget <= 0 {
+		return fmt.Errorf("--budget must be > 0, got %d", flagBudget)
+	}
+	if flagMaxTokens <= 0 {
+		return fmt.Errorf("--max-tokens must be > 0, got %d", flagMaxTokens)
+	}
+	modes, err := parseModes(flagMode)
+	if err != nil {
+		return err
 	}
 
-	ctx := context.Background()
-	samples, err := LoadDataset(flagData)
+	ds, err := NewDataset(flagDataset)
+	if err != nil {
+		return err
+	}
+	convs, err := ds.Load(flagData)
 	if err != nil {
 		return fmt.Errorf("load dataset: %w", err)
 	}
-	log.Printf("Loaded %d samples", len(samples))
-
+	if flagMaxSamples > 0 && len(convs) > flagMaxSamples {
+		convs = convs[:flagMaxSamples]
+	}
 	if flagLimit > 0 {
-		for i := range samples {
-			if len(samples[i].QA) > flagLimit {
-				samples[i].QA = samples[i].QA[:flagLimit]
+		for i := range convs {
+			if len(convs[i].Questions) > flagLimit {
+				convs[i].Questions = convs[i].Questions[:flagLimit]
 			}
 		}
-		log.Printf("Limited to %d QA per sample", flagLimit)
+	}
+	log.Printf("Loaded dataset=%s samples=%d modes=%s", ds.Name(), len(convs), strings.Join(modes, ","))
+
+	answerOpts, err := buildLLMOptions()
+	if err != nil {
+		return err
+	}
+	judgeOpts := buildJudgeLLMOptions(answerOpts)
+	log.Printf("Provider=%s answer model=%s base=%s no-thinking=%v",
+		answerOpts.Provider, answerOpts.Model, answerOpts.BaseURL, answerOpts.NoThinking)
+	log.Printf("Judge model=%s base=%s no-thinking=%v",
+		judgeOpts.Model, judgeOpts.BaseURL, judgeOpts.NoThinking)
+
+	if err := CleanEvalResults(flagOut); err != nil {
+		return fmt.Errorf("clean output dir: %w", err)
 	}
 
-	evalMode := strings.ToLower(strings.TrimSpace(flagEvalMode))
-	var useLLM bool
-	switch evalMode {
-	case "token":
-		useLLM = false
-	case "llm":
-		useLLM = true
-	default:
-		return fmt.Errorf("invalid --eval-mode %q: must be token or llm", flagEvalMode)
-	}
-	var answerClient, judgeClient *LLMClient
-	if useLLM {
-		opts, err := buildLLMOptions()
-		if err != nil {
-			return err
-		}
-		answerClient = NewLLMClient(opts)
-		judgeClient = answerClient // default: same client
-		if flagJudgeModel != "" {
-			jOpts := opts // copy base settings
-			jOpts.Model = flagJudgeModel
-			if flagJudgeAPIBase != "" {
-				jOpts.BaseURL = flagJudgeAPIBase
-			}
-			if flagJudgeAPIKey != "" {
-				jOpts.APIKey = flagJudgeAPIKey
-			}
-			judgeClient = NewLLMClient(jOpts)
-			log.Printf("Judge model: model=%s base=%s no-thinking=%v", jOpts.Model, jOpts.BaseURL, jOpts.NoThinking)
-		}
-		log.Printf("LLM eval mode: model=%s base=%s no-thinking=%v concurrency=%d",
-			opts.Model, opts.BaseURL, opts.NoThinking, flagConcurrency)
+	opts := evalOptions{
+		dataset:           ds.Name(),
+		outDir:            flagOut,
+		modes:             modes,
+		budget:            flagBudget,
+		maxTokens:         flagMaxTokens,
+		maxSamples:        flagMaxSamples,
+		limit:             flagLimit,
+		concurrency:       flagConcurrency,
+		sampleConcurrency: flagSampleConcurrency,
+		answer:            answerOpts,
+		judge:             judgeOpts,
 	}
 
-	var tokenResults, llmResults []EvalResult
-
+	ctx := context.Background()
+	var (
+		allResults []EvalResult
+		evalErrs   []error
+	)
 	for _, mode := range modes {
-		switch mode {
-		case "legacy":
-			legacy := NewLegacyStore()
-			for i := range samples {
-				legacy.IngestSample(&samples[i])
-			}
-			if useLLM {
-				results := EvalLegacyLLM(ctx, samples, legacy, flagBudget, answerClient, judgeClient, flagConcurrency)
-				llmResults = append(llmResults, results...)
-				log.Printf("legacy-llm: evaluated %d samples", len(results))
-			} else {
-				results := EvalLegacy(ctx, samples, legacy, flagBudget)
-				tokenResults = append(tokenResults, results...)
-				log.Printf("legacy: evaluated %d samples", len(results))
-			}
-		case "seahorse":
-			dbPath := filepath.Join(flagOut, "seahorse.db")
-			ir, err := IngestSeahorse(ctx, samples, dbPath)
-			if err != nil {
-				return fmt.Errorf("ingest seahorse: %w", err)
-			}
-			if useLLM {
-				results := EvalSeahorseLLM(ctx, samples, ir, flagBudget, answerClient, judgeClient, flagConcurrency)
-				llmResults = append(llmResults, results...)
-				log.Printf("seahorse-llm: evaluated %d samples", len(results))
-			} else {
-				results := EvalSeahorse(ctx, samples, ir, flagBudget)
-				tokenResults = append(tokenResults, results...)
-				log.Printf("seahorse: evaluated %d samples", len(results))
-			}
+		log.Printf("Evaluating mode=%s", mode)
+		results, err := evaluateMode(ctx, ds.Name(), convs, mode, opts)
+		if err != nil {
+			wrapped := fmt.Errorf("evaluate mode %s: %w", mode, err)
+			log.Printf("WARN: %v", wrapped)
+			evalErrs = append(evalErrs, wrapped)
 		}
+		allResults = append(allResults, results...)
 	}
-
-	allResults := append(tokenResults, llmResults...)
-	if err := SaveResults(allResults, flagOut); err != nil {
-		return fmt.Errorf("save results: %w", err)
+	if len(allResults) > 0 {
+		if err := SaveResults(allResults, flagOut); err != nil {
+			return fmt.Errorf("save results: %w", err)
+		}
+		if err := SaveAggregated(allResults, flagOut); err != nil {
+			return fmt.Errorf("save aggregated: %w", err)
+		}
+		PrintComparison(allResults)
+	} else if len(evalErrs) == 0 {
+		PrintComparison(allResults)
 	}
-	if err := SaveAggregated(allResults, flagOut); err != nil {
-		return fmt.Errorf("save aggregated: %w", err)
+	if len(evalErrs) > 0 {
+		return errors.Join(evalErrs...)
 	}
-
-	PrintComparison(tokenResults, llmResults)
 	return nil
 }
 
 func runReport(cmd *cobra.Command, args []string) error {
-	entries, err := os.ReadDir(flagOut)
+	allResults, err := LoadEvalResults(flagOut)
 	if err != nil {
-		return fmt.Errorf("read out dir: %w", err)
+		return err
 	}
-
-	var allResults []EvalResult
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "eval_") && strings.HasSuffix(entry.Name(), ".json") {
-			path := filepath.Join(flagOut, entry.Name())
-			var r EvalResult
-			data, err := os.ReadFile(path)
-			if err != nil {
-				log.Printf("WARN: read %s: %v", path, err)
-				continue
-			}
-			if err := json.Unmarshal(data, &r); err != nil {
-				log.Printf("WARN: parse %s: %v", path, err)
-				continue
-			}
-			allResults = append(allResults, r)
-		}
-	}
-
 	if len(allResults) == 0 {
 		return fmt.Errorf("no eval results found in %s", flagOut)
 	}
-
-	var tokenResults, llmResults []EvalResult
-	for _, r := range allResults {
-		if strings.HasSuffix(r.Mode, "-llm") {
-			llmResults = append(llmResults, r)
-		} else {
-			tokenResults = append(tokenResults, r)
-		}
-	}
-	PrintComparison(tokenResults, llmResults)
+	PrintComparison(allResults)
 	return nil
-}
-
-func runAll(cmd *cobra.Command, args []string) error {
-	return runEval(cmd, args)
 }
 
 // envOrFlag returns the flag value if non-empty, otherwise falls back to the
@@ -325,8 +280,8 @@ func envOrFlag(flag, envKey string) string {
 	return os.Getenv(envKey)
 }
 
-// buildLLMOptions resolves LLM client configuration from flags and environment
-// variables. Flag values take precedence over environment variables.
+// buildLLMOptions resolves answer/judge LLM client configuration from flags
+// and environment variables. Flag values take precedence over environment.
 //
 // Environment variables:
 //
@@ -341,21 +296,43 @@ func buildLLMOptions() (LLMClientOptions, error) {
 	model := envOrFlag(flagModel, "MEMBENCH_MODEL")
 	if model == "" {
 		return LLMClientOptions{}, fmt.Errorf(
-			"--model or MEMBENCH_MODEL is required for LLM eval mode",
-		)
+			"--model or MEMBENCH_MODEL is required")
 	}
 	apiKey := envOrFlag(flagAPIKey, "MEMBENCH_API_KEY")
-
+	provider := strings.ToLower(strings.TrimSpace(envOrFlag(flagProvider, "MEMBENCH_PROVIDER")))
+	if provider == "" {
+		provider = "openai"
+	}
 	if flagTimeout <= 0 {
 		return LLMClientOptions{}, fmt.Errorf("--timeout must be > 0, got %d", flagTimeout)
 	}
-
+	if flagRetries <= 0 {
+		return LLMClientOptions{}, fmt.Errorf("--retries must be >= 1, got %d", flagRetries)
+	}
 	return LLMClientOptions{
 		BaseURL:    base,
 		Model:      model,
 		APIKey:     apiKey,
+		Provider:   provider,
 		NoThinking: flagNoThinking,
 		Timeout:    time.Duration(flagTimeout) * time.Second,
 		MaxRetries: flagRetries,
 	}, nil
+}
+
+func buildJudgeLLMOptions(answer LLMClientOptions) LLMClientOptions {
+	judge := answer
+	if strings.TrimSpace(flagJudgeProvider) != "" {
+		judge.Provider = strings.ToLower(strings.TrimSpace(flagJudgeProvider))
+	}
+	if flagJudgeModel != "" {
+		judge.Model = flagJudgeModel
+	}
+	if flagJudgeAPIBase != "" {
+		judge.BaseURL = flagJudgeAPIBase
+	}
+	if flagJudgeAPIKey != "" {
+		judge.APIKey = flagJudgeAPIKey
+	}
+	return judge
 }

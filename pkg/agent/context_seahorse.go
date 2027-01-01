@@ -21,6 +21,22 @@ import (
 	"github.com/afjcjsbx/picoclaw/pkg/session/pruner"
 )
 
+// ContextManagerKind reports which context manager is active on this loop.
+// It is used by tools/tests that must distinguish the real Seahorse manager
+// from the legacy fallback that resolveContextManager installs on failure.
+func (al *AgentLoop) ContextManagerKind() string {
+	if al == nil {
+		return ""
+	}
+	al.mu.RLock()
+	cm := al.contextManager
+	al.mu.RUnlock()
+	if _, ok := cm.(*seahorseContextManager); ok {
+		return "seahorse"
+	}
+	return "legacy"
+}
+
 // seahorseContextManager adapts seahorse.Engine to agent.ContextManager.
 type seahorseContextManager struct {
 	engine   *seahorse.Engine
