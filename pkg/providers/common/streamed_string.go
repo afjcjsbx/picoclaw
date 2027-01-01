@@ -35,7 +35,7 @@ var (
 	// plus the punctuation of a data URL header. No quote, backslash, control,
 	// HTML or non-ASCII byte, so the raw text is also its JSON string body.
 	streamedSafe = func() (t [256]bool) {
-		for _, c := range "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=:;,.-_" {
+		for _, c := range " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=:;,.-_" {
 			t[c] = true
 		}
 		return t
@@ -93,16 +93,22 @@ type StreamedString struct {
 	s string
 }
 
+// isStreamedSafe reports whether s can be written verbatim between JSON quotes:
+// base64, data URL punctuation and spaces, with no byte json.Encoder escapes.
+func isStreamedSafe(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !streamedSafe[s[i]] {
+			return false
+		}
+	}
+	return true
+}
+
 // NewStreamedString returns s wrapped for streaming when it is big and needs no
 // JSON escaping, and s itself otherwise.
 func NewStreamedString(s string) any {
-	if len(s) < streamedStringMin {
+	if len(s) < streamedStringMin || !isStreamedSafe(s) {
 		return s
-	}
-	for i := 0; i < len(s); i++ {
-		if !streamedSafe[s[i]] {
-			return s
-		}
 	}
 	return &StreamedString{blobID: newBlobID(), s: s}
 }

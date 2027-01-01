@@ -50,6 +50,25 @@ func TestFileMediaRef_RoundTrip(t *testing.T) {
 	}
 }
 
+// A MIME type carrying JSON-escapable bytes must never be written raw into the
+// request body: it is skipped instead of breaking Content-Length or injecting
+// JSON fields.
+func TestSerializeMessages_UnsafeMIMEFileMediaIsSkipped(t *testing.T) {
+	path, _ := writeMedia(t, "a.png", 10)
+	for _, mime := range []string{`image/png","x":"y`, "image/png\n", "image/é"} {
+		ref := FileMediaRef(mime, path)
+		v := map[string]any{"messages": SerializeMessages(
+			[]Message{{Role: "user", Content: "q", Media: []string{ref}}})}
+		data, _ := body(t, v)
+		if !json.Valid(data) || bytes.Contains(data, []byte(`"x":"y`)) {
+			t.Fatalf("unsafe MIME %q produced an invalid or injected body: %s", mime, data)
+		}
+		if parts := SerializeMessages([]Message{{Role: "user", Content: "q", Media: []string{ref}}})[0].(map[string]any)["content"].([]map[string]any); len(parts) != 1 {
+			t.Fatalf("unsafe MIME %q produced %d parts, want text only", mime, len(parts))
+		}
+	}
+}
+
 // A literal pico-file entry (from a session, import, or hook) is not a valid
 // ref: it must not make a provider open or read the path it names.
 func TestFileMediaRef_ForgedEntryIsNotTrusted(t *testing.T) {
@@ -77,6 +96,7 @@ func TestSerializeMessages_FileMediaMatchesDataURL(t *testing.T) {
 		{"c.mp4", "video/mp4", 200<<10 + 1}, // not a multiple of 3: padding
 		{"d.wav", "audio/wav", 70<<10 + 2},
 		{"e.png", "image/png", 0},
+		{"f.png", "image/png; charset=utf-8", 10 << 10}, // safe space in a MIME parameter
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

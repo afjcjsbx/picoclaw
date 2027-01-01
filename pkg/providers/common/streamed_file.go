@@ -195,12 +195,16 @@ func fileMediaPart(mime, path string) map[string]any {
 		log.Printf("common: skipping media file: %v", err)
 		return nil
 	}
-	data := "data:" + mime + ";base64,"
+	header := "data:" + mime + ";base64,"
+	if !isStreamedSafe(header) {
+		log.Printf("common: skipping media file with unsafe MIME type %q", mime)
+		return nil
+	}
 	switch {
 	case strings.HasPrefix(mime, "image/"):
-		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": newStreamedFile(path, data)}}
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": newStreamedFile(path, header)}}
 	case strings.HasPrefix(mime, "video/"):
-		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": newStreamedFile(path, data)}}
+		return map[string]any{"type": "video_url", "video_url": map[string]any{"url": newStreamedFile(path, header)}}
 	case strings.HasPrefix(mime, "audio/"):
 		format, _, _ := strings.Cut(strings.TrimPrefix(mime, "audio/"), ";")
 		return map[string]any{
