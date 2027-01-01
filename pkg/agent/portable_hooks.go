@@ -40,13 +40,11 @@ type portablePluginHooks struct {
 type portableHookRuntime struct {
 	mu      sync.RWMutex
 	plugins map[string]portablePluginHooks
-	started map[string]struct{}
 }
 
 func newPortableHookRuntime() *portableHookRuntime {
 	return &portableHookRuntime{
 		plugins: map[string]portablePluginHooks{},
-		started: map[string]struct{}{},
 	}
 }
 
@@ -71,21 +69,8 @@ func (r *portableHookRuntime) clearPlugins() {
 		return
 	}
 	r.mu.Lock()
-	r.plugins = map[string]portablePluginHooks{}
+	clear(r.plugins)
 	r.mu.Unlock()
-}
-
-func (r *portableHookRuntime) markSessionStarted(sessionID string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.started[sessionID]; exists {
-		return false
-	}
-	r.started[sessionID] = struct{}{}
-	return true
 }
 
 func portableAgentAllowed(agents []string, agentID string) bool {
@@ -124,6 +109,34 @@ func (r *portableHookRuntime) handlers(event, agentID string) []plugins.Portable
 		}
 	}
 	return result
+}
+
+func (r *portableHookRuntime) hasHandlers(event, agentID string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, plugin := range r.plugins {
+		if !portableAgentAllowed(plugin.agents, agentID) {
+			continue
+		}
+		for _, hook := range plugin.hooks {
+			if hook.Event == event {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (al *AgentLoop) portableHasHandlers(event, agentID string) bool {
+	runtime := al.portableRuntime()
+	return runtime != nil && runtime.hasHandlers(event, agentID)
+}
+
+func (al *AgentLoop) portableHasSessionStart(agentID string) bool {
+	return al.portableHasHandlers(plugins.HookEventSessionStart, agentID)
 }
 
 // portableRuntime returns the per-loop portable hook runtime when plugins are
@@ -486,15 +499,12 @@ func (al *AgentLoop) preparePortableTurnContext(
 		(!ts.opts.NoHistory || len(ts.opts.SeedHistory) > 0) {
 		runtime := al.portableRuntime()
 		if runtime != nil {
-			sessionID := portableSessionID(ts)
-			if runtime.markSessionStarted(sessionID) {
-				handlers := runtime.handlers(plugins.HookEventSessionStart, ts.agentID)
-				if len(handlers) > 0 {
-					input := portableCommonInput(ts, plugins.HookEventSessionStart)
-					for _, output := range invokePortableHandlers(ctx, cfg, handlers, input) {
-						if value, ok := output["additional_context"].(string); ok {
-							contexts = append(contexts, value)
-						}
+			handlers := runtime.handlers(plugins.HookEventSessionStart, ts.agentID)
+			if len(handlers) > 0 {
+				input := portableCommonInput(ts, plugins.HookEventSessionStart)
+				for _, output := range invokePortableHandlers(ctx, cfg, handlers, input) {
+					if value, ok := output["additional_context"].(string); ok {
+						contexts = append(contexts, value)
 					}
 				}
 			}

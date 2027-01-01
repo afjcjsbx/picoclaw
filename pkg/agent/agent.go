@@ -784,15 +784,21 @@ func sessionExistsBeforeTurn(store session.SessionStore, key string) bool {
 	if key == "" {
 		return false
 	}
-	candidates := map[string]bool{key: true}
+	if checker, ok := store.(interface{ SessionExists(string) bool }); ok {
+		return checker.SessionExists(key)
+	}
+	var candidates []string
+	candidates = append(candidates, key)
 	if metaStore, ok := store.(session.MetadataAwareSessionStore); ok {
 		if resolved := metaStore.ResolveSessionKey(key); resolved != "" {
-			candidates[resolved] = true
+			candidates = append(candidates, resolved)
 		}
 	}
 	for _, existing := range store.ListSessions() {
-		if candidates[existing] {
-			return true
+		for _, candidate := range candidates {
+			if existing == candidate {
+				return true
+			}
 		}
 	}
 	return false
@@ -832,7 +838,8 @@ func (al *AgentLoop) runAgentLoopWithStatus(
 		}
 	}
 
-	if agent != nil && opts.Dispatch.SessionKey != "" {
+	if agent != nil && opts.Dispatch.SessionKey != "" &&
+		al.portableHasSessionStart(agent.ID) {
 		opts.portableNewSession = !sessionExistsBeforeTurn(agent.Sessions, opts.Dispatch.SessionKey)
 	}
 
