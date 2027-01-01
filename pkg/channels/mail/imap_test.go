@@ -729,6 +729,17 @@ func TestIMAP_SetTokenSourceEnablesXOAuth2WithoutStaticToken(t *testing.T) {
 	}
 }
 
+func TestIMAP_SessionDoesNotReportProgressAfterPostSelectFailure(t *testing.T) {
+	srv := newTestIMAP(t, nil)
+	srv.deliver(fixture("f1@x", alice, "fail once", "x"))
+	srv.failFetchOnce.Store(true)
+	c, _ := imapChannel(t, srv, nil)
+	completed, err := c.session(context.Background())
+	if err == nil || completed {
+		t.Fatalf("completed=%v err=%v; post-SELECT failure must not reset backoff", completed, err)
+	}
+}
+
 func TestIMAP_LoginFailures(t *testing.T) {
 	srv := newTestIMAP(t, nil)
 

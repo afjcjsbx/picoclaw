@@ -16,8 +16,8 @@ import (
 )
 
 // runWithBackoff keeps an IMAP session alive until ctx ends, reconnecting with
-// exponential backoff (1s doubling up to 1m). The backoff restarts from 1s
-// once a session has got as far as selecting the mailbox.
+// exponential backoff (1s doubling up to 1m). The backoff restarts from 1s only
+// after a session completed a full fetch-and-wait cycle.
 func (c *MailChannel) runWithBackoff(ctx context.Context) {
 	backoff := initialBackoff
 	for ctx.Err() == nil {
@@ -44,8 +44,8 @@ func (c *MailChannel) runWithBackoff(ctx context.Context) {
 // nextBackoff doubles d, capped at maxBackoff.
 func nextBackoff(d time.Duration) time.Duration { return min(d*2, maxBackoff) }
 
-// session runs one IMAP connection. connected reports whether login and
-// mailbox selection succeeded.
+// session runs one IMAP connection. connected reports whether the session
+// completed at least one full fetch-and-wait cycle before ending.
 func (c *MailChannel) session(ctx context.Context) (connected bool, err error) {
 	// The channel is a one-slot "something changed" signal fed by EXISTS updates.
 	notify := make(chan struct{}, 1)
@@ -63,16 +63,18 @@ func (c *MailChannel) session(ctx context.Context) (connected bool, err error) {
 		return false, fmt.Errorf("imap select %q: %w", c.folder(), err)
 	}
 	if err = c.initCursor(ctx, cl, sel); err != nil {
-		return true, err
+		return false, err
 	}
 
+	completed := false
 	for {
 		if err = c.fetchNew(ctx, cl); err != nil {
-			return true, err
+			return completed, err
 		}
 		if err = c.waitForMail(ctx, cl, notify); err != nil {
-			return true, err
+			return completed, err
 		}
+		completed = true
 	}
 }
 
