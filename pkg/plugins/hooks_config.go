@@ -136,6 +136,13 @@ func discoverPortableHooks(manifest PluginManifest, pc PluginContext) ([]Portabl
 			result = append(result, handler)
 		}
 	}
+	if len(result) > 0 {
+		env := Environment(pc.Root, pc.DataDir, nil)
+		for i := range result {
+			result[i].Dir = pc.Root
+			result[i].Env = env
+		}
+	}
 	return result, diagnostics
 }
 
@@ -212,7 +219,5 @@ func parsePortableHandler(pc PluginContext, event string, index int, raw []byte)
 	for i := range handler.Args {
 		handler.Args[i] = Expand(handler.Args[i], pc.Root, pc.DataDir)
 	}
-	handler.Dir = pc.Root
-	handler.Env = Environment(pc.Root, pc.DataDir, nil)
 	return handler, nil
 }

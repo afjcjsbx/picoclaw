@@ -27,19 +27,20 @@ import (
 
 const (
 	portableHookDefaultTimeout = 5 * time.Second
-	maxPortableHookStdout      = 4 << 20
+	maxPortableHookStdout      = 256 << 10
 	maxPortableHookStderr      = 64 << 10
 	maxPortableStopContinues   = 8
 )
 
 type portablePluginHooks struct {
 	agents []string
-	hooks  []plugins.PortableHook
+	events map[string][]plugins.PortableHook
 }
 
 type portableHookRuntime struct {
 	mu      sync.RWMutex
 	plugins map[string]portablePluginHooks
+	order   []string
 }
 
 func newPortableHookRuntime() *portableHookRuntime {
@@ -55,13 +56,29 @@ func (r *portableHookRuntime) setPlugin(pluginID string, agents []string, hooks 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(hooks) == 0 {
-		delete(r.plugins, pluginID)
+		if _, exists := r.plugins[pluginID]; exists {
+			delete(r.plugins, pluginID)
+			r.rebuildOrderLocked()
+		}
 		return
+	}
+	events := make(map[string][]plugins.PortableHook)
+	for _, hook := range hooks {
+		events[hook.Event] = append(events[hook.Event], hook)
 	}
 	r.plugins[pluginID] = portablePluginHooks{
 		agents: append([]string(nil), agents...),
-		hooks:  append([]plugins.PortableHook(nil), hooks...),
+		events: events,
 	}
+	r.rebuildOrderLocked()
+}
+
+func (r *portableHookRuntime) rebuildOrderLocked() {
+	r.order = r.order[:0]
+	for id := range r.plugins {
+		r.order = append(r.order, id)
+	}
+	sort.Strings(r.order)
 }
 
 func (r *portableHookRuntime) clearPlugins() {
@@ -70,6 +87,7 @@ func (r *portableHookRuntime) clearPlugins() {
 	}
 	r.mu.Lock()
 	clear(r.plugins)
+	r.order = nil
 	r.mu.Unlock()
 }
 
@@ -91,22 +109,28 @@ func (r *portableHookRuntime) handlers(event, agentID string) []plugins.Portable
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	ids := make([]string, 0, len(r.plugins))
-	for id := range r.plugins {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	var result []plugins.PortableHook
-	for _, id := range ids {
+	owned := false
+	for _, id := range r.order {
 		plugin := r.plugins[id]
 		if !portableAgentAllowed(plugin.agents, agentID) {
 			continue
 		}
-		for _, hook := range plugin.hooks {
-			if hook.Event == event {
-				result = append(result, hook)
-			}
+		hooks := plugin.events[event]
+		if len(hooks) == 0 {
+			continue
 		}
+		if result == nil && !owned {
+			result = hooks
+			continue
+		}
+		if !owned {
+			copied := make([]plugins.PortableHook, 0, len(result)+len(hooks))
+			copied = append(copied, result...)
+			result = copied
+			owned = true
+		}
+		result = append(result, hooks...)
 	}
 	return result
 }
@@ -117,14 +141,13 @@ func (r *portableHookRuntime) hasHandlers(event, agentID string) bool {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, plugin := range r.plugins {
+	for _, id := range r.order {
+		plugin := r.plugins[id]
 		if !portableAgentAllowed(plugin.agents, agentID) {
 			continue
 		}
-		for _, hook := range plugin.hooks {
-			if hook.Event == event {
-				return true
-			}
+		if len(plugin.events[event]) > 0 {
+			return true
 		}
 	}
 	return false
@@ -194,6 +217,7 @@ func invokePortableHandlers(
 		logger.WarnCF("plugins", "Failed to encode portable hook input", map[string]any{"error": err.Error()})
 		return nil
 	}
+	payload = append(payload, '\n')
 	var outputs []map[string]any
 	for _, handler := range handlers {
 		if ctx != nil && ctx.Err() != nil {
@@ -234,8 +258,9 @@ func invokePortableHandler(
 
 	cmd := exec.Command(handler.Command, handler.Args...)
 	cmd.Dir = handler.Dir
-	cmd.Env = append([]string(nil), handler.Env...)
-	cmd.Stdin = bytes.NewReader(append(append([]byte(nil), input...), '\n'))
+	cmd.Env = handler.Env
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.WaitDelay = time.Second
 	stdout := &limitedHookBuffer{limit: maxPortableHookStdout}
 	stderr := &limitedHookBuffer{limit: maxPortableHookStderr}
 	cmd.Stdout = stdout
