@@ -296,6 +296,26 @@ func TestDispatch_PublishesInboundMessage(t *testing.T) {
 	}
 }
 
+func TestDispatch_RenamedInstanceUsesItsName(t *testing.T) {
+	c, mb := newTestChannel(t, nil)
+	c.SetName("workmail")
+	if err := c.dispatch(context.Background(), parsed("alice@example.org", "Plans", "body"), 9); err != nil {
+		t.Fatal(err)
+	}
+	m := nextInbound(t, mb)
+	if m.Channel != "workmail" || m.Sender.Platform != "workmail" ||
+		m.Sender.CanonicalID != "workmail:alice@example.org" ||
+		m.Context.Raw["platform"] != "workmail" {
+		t.Fatalf("renamed instance leaked the default name: channel=%q sender=%+v raw=%v",
+			m.Channel, m.Sender, m.Context.Raw)
+	}
+	c.workspace = ""
+	dir, policy := c.attachmentDir("id@example.org")
+	if policy != media.CleanupPolicyDeleteOnCleanup || !strings.Contains(dir, string(os.PathSeparator)+"workmail"+string(os.PathSeparator)) {
+		t.Fatalf("temp attachment dir = %q (policy %v), want it under the renamed channel", dir, policy)
+	}
+}
+
 func TestDispatch_BlockedAndFiltered(t *testing.T) {
 	tests := []struct {
 		name   string

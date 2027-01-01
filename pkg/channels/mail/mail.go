@@ -257,7 +257,7 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 		}
 	}
 
-	scope := channels.BuildMediaScope(channelName, chatID, id)
+	scope := channels.BuildMediaScope(c.Name(), chatID, id)
 	refs, notes := c.saveAttachments(pm, id, scope)
 	if pm.droppedAttachments > 0 {
 		notes = append(
@@ -277,7 +277,7 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 
 	// Replies carry the parent's chain plus the parent itself (RFC 5322 3.6.4).
 	// Synthetic IDs would mean nothing to a mail client, so they are left out.
-	raw := map[string]string{"platform": channelName, "subject": pm.subject}
+	raw := map[string]string{"platform": c.Name(), "subject": pm.subject}
 	chain := append([]string(nil), pm.references...)
 	if pm.messageID != "" {
 		raw["message_id"] = pm.messageID
@@ -288,9 +288,9 @@ func (c *MailChannel) dispatch(ctx context.Context, pm *parsedMail, uid imap.UID
 	}
 
 	sender := bus.SenderInfo{
-		Platform:    channelName,
+		Platform:    c.Name(),
 		PlatformID:  pm.sender,
-		CanonicalID: identity.BuildCanonicalID(channelName, pm.sender),
+		CanonicalID: identity.BuildCanonicalID(c.Name(), pm.sender),
 		Username:    pm.sender,
 		DisplayName: pm.senderName,
 	}
@@ -353,7 +353,7 @@ func (c *MailChannel) saveAttachments(pm *parsedMail, id, scope string) (refs, n
 			if r, err := store.Store(path, media.MediaMeta{
 				Filename:      name,
 				ContentType:   a.contentType,
-				Source:        channelName,
+				Source:        c.Name(),
 				CleanupPolicy: policy,
 			}, scope); err == nil {
 				ref = r
@@ -372,7 +372,7 @@ func (c *MailChannel) attachmentDir(id string) (string, media.CleanupPolicy) {
 	if c.workspace != "" {
 		return filepath.Join(c.workspace, "attachments", sub), media.CleanupPolicyForgetOnly
 	}
-	return filepath.Join(media.TempDir(), channelName, sub), media.CleanupPolicyDeleteOnCleanup
+	return filepath.Join(media.TempDir(), c.Name(), sub), media.CleanupPolicyDeleteOnCleanup
 }
 
 // safeDirName turns a Message-ID into a single, safe path element.
