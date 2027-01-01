@@ -554,6 +554,7 @@
       "selectProviderFirst": "Selecciona primero un proveedor",
       "apiBase": "URL base de la API",
       "apiKey": "Clave API",
+      "getApiKey": "Obtener clave API",
       "apiKeyPlaceholder": "Ingresa tu clave API",
       "apiKeyPlaceholderSet": "Deja en blanco para conservar la clave actual",
       "proxy": "Proxy HTTP",

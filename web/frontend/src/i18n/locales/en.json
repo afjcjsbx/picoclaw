@@ -554,6 +554,7 @@
       "selectProviderFirst": "Select a provider first",
       "apiBase": "API Base URL",
       "apiKey": "API Key",
+      "getApiKey": "Get API key",
       "apiKeyPlaceholder": "Enter your API key",
       "apiKeyPlaceholderSet": "Leave blank to keep existing key",
       "proxy": "HTTP Proxy",

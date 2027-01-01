@@ -163,6 +163,37 @@ export function providerSupportsFetch(
   return getProviderCatalogMap(backendOptions).get(key)?.supportsFetch === true
 }
 
+const PROVIDER_API_KEY_URLS: Record<string, string> = {
+  openai: "https://platform.openai.com/api-keys",
+  anthropic: "https://console.anthropic.com/settings/keys",
+  "anthropic-messages": "https://console.anthropic.com/settings/keys",
+  gemini: "https://aistudio.google.com/api-keys",
+  openrouter: "https://openrouter.ai/keys",
+  deepseek: "https://platform.deepseek.com/api_keys",
+  groq: "https://console.groq.com/keys",
+  mistral: "https://console.mistral.ai/api-keys",
+  nvidia: "https://build.nvidia.com/explore/discover",
+  cerebras: "https://cloud.cerebras.ai/",
+  "qwen-portal": "https://dashscope.console.aliyun.com/apiKey",
+  "qwen-intl": "https://dashscope.console.aliyun.com/apiKey",
+  moonshot: "https://platform.moonshot.cn/console/api-keys",
+  zhipu: "https://open.bigmodel.cn/usercenter/apikeys",
+  volcengine: "https://console.volcengine.com/ark",
+  minimax:
+    "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+  venice: "https://venice.ai/settings/api",
+  modelscope: "https://modelscope.cn/my/myaccesstoken",
+}
+
+export function getProviderApiKeyUrl(
+  provider: string | undefined,
+  backendOptions?: ModelProviderOption[],
+): string | undefined {
+  const key = getCanonicalProviderKey(provider, backendOptions)
+  if (!key) return undefined
+  return PROVIDER_API_KEY_URLS[key]
+}
+
 /**
  * Find the closest known provider key by edit distance.
  * Returns the key if distance <= 2, otherwise undefined.
