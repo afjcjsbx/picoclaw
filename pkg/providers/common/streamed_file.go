@@ -258,12 +258,33 @@ func mediaWirePart(kind mediaWireKind, audioFormat string, payload any) map[stri
 	}
 }
 
+// readableMediaFile stats path and verifies it is a readable regular file, so
+// an unusable media entry is skipped at serialization instead of failing the
+// request mid-body. It returns the stat info for the fixed raw size.
+func readableMediaFile(path string) (os.FileInfo, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		log.Printf("common: skipping media file: %v", err)
+		return nil, false
+	}
+	if !info.Mode().IsRegular() {
+		log.Printf("common: skipping media file %s: not a regular file", path)
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		log.Printf("common: skipping unreadable media file: %v", err)
+		return nil, false
+	}
+	_ = f.Close()
+	return info, true
+}
+
 // fileMediaPart is the chat-completions content part for a file media ref, or
 // nil when the type is unsupported or the file is unreadable.
 func fileMediaPart(ref FileMediaRef) map[string]any {
-	info, err := os.Stat(ref.Path)
-	if err != nil {
-		log.Printf("common: skipping media file: %v", err)
+	info, ok := readableMediaFile(ref.Path)
+	if !ok {
 		return nil
 	}
 	kind, format, ok := classifyMediaMIME(ref.MIME)

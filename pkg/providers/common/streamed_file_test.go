@@ -162,6 +162,28 @@ func TestSerializeMessages_UnusableFileMediaIsSkipped(t *testing.T) {
 	}
 }
 
+func TestSerializeMessages_UnreadableFileMediaIsSkipped(t *testing.T) {
+	locked := filepath.Join(t.TempDir(), "locked.png")
+	if err := os.WriteFile(locked, []byte("png-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o600) })
+
+	refs := []string{NewFileMediaRef("image/png", t.TempDir())}
+	if f, err := os.Open(locked); err != nil {
+		refs = append(refs, NewFileMediaRef("image/png", locked))
+	} else {
+		_ = f.Close() // running as root: permission bits cannot make it unreadable
+	}
+	out := SerializeMessages([]Message{{Role: "user", Content: "q", Media: refs}})
+	if parts := out[0].(map[string]any)["content"].([]map[string]any); len(parts) != 1 {
+		t.Fatalf("unreadable media produced %d parts, want text only", len(parts))
+	}
+}
+
 func TestStreamedFile_PlainMarshalIsUnaffected(t *testing.T) {
 	path, content := writeMedia(t, "a.png", 5000)
 	data, err := json.Marshal(
