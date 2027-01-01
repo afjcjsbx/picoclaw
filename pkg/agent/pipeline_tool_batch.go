@@ -62,6 +62,7 @@ type preparedCall struct {
 	// deferred tool. The execution path then bypasses the provider-visible
 	// tool list but keeps the normal approval and validation pipeline.
 	deferred bool
+	tool     toolshared.Tool
 
 	denyContent     string                 // preparedDenied
 	denyHint        string                 // preparedDenied: what would unblock the action
@@ -234,16 +235,19 @@ func (b *toolBatch) refreshDeferredTarget(pc *preparedCall) bool {
 		pc.failContent = "tool_call cannot be selected by a tool hook; call a concrete tool instead"
 		return false
 	}
-	if _, ok := b.ts.agent.Tools.Get(pc.name); ok {
+	if tool, ok := b.ts.agent.Tools.Get(pc.name); ok {
 		pc.deferred = false
+		pc.tool = tool
 		return true
 	}
-	if _, ok := b.ts.agent.Tools.GetDeferred(pc.name); ok {
+	if tool, ok := b.ts.agent.Tools.GetDeferred(pc.name); ok {
 		pc.deferred = true
+		pc.tool = tool
 		return true
 	}
 	// Unknown names keep the normal not-found execution path.
 	pc.deferred = false
+	pc.tool = nil
 	return true
 }
 
@@ -293,6 +297,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		pc.deferred = true
 		pc.name = name
 		pc.args = callArgs
+	}
+	if !b.refreshDeferredTarget(pc) {
+		return pc, toolStepContinue
 	}
 
 	if b.denyByProfile(pc) {
@@ -346,10 +353,9 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}
 	}
 
-	decision, reason := al.portablePreToolUse(
-		b.turnCtx, ts, pc.tc.ID, pc.name, pc.args,
-	)
-	if decision == "deny" {
+	if reason := al.portablePreToolUse(
+		b.turnCtx, ts, pc.tool, pc.tc.ID, pc.name, pc.args,
+	); reason != "" {
 		b.deny(
 			pc,
 			hookDeniedToolContent("Tool execution denied by hook", reason),
@@ -1086,7 +1092,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
 	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 	postHookContexts := al.portablePostToolUse(
-		b.turnCtx, ts, pc.tc.ID, pc.name, toolArgs, toolResult,
+		b.turnCtx, ts, pc.tool, pc.tc.ID, pc.name, toolArgs, toolResult,
 	)
 
 	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {

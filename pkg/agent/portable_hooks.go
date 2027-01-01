@@ -406,17 +406,6 @@ func portableNonNilInput(args map[string]any) map[string]any {
 	return args
 }
 
-func portableToolForTurn(ts *turnState, name string) any {
-	if ts == nil || ts.agent == nil || ts.agent.Tools == nil {
-		return nil
-	}
-	tool, _ := ts.agent.Tools.Get(name)
-	if tool == nil {
-		return nil
-	}
-	return tool
-}
-
 func portableCallID(callID, toolName string) string {
 	if callID != "" {
 		return callID
@@ -532,12 +521,13 @@ func injectPortableContext(cfg *config.Config, exec *turnExecution, content stri
 func (al *AgentLoop) portablePreToolUse(
 	ctx context.Context,
 	ts *turnState,
+	tool any,
 	callID, toolName string,
 	toolInput map[string]any,
-) (string, string) {
+) string {
 	runtime := al.portableRuntime()
 	if runtime == nil {
-		return "", ""
+		return ""
 	}
 	agentID := ""
 	if ts != nil {
@@ -545,42 +535,34 @@ func (al *AgentLoop) portablePreToolUse(
 	}
 	handlers := runtime.handlers(plugins.HookEventPreToolUse, agentID)
 	if len(handlers) == 0 {
-		return "", ""
+		return ""
 	}
 	input := portableCommonInput(ts, plugins.HookEventPreToolUse)
 	input["tool_use_id"] = portableCallID(callID, toolName)
 	input["tool_name"] = toolName
 	input["tool_input"] = portableNonNilInput(toolInput)
-	if tool := portableToolForTurn(ts, toolName); tool != nil {
-		if profile, ok := toolshared.ToolProfileInput(tool, toolInput); ok {
-			input["tool_profile"] = profile
-		}
+	if profile, ok := toolshared.ToolProfileInput(tool, toolInput); ok {
+		input["tool_profile"] = profile
 	}
-	outputs := invokePortableHandlers(ctx, al.GetConfig(), handlers, input)
-	allow := false
 	var reasons []string
-	for _, output := range outputs {
-		switch output["decision"] {
-		case "allow":
-			allow = true
-		case "deny":
-			if reason, ok := output["reason"].(string); ok {
-				reasons = append(reasons, reason)
-			}
+	for _, output := range invokePortableHandlers(ctx, al.GetConfig(), handlers, input) {
+		if output["decision"] != "deny" {
+			continue
+		}
+		if reason, ok := output["reason"].(string); ok {
+			reasons = append(reasons, reason)
 		}
 	}
-	if len(reasons) > 0 {
-		return "deny", strings.Join(reasons, "\n")
+	if len(reasons) == 0 {
+		return ""
 	}
-	if allow {
-		return "allow", ""
-	}
-	return "", ""
+	return strings.Join(reasons, "\n")
 }
 
 func (al *AgentLoop) portablePostToolUse(
 	ctx context.Context,
 	ts *turnState,
+	tool any,
 	callID, toolName string,
 	toolInput map[string]any,
 	result *toolshared.ToolResult,
@@ -606,10 +588,8 @@ func (al *AgentLoop) portablePostToolUse(
 		toolResult = result.ContentForLLM()
 	}
 	input["tool_result"] = toolResult
-	if tool := portableToolForTurn(ts, toolName); tool != nil {
-		if profile, ok := toolshared.ToolProfileForResult(tool, toolInput, result); ok {
-			input["tool_profile"] = profile
-		}
+	if profile, ok := toolshared.ToolProfileForResult(tool, toolInput, result); ok {
+		input["tool_profile"] = profile
 	}
 	var contexts []string
 	for _, output := range invokePortableHandlers(ctx, al.GetConfig(), handlers, input) {

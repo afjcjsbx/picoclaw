@@ -19,13 +19,13 @@ func (al *AgentLoop) portableUserPromptSubmit(
 func (al *AgentLoop) preparePortableTurnContext(context.Context, *turnState, *turnExecution) {}
 
 func (al *AgentLoop) portablePreToolUse(
-	context.Context, *turnState, string, string, map[string]any,
-) (string, string) {
-	return "", ""
+	context.Context, *turnState, any, string, string, map[string]any,
+) string {
+	return ""
 }
 
 func (al *AgentLoop) portablePostToolUse(
-	context.Context, *turnState, string, string, map[string]any, *toolshared.ToolResult,
+	context.Context, *turnState, any, string, string, map[string]any, *toolshared.ToolResult,
 ) []string {
 	return nil
 }
