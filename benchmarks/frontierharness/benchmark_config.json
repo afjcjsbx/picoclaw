@@ -9,6 +9,10 @@
       "max_tokens": "{{MAX_TOKENS}}",
       "context_window": "{{CONTEXT_WINDOW}}",
       "max_tool_iterations": 100,
+      "max_tool_budget_warning_ratio": 0.75,
+      "run_budget_seconds": 600,
+      "run_budget_warning_threshold": 0.75,
+      "daily_session_token_budget": 500000,
       "memory": {
         "memory_enabled": false,
         "daily_notes_enabled": false

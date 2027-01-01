@@ -142,3 +142,19 @@ func TestImplicitCallTimeout(t *testing.T) {
 		t.Errorf("sub-turn: %v, want 0", got)
 	}
 }
+
+func TestBudgetNoticesRequestBestEffortArtifact(t *testing.T) {
+	notices := map[string]string{
+		"iteration": fmt.Sprintf(iterationBudgetWarningTemplate, 75, 100),
+		"run":       runBudgetNotice,
+	}
+	for name, text := range notices {
+		lower := strings.ToLower(text)
+		if !strings.Contains(lower, "write or update every required output file now") {
+			t.Errorf("%s notice does not ask for the required artifact: %q", name, text)
+		}
+		if !strings.Contains(lower, "best current result") {
+			t.Errorf("%s notice does not ask for a best-effort result: %q", name, text)
+		}
+	}
+}

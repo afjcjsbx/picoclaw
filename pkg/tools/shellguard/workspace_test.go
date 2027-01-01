@@ -595,6 +595,66 @@ func TestCheckWorkspaceScriptOperands(t *testing.T) {
 	}
 }
 
+// TestCheckProtectedPathsFileIgnoresWorkspaceOnlyViolations ensures the
+// protected-only policy used when workspace restriction is disabled never
+// reports workspace containment errors. Punctuation-only path tokens such as
+// ":" used to trim to an empty path and surface "path outside working dir".
+func TestCheckProtectedPathsFileIgnoresWorkspaceOnlyViolations(t *testing.T) {
+	t.Parallel()
+
+	policy, cwd, _ := testWorkspacePolicy(t)
+	policy.ProtectedPath = func(path string) bool {
+		return strings.Contains(filepath.ToSlash(path), "/.picoclaw/trash/")
+	}
+
+	allowed := []string{
+		"echo hi > :",
+		"cd :",
+		"grep -C : file",
+		"ln -s : x",
+		"tr -C : x",
+		"cat /etc/passwd",
+		"cd /tmp",
+		"cat ~/.ssh/id_rsa",
+		"echo hi > /etc/outside",
+	}
+	for _, command := range allowed {
+		t.Run("allowed "+command, func(t *testing.T) {
+			t.Parallel()
+			file, err := Parse(command)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", command, err)
+			}
+			if violation := CheckProtectedPathsFile(command, file, policy); violation != nil {
+				t.Fatalf("CheckProtectedPathsFile(%q) = %v, want nil", command, violation)
+			}
+		})
+	}
+
+	trashPath := filepath.Join(cwd, ".picoclaw", "trash", "old.txt")
+	for _, command := range []string{
+		"rm -f " + trashPath,
+		"echo x > " + trashPath,
+	} {
+		t.Run("blocked "+command, func(t *testing.T) {
+			t.Parallel()
+			file, err := Parse(command)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", command, err)
+			}
+			violation := CheckProtectedPathsFile(command, file, policy)
+			if violation == nil || violation.Error() != protectedPathReason {
+				t.Fatalf("CheckProtectedPathsFile(%q) = %v, want %q", command, violation, protectedPathReason)
+			}
+		})
+	}
+
+	// Workspace-restricted mode must still reject the same outside commands.
+	if err := checkWorkspaceTest("cat /etc/passwd", policy); err == nil {
+		t.Fatal("workspace-restricted mode allowed cat /etc/passwd")
+	}
+}
+
 // TestGuardSourceInternalWorkspace covers sourcing scripts through the risk
 // classifier: a literal script path allowed by the workspace policy is low
 // risk, while external, dynamic and context-free source commands stay critical.
