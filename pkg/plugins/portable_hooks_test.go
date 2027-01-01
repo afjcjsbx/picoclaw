@@ -3,9 +3,6 @@
 package plugins
 
 import (
-	"bytes"
-	"image"
-	"image/png"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -133,46 +130,4 @@ func TestMCPExtensionsAndVersionMatching(t *testing.T) {
 	if err != nil || len(servers) != 0 || len(diagnostics) != 2 {
 		t.Fatalf("v1.0 extensions accepted: servers=%+v diagnostics=%+v err=%v", servers, diagnostics, err)
 	}
-}
-
-func TestDiscoverIcon(t *testing.T) {
-	root, _ := canonicalRoot(t.TempDir())
-	if icon := DiscoverIcon(root); icon != "" {
-		t.Fatalf("icon without assets = %q", icon)
-	}
-	for _, invalid := range []string{
-		"assets/icon.PNG",
-		"assets/icons/icon.png",
-		"assets/icon.png.backup",
-	} {
-		badRoot, _ := canonicalRoot(t.TempDir())
-		writeTestFile(t, badRoot, invalid, []byte("png"))
-		if icon := DiscoverIcon(badRoot); icon != "" {
-			t.Fatalf("invalid icon candidate %q accepted: %q", invalid, icon)
-		}
-	}
-	writeTestFile(t, root, "assets/icon.svg", []byte("<svg/>"))
-	writeTestFile(t, root, "assets/icon.png", []byte("not a png"))
-	if icon := DiscoverIcon(root); icon != filepath.Join(root, "assets", "icon.svg") {
-		t.Fatalf("corrupt png should fall back to svg, got %q", icon)
-	}
-	writeTestFile(t, root, "assets/icon.png", testIconPNG(t))
-	if icon := DiscoverIcon(root); icon != filepath.Join(root, "assets", "icon.png") {
-		t.Fatalf("icon = %q", icon)
-	}
-	// A candidate that is well-formed XML but not an SVG root is ignored.
-	badSVG, _ := canonicalRoot(t.TempDir())
-	writeTestFile(t, badSVG, "assets/icon.svg", []byte("<html/>"))
-	if icon := DiscoverIcon(badSVG); icon != "" {
-		t.Fatalf("non-svg XML accepted: %q", icon)
-	}
-}
-
-func testIconPNG(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
 }

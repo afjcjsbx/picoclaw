@@ -1,5 +1,5 @@
 ---
-description: "PicoClaw supports Agent Plugins 1.1.0 and 1.0.0, including skills, MCP servers, portable hooks, portable icons and extensions."
+description: "PicoClaw supports Agent Plugins 1.1.0 and 1.0.0, including skills, MCP servers, portable hooks and extensions."
 ---
 # Agent Plugin Installation and Reference
 
@@ -7,8 +7,8 @@ description: "PicoClaw supports Agent Plugins 1.1.0 and 1.0.0, including skills,
 
 PicoClaw supports **Agent Plugins 1.1.0** and remains compatible with
 **1.0.0** packages. It implements skills, stdio MCP, Streamable HTTP MCP,
-legacy HTTP+SSE MCP, portable hooks (`hooks.json`), portable plugin icons
-(`assets/`), and extensions. The portable contract is the
+legacy HTTP+SSE MCP, portable hooks (`hooks.json`), and extensions. The
+portable contract is the
 [published specification](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.1.0.md).
 
 ## Quick start
@@ -54,8 +54,6 @@ my-plugin/
 ├── mcp.json                         # optional
 ├── hooks.json                       # optional Agent Plugins 1.1 portable hooks
 ├── hooks/                           # optional bundled hook handlers
-├── assets/                          # optional portable assets
-│   └── icon.png                     # optional plugin icon (PNG required)
 ├── skills/                          # optional
 │   └── greet/
 │       ├── SKILL.md
@@ -92,13 +90,6 @@ warnings. A non-object `extensions` field is a warning for 1.0.0 packages and
 fatal for 1.1.0 packages, as each release specifies. Metadata such as `version`
 is not subjected to additional SemVer or URL constraints absent from the
 specification.
-
-### Portable icons
-
-A package may include a portable icon at `assets/icon.png` (or another
-lowercase `assets/icon.<ext>` format recognized by the client; PicoClaw
-recognizes PNG, SVG, WebP and GIF and prefers PNG). Other files in `assets/`
-are ignored. Icon discovery or decoding failures never invalidate the plugin.
 
 ### Extensions
 

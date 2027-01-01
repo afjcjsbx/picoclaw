@@ -137,8 +137,6 @@ type Capabilities struct {
 	Hooks  []Hook
 	// PortableHooks are the Agent Plugins hooks.json handlers for this package.
 	PortableHooks []PortableHook
-	// Icon is the absolute path to a usable portable plugin icon, if any.
-	Icon string
 	// HasResources reports bundled, readable resources (valid skills or a
 	// references directory) so the host can expose the resource tool even when
 	// no skill is loaded.

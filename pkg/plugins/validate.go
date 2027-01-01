@@ -16,7 +16,6 @@ import (
 type Report struct {
 	Root          string // canonical package root
 	Manifest      PluginManifest
-	Icon          string   // absolute path of a usable portable icon, if any
 	Skills        []string // names the entry publishes, <id>:<skill>
 	Servers       []string // MCP server names, after entry overrides
 	Hooks         []string // published extension hook names, <id>:<hook>
@@ -91,7 +90,6 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 	for _, hook := range portableHooks {
 		r.PortableHooks = append(r.PortableHooks, hook.DiscoveryName())
 	}
-	r.Icon = DiscoverIcon(root)
 
 	servers := map[string]ServerSpec{}
 	if componentExists(root, "mcp.json") {

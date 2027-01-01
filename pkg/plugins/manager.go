@@ -220,7 +220,6 @@ type packagePlugin struct {
 	host          *Manager
 	entry         config.PluginEntryConfig
 	portableHooks []PortableHook
-	icon          string
 }
 
 var _ Plugin = (*packagePlugin)(nil)
@@ -256,7 +255,6 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 		d.Plugin = pc.ID
 		p.host.diagnostic(d)
 	}
-	p.icon = DiscoverIcon(pc.Root)
 	var mcpHooks, processHooks []Hook
 	for _, hook := range hooks {
 		if hook.MCP != nil {
@@ -269,7 +267,6 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 		Skills:        skillEntries,
 		Hooks:         processHooks,
 		PortableHooks: p.portableHooks,
-		Icon:          p.icon,
 		HasResources:  hasResources,
 	})
 	servers := map[string]ServerSpec{}
@@ -341,7 +338,6 @@ func (p *packagePlugin) loadServer(
 			Tools:         pluginTools,
 			Hooks:         hooks,
 			PortableHooks: p.portableHooks,
-			Icon:          p.icon,
 		})
 	}()
 	if spec.Type == "stdio" && pc.DataDir == "" {

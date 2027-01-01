@@ -122,7 +122,7 @@ picoclaw plugin show <id> [--connect] [--timeout 30s]
 ```
 
 Prints the manifest metadata (including 1.1.0 `displayName` and publisher
-policy URLs), portable icon, root, state and `allow_hooks`, then the capabilities
+policy URLs), root, state and `allow_hooks`, then the capabilities
 found by reading the package: skills, MCP servers (including `mcp_overrides`
 from the entry), PicoClaw extension hooks, Agent Plugins 1.1 portable hooks,
 followed by diagnostics. A package with a rejected manifest is an error; use

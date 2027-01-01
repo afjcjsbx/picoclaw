@@ -58,7 +58,6 @@ func newShowCommand() *cobra.Command {
 			printField(w, "Terms", m.TermsOfServiceURL)
 			printField(w, "Keywords", strings.Join(m.Keywords, ", "))
 			printField(w, "Schema", m.Schema)
-			printField(w, "Icon", report.Icon)
 			printField(w, "Root", report.Root)
 			printField(w, "State", item.State)
 			if configured {
