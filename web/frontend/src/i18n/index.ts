@@ -1,6 +1,7 @@
 import dayjs from "dayjs"
 import "dayjs/locale/cs"
 import "dayjs/locale/en"
+import "dayjs/locale/es"
 import "dayjs/locale/zh-cn"
 import localizedFormat from "dayjs/plugin/localizedFormat"
 import relativeTime from "dayjs/plugin/relativeTime"
@@ -10,6 +11,7 @@ import { initReactI18next } from "react-i18next"
 
 import cs from "./locales/cs.json"
 import en from "./locales/en.json"
+import es from "./locales/es.json"
 import zh from "./locales/zh.json"
 
 dayjs.extend(relativeTime)
@@ -34,9 +36,12 @@ i18n
       cs: {
         translation: cs,
       },
+      es: {
+        translation: es,
+      },
     },
     fallbackLng: "en",
-    supportedLngs: ["en", "zh", "cs"],
+    supportedLngs: ["en", "zh", "cs", "es"],
     nonExplicitSupportedLngs: true,
     debug: false,
 
@@ -50,6 +55,8 @@ i18n.on("languageChanged", (lng) => {
     dayjs.locale("zh-cn")
   } else if (lng.startsWith("cs")) {
     dayjs.locale("cs")
+  } else if (lng.startsWith("es")) {
+    dayjs.locale("es")
   } else {
     dayjs.locale("en")
   }
