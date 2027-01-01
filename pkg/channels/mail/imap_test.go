@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -745,7 +746,7 @@ func TestIMAP_MissingUIDNextDoesNotReplayTheMailbox(t *testing.T) {
 	}
 	c, mb := imapChannel(t, srv, func(s *config.MailSettings, _ *config.Channel) { s.ObserverMode = true })
 
-	cl, err := c.dialIMAP(make(chan struct{}, 1))
+	cl, err := c.dialIMAP(context.Background(), make(chan struct{}, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -940,6 +941,54 @@ func TestIMAP_StopWhileBackingOffAndWithoutStart(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Stop blocked on the backoff timer")
+	}
+}
+
+func TestIMAP_StopHonorsContextAgainstStalledServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var conn net.Conn
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+	c, _ := newTestChannel(t, func(s *config.MailSettings, _ *config.Channel) {
+		s.IMAPHost = "127.0.0.1"
+		s.IMAPPlaintext = true
+		s.IMAPPort = atoiPort(ln.Addr().String())
+	})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case conn = <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("channel did not connect to the stalled server")
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- c.Stop(stopCtx) }()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Stop error = %v", err)
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("Stop took %v against a stalled server", time.Since(start))
+		}
+	case <-time.After(2 * time.Second):
+		_ = conn.Close()
+		t.Fatal("Stop blocked on a stalled IMAP server")
 	}
 }
 

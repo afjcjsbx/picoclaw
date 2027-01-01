@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/channels"
@@ -78,6 +79,9 @@ type MailChannel struct {
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	connMu sync.Mutex
+	client *imapclient.Client
 
 	// IMAP cursor. It outlives reconnects so mail that arrives while the
 	// connection is down is still fetched.
@@ -183,15 +187,41 @@ func (c *MailChannel) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends the IMAP session and waits for the background loop to exit.
+// Stop ends the IMAP session and waits for the background loop to exit, or
+// returns ctx.Err if the caller's context ends first.
 func (c *MailChannel) Stop(ctx context.Context) error {
 	logger.InfoC("mail", "Stopping mail channel")
 	c.SetRunning(false)
 	if c.cancel != nil {
 		c.cancel()
 	}
-	c.wg.Wait()
-	return nil
+	c.closeClient()
+	done := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *MailChannel) setClient(cl *imapclient.Client) {
+	c.connMu.Lock()
+	c.client = cl
+	c.connMu.Unlock()
+}
+
+func (c *MailChannel) closeClient() {
+	c.connMu.Lock()
+	cl := c.client
+	c.connMu.Unlock()
+	if cl != nil {
+		_ = cl.Close()
+	}
 }
 
 // IsAllowed implements channels.Channel using the mail allow-list.

@@ -2,6 +2,7 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -49,11 +50,26 @@ func nextBackoff(d time.Duration) time.Duration { return min(d*2, maxBackoff) }
 func (c *MailChannel) session(ctx context.Context) (connected bool, err error) {
 	// The channel is a one-slot "something changed" signal fed by EXISTS updates.
 	notify := make(chan struct{}, 1)
-	cl, err := c.dialIMAP(notify)
+	cl, err := c.dialIMAP(ctx, notify)
 	if err != nil {
 		return false, err
 	}
-	defer cl.Close()
+	c.setClient(cl)
+	defer func() {
+		c.setClient(nil)
+		_ = cl.Close()
+	}()
+	// Closing the connection unblocks any in-flight command when the channel
+	// context is cancelled (Stop or gateway reload).
+	stopWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = cl.Close()
+		case <-stopWatch:
+		}
+	}()
+	defer close(stopWatch)
 
 	if err = c.loginIMAP(ctx, cl); err != nil {
 		return false, fmt.Errorf("imap login: %w", err)
@@ -78,7 +94,7 @@ func (c *MailChannel) session(ctx context.Context) (connected bool, err error) {
 	}
 }
 
-func (c *MailChannel) dialIMAP(notify chan<- struct{}) (*imapclient.Client, error) {
+func (c *MailChannel) dialIMAP(ctx context.Context, notify chan<- struct{}) (*imapclient.Client, error) {
 	opts := &imapclient.Options{
 		Dialer:    &net.Dialer{Timeout: 30 * time.Second},
 		TLSConfig: c.tlsConfig(c.cfg.IMAPHost),
@@ -102,10 +118,23 @@ func (c *MailChannel) dialIMAP(notify chan<- struct{}) (*imapclient.Client, erro
 		}
 	}
 	addr := net.JoinHostPort(c.cfg.IMAPHost, strconv.Itoa(port))
-	if c.cfg.IMAPPlaintext {
-		return imapclient.DialInsecure(addr, opts)
+	conn, err := opts.Dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
 	}
-	return imapclient.DialTLS(addr, opts)
+	if !c.cfg.IMAPPlaintext {
+		tlsCfg := c.tlsConfig(c.cfg.IMAPHost)
+		if tlsCfg.NextProtos == nil {
+			tlsCfg.NextProtos = []string{"imap"}
+		}
+		tc := tls.Client(conn, tlsCfg)
+		if err = tc.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		conn = tc
+	}
+	return imapclient.New(conn, opts), nil
 }
 
 func (c *MailChannel) loginIMAP(ctx context.Context, cl *imapclient.Client) error {

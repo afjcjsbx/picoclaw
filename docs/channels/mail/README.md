@@ -97,7 +97,7 @@ picoclaw gateway
 ## 📥 Reading the mailbox
 
 - **IDLE with polling fallback.** The server's capabilities are checked after login; without `IDLE` (or when an IDLE attempt fails) the channel polls every `poll_interval_secs` without reconnecting.
-- **Reconnection.** A dropped connection is retried with exponential backoff, 1 s doubling up to 1 min. Mail that arrived meanwhile is fetched on reconnect.
+- **Reconnection.** A dropped connection is retried with exponential backoff, 1 s doubling up to 1 min. Mail that arrived meanwhile is fetched on reconnect. `Stop` honors its context and closes the active IMAP connection, so a stalled server cannot block shutdown or config reload.
 - **UID threshold.** On the first connection the channel records `UIDNEXT` and from then on only fetches `UID threshold:*`, advancing the threshold. If the server changes `UIDVALIDITY` the cursor starts over.
 - **Deduplication.** Messages are also de-duplicated by `Message-ID` in memory. A mail without one gets a stable synthetic ID (SHA-256 over host, user, folder, `UIDVALIDITY` and UID); synthetic IDs are never put in reply headers.
 - **Size limits.** `max_message_bytes` (default 25 MiB) caps inbound messages: `RFC822.SIZE` is checked before downloading the body, oversized messages are skipped and logged, and text bodies are read with the same limit. `max_attachment_bytes` caps attachments (as a total in both directions).
