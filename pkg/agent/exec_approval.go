@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/afjcjsbx/picoclaw/pkg/bus"
 	"github.com/afjcjsbx/picoclaw/pkg/config"
@@ -269,10 +271,268 @@ func isAutomatedExecSender(senderID string) bool {
 }
 
 func formatExecApprovalCommand(command string) (string, bool) {
-	if len([]rune(command)) > maxExecApprovalCommandRunes {
+	if utf8.RuneCountInString(command) > maxExecApprovalCommandRunes {
 		return "", false
 	}
-	return fmt.Sprintf("%q", command), true
+	return formatExecApprovalQuoted(command), true
+}
+
+const maxExecApprovalFindings = 16
+
+// Marks for characters that must not be shown literally in a review prompt.
+const (
+	approvalMarkInvisible uint8 = iota + 1
+	approvalMarkBidi
+	approvalMarkControl
+	approvalMarkHomoglyph
+)
+
+type execApprovalFinding struct {
+	r         rune
+	mark      uint8
+	lookalike rune
+}
+
+// formatExecApprovalQuoted returns command double-quoted for review. Invisible,
+// bidi, control and confusable characters are written as Unicode escapes and
+// summarized after the command by code point. Literal backslashes are escaped
+// first, so typed text such as `\u202e` is distinguishable from a hidden rune.
+func formatExecApprovalQuoted(command string) string {
+	var b strings.Builder
+	b.Grow(len(command) + 2)
+	b.WriteByte('"')
+
+	var findings [maxExecApprovalFindings]execApprovalFinding
+	count := 0
+	full := false
+
+	for i := 0; i < len(command); {
+		r, size := utf8.DecodeRuneInString(command[i:])
+		if isExecApprovalTokenBoundary(r) {
+			writeExecApprovalQuotedRune(&b, r)
+			i += size
+			continue
+		}
+
+		// Find the end of the word first so a lookalike is caught even when
+		// the ASCII characters that make it blend in come later.
+		end, ascii, foreign := i, false, false
+		for end < len(command) {
+			tr, ts := utf8.DecodeRuneInString(command[end:])
+			if isExecApprovalTokenBoundary(tr) {
+				break
+			}
+			if tr < utf8.RuneSelf {
+				ascii = ascii || (tr >= 'a' && tr <= 'z') || (tr >= 'A' && tr <= 'Z') || (tr >= '0' && tr <= '9')
+			} else if isExecApprovalConfusableScript(tr) {
+				foreign = true
+			}
+			end += ts
+		}
+		mixed := ascii && foreign
+
+		for i < end {
+			r, size = utf8.DecodeRuneInString(command[i:])
+			mark, lookalike := classifyExecApprovalRune(r, mixed)
+			if mark == 0 {
+				writeExecApprovalQuotedRune(&b, r)
+			} else {
+				if !execApprovalFindingSeen(findings[:count], r) {
+					if count < len(findings) {
+						findings[count] = execApprovalFinding{r: r, mark: mark, lookalike: lookalike}
+						count++
+					} else {
+						full = true
+					}
+				}
+				writeExecApprovalUnicodeEscape(&b, r)
+			}
+			i += size
+		}
+	}
+
+	b.WriteByte('"')
+	if count > 0 {
+		b.WriteString("\nWarning: highlighted invisible or confusable characters: ")
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "U+%04X %s", findings[i].r, findings[i].description())
+		}
+		if full {
+			b.WriteString(", ...")
+		}
+	}
+	return b.String()
+}
+
+func execApprovalFindingSeen(findings []execApprovalFinding, r rune) bool {
+	for i := range findings {
+		if findings[i].r == r {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyExecApprovalRune(r rune, mixedScript bool) (uint8, rune) {
+	switch {
+	case isExecApprovalBidiControl(r):
+		return approvalMarkBidi, 0
+	case isExecApprovalVariationSelector(r), r == 0x2028, r == 0x2029, isExecApprovalInvisibleRune(r):
+		return approvalMarkInvisible, 0
+	case unicode.Is(unicode.Cc, r) && r != '\n' && r != '\r' && r != '\t':
+		return approvalMarkControl, 0
+	}
+	if lookalike, ok := execApprovalLookalike(r); ok {
+		return approvalMarkHomoglyph, lookalike
+	}
+	if mixedScript && isExecApprovalConfusableScript(r) {
+		return approvalMarkHomoglyph, 0
+	}
+	return 0, 0
+}
+
+func isExecApprovalBidiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+}
+
+func isExecApprovalVariationSelector(r rune) bool {
+	return (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x180B && r <= 0x180D) || r == 0x180F
+}
+
+func isExecApprovalInvisibleRune(r rune) bool {
+	if unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE007F) {
+		return true
+	}
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+		return true
+	}
+	return false
+}
+
+// execApprovalConfusables maps non-ASCII letters that look like ASCII to the
+// ASCII character they imitate, stored as adjacent rune pairs in a constant
+// to avoid a map or heap allocation on memory-constrained devices.
+const execApprovalConfusables = "\u0430a\u0410A\u0435e\u0415E\u043Eo\u041EO" +
+	"\u0440p\u0420P\u0441c\u0421C\u0445x\u0425X\u0443y\u0423Y" +
+	"\u043Ak\u041AK\u043Cm\u041CM\u0412B\u041DH\u0422T" +
+	"\u0456i\u0406I\u0458j\u0408J\u0455s\u0405S" +
+	"\u03BFo\u039FO\u03B1a\u0391A\u03BDv\u03C1p\u03A1P" +
+	"\u03C4t\u03A4T\u03B9i\u0399I\u03BAk\u039AK\u03C7x\u03A7X" +
+	"\u0392B\u0395E\u0396Z\u0397H\u039CM\u039DN\u03A5Y\u03F2c\u03F9C"
+
+func execApprovalLookalike(r rune) (rune, bool) {
+	switch {
+	case r >= 0xFF01 && r <= 0xFF5E:
+		return r - 0xFEE0, true
+	case r >= 0x1D400 && r <= 0x1D7FF:
+		return 0, true
+	case r == 0x3000 || r == 0x00A0:
+		return ' ', true
+	}
+	for i := 0; i < len(execApprovalConfusables); {
+		from, fn := utf8.DecodeRuneInString(execApprovalConfusables[i:])
+		to, tn := utf8.DecodeRuneInString(execApprovalConfusables[i+fn:])
+		if from == r {
+			return to, true
+		}
+		i += fn + tn
+	}
+	return 0, false
+}
+
+func isExecApprovalConfusableScript(r rune) bool {
+	return unicode.In(r, unicode.Cyrillic, unicode.Greek, unicode.Armenian, unicode.Cherokee)
+}
+
+func isExecApprovalTokenBoundary(r rune) bool {
+	if r >= utf8.RuneSelf {
+		return false
+	}
+	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f' ||
+		r == ';' || r == '|' || r == '&' || r == '<' || r == '>' || r == '(' || r == ')'
+}
+
+func writeExecApprovalQuotedRune(b *strings.Builder, r rune) {
+	switch r {
+	case '"':
+		b.WriteString(`\"`)
+	case '\\':
+		b.WriteString(`\\`)
+	case '\n':
+		b.WriteString(`\n`)
+	case '\r':
+		b.WriteString(`\r`)
+	case '\t':
+		b.WriteString(`\t`)
+	default:
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			writeExecApprovalUnicodeEscape(b, r)
+		}
+	}
+}
+
+func writeExecApprovalUnicodeEscape(b *strings.Builder, r rune) {
+	const hex = "0123456789abcdef"
+	u := uint32(r)
+	if u > 0xFFFF {
+		b.WriteString(`\U`)
+		for shift := 28; shift >= 0; shift -= 4 {
+			b.WriteByte(hex[(u>>uint(shift))&0xF])
+		}
+		return
+	}
+	b.WriteString(`\u`)
+	for shift := 12; shift >= 0; shift -= 4 {
+		b.WriteByte(hex[(u>>uint(shift))&0xF])
+	}
+}
+
+func (f execApprovalFinding) description() string {
+	switch f.mark {
+	case approvalMarkBidi:
+		return "(invisible bidi control)"
+	case approvalMarkInvisible:
+		return "(invisible character)"
+	case approvalMarkControl:
+		return "(control character)"
+	}
+	script := execApprovalScriptName(f.r)
+	if f.lookalike != 0 {
+		if script != "" {
+			return fmt.Sprintf("(homoglyph of '%c', %s)", f.lookalike, script)
+		}
+		return fmt.Sprintf("(homoglyph of '%c')", f.lookalike)
+	}
+	if script != "" {
+		return fmt.Sprintf("(homoglyph, %s)", script)
+	}
+	return "(homoglyph)"
+}
+
+func execApprovalScriptName(r rune) string {
+	switch {
+	case (r >= 0xFF01 && r <= 0xFF5E) || r == 0x3000:
+		return "fullwidth"
+	case r >= 0x1D400 && r <= 0x1D7FF:
+		return "mathematical alphanumeric"
+	case unicode.In(r, unicode.Cyrillic):
+		return "Cyrillic"
+	case unicode.In(r, unicode.Greek):
+		return "Greek"
+	case unicode.In(r, unicode.Armenian):
+		return "Armenian"
+	case unicode.In(r, unicode.Cherokee):
+		return "Cherokee"
+	}
+	return ""
 }
 
 // tryHandleExecApproval consumes approval replies before they can enter

@@ -469,6 +469,103 @@ func TestExecUnknownApprovalRemoteGateSkipsPrompt(t *testing.T) {
 	noExecApprovalPrompt(t, mgr)
 }
 
+func TestFormatExecApprovalCommandHighlightsSuspiciousCharacters(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		command        string
+		wantContain    []string
+		wantNotContain []string
+	}{
+		{
+			name:           "plain ascii",
+			command:        "docker ps",
+			wantContain:    []string{`"docker ps"`},
+			wantNotContain: []string{"Warning:"},
+		},
+		{
+			name:           "bidi override",
+			command:        "echo \u202eevil",
+			wantContain:    []string{`"echo \u202eevil"`, "U+202E", "invisible bidi control"},
+			wantNotContain: []string{"\u202e"},
+		},
+		{
+			name:           "zero width and tag",
+			command:        "echo a\u200bb\U000E0073",
+			wantContain:    []string{`\u200b`, "U+200B", "U+E0073", "invisible character"},
+			wantNotContain: []string{"\u200b", "\U000E0073"},
+		},
+		{
+			name:           "separator and variation selector",
+			command:        "echo a\u2028b\ufe0f",
+			wantContain:    []string{`\u2028`, "U+2028", `\ufe0f`, "U+FE0F"},
+			wantNotContain: []string{"\u2028", "\ufe0f"},
+		},
+		{
+			name:           "cyrillic homoglyph",
+			command:        "c\u0430t file",
+			wantContain:    []string{`"c\u0430t file"`, "U+0430", "homoglyph of 'a'", "Cyrillic"},
+			wantNotContain: []string{"\u0430"},
+		},
+		{
+			name:           "greek homoglyph",
+			command:        "ech\u03bf hi",
+			wantContain:    []string{`\u03bf`, "U+03BF", "homoglyph of 'o'", "Greek"},
+			wantNotContain: []string{"\u03bf"},
+		},
+		{
+			name:           "fullwidth letters",
+			command:        "\uff52\uff4d -rf /",
+			wantContain:    []string{`\uff52`, "U+FF52", "homoglyph of 'r'", "fullwidth"},
+			wantNotContain: []string{"\uff52", "\uff4d"},
+		},
+		{
+			name:           "mathematical alphanumeric",
+			command:        "\U0001D41A\U0001D41B",
+			wantContain:    []string{`\U0001d41a`, "U+1D41A", "mathematical alphanumeric"},
+			wantNotContain: []string{"\U0001D41A"},
+		},
+		{
+			name:           "mixed script letter",
+			command:        "p\u043f",
+			wantContain:    []string{`\u043f`, "U+043F", "homoglyph, Cyrillic"},
+			wantNotContain: []string{"\u043f"},
+		},
+		{
+			name:           "literal unicode escape",
+			command:        `echo \u202e`,
+			wantContain:    []string{`"echo \\u202e"`},
+			wantNotContain: []string{"Warning:", "U+202E"},
+		},
+		{
+			name:           "accented latin",
+			command:        "echo caffè",
+			wantContain:    []string{`"echo caffè"`},
+			wantNotContain: []string{"Warning:"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			display, ok := formatExecApprovalCommand(tt.command)
+			if !ok {
+				t.Fatal("formatExecApprovalCommand rejected a short command")
+			}
+			for _, want := range tt.wantContain {
+				if !strings.Contains(display, want) {
+					t.Errorf("display %q does not contain %q", display, want)
+				}
+			}
+			for _, bad := range tt.wantNotContain {
+				if strings.Contains(display, bad) {
+					t.Errorf("display %q still contains %q", display, bad)
+				}
+			}
+		})
+	}
+}
+
 func TestExecUnknownApprovalRequiresOriginalSenderAndTopic(t *testing.T) {
 	t.Parallel()
 	requireUnixRiskClassifier(t)
