@@ -1,5 +1,6 @@
 import {
   IconDownload,
+  IconExternalLink,
   IconLoader2,
   IconPlugConnected,
 } from "@tabler/icons-react"
@@ -47,6 +48,7 @@ import { type FieldValidation, validateModelField } from "./model-validation"
 import { ProviderCombobox } from "./provider-combobox"
 import {
   getCanonicalProviderKey,
+  getProviderApiKeyUrl,
   getProviderCatalogEntry,
   getProviderCatalogMap,
   getProviderDefaultAPIBase,
@@ -624,11 +626,33 @@ export function AddModelSheet({
 
               {!isOAuth && (
                 <Field label={t("models.field.apiKey")}>
-                  <KeyInput
-                    value={form.apiKey}
-                    onChange={(v) => setForm((f) => ({ ...f, apiKey: v }))}
-                    placeholder={apiKeyPlaceholder}
-                  />
+                  <div className="space-y-1.5">
+                    <KeyInput
+                      value={form.apiKey}
+                      onChange={(v) => setForm((f) => ({ ...f, apiKey: v }))}
+                      placeholder={apiKeyPlaceholder}
+                    />
+                    {getProviderApiKeyUrl(form.provider, providerOptions) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        asChild
+                      >
+                        <a
+                          href={getProviderApiKeyUrl(
+                            form.provider,
+                            providerOptions,
+                          )}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <IconExternalLink className="size-3" />
+                          {t("models.field.getApiKey")}
+                        </a>
+                      </Button>
+                    )}
+                  </div>
                 </Field>
               )}
 
